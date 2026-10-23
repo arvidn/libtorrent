@@ -3453,6 +3453,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// any SSL tracker presents a certificate signed by it
 		req.ssl_ctx = m_ssl_ctx;
 #endif
+		// m_ssl_ctx is null if the certificate failed to load
+		if (is_ssl_torrent()) req.kind |= tracker_request::ssl_torrent;
 
 		req.redundant = m_total_redundant_bytes;
 		// exclude redundant bytes if we should
@@ -3689,6 +3691,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			req.filter = m_ip_filter;
 
 		req.kind |= tracker_request::scrape_request;
+		if (is_ssl_torrent()) req.kind |= tracker_request::ssl_torrent;
 
 		if (!tracker_supported(ae))
 			return;

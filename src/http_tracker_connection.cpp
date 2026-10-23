@@ -129,6 +129,11 @@ namespace libtorrent::aux {
 		aux::session_settings const& settings = m_man.settings();
 		bool const ssrf_mitigation = settings.get_bool(settings_pack::ssrf_mitigation);
 
+		aux::proxy_settings ps(settings);
+		// SSL torrents must authenticate the tracker themselves
+		if (tracker_req().kind & tracker_request::ssl_torrent)
+			ps.tls_origination = false;
+
 		// re-check SSRF mitigation on every dispatch, not just the first: a
 		// follower coalesced onto this connection's already-connected socket
 		// (see m_tracker_ip) never goes through on_filter()'s per-endpoint
@@ -142,8 +147,12 @@ namespace libtorrent::aux {
 		if (ssrf_mitigation && !m_tracker_ip.is_unspecified())
 		{
 			error_code ec;
-			string_view const path = parse_url_view(url, ec).path;
-			if (!ec && ssrf_blocks(m_tracker_ip, path))
+			url_view const parsed = parse_url_view(url, ec);
+			// with TLS origination, this is the trusted proxy's address
+			bool const tls_origination = ps.tls_origination && ps.proxy_tracker_connections && !i2p
+				&& (ps.type == settings_pack::http || ps.type == settings_pack::http_pw)
+				&& parsed.protocol == "https";
+			if (!ec && !tls_origination && ssrf_blocks(m_tracker_ip, parsed.path))
 			{
 				fail(errors::ssrf_mitigation, operation_t::bittorrent);
 				return;
@@ -371,7 +380,6 @@ namespace libtorrent::aux {
 		// and closes this connection (see on_drain()).
 		bool const keep_alive = !reuse_disabled && (!write_only || !m_followers.empty());
 
-		aux::proxy_settings ps(settings);
 		m_tracker_connection->get(url,
 			seconds(timeout),
 			ps.proxy_tracker_connections ? &ps : nullptr,
@@ -609,7 +617,9 @@ namespace libtorrent::aux {
 
 		aux::session_settings const& settings = m_man.settings();
 		bool const ssrf_mitigation = settings.get_bool(settings_pack::ssrf_mitigation);
-		if (ssrf_mitigation
+		// with TLS origination, these are the endpoints of the trusted proxy,
+		// which http_connection checks against proxy_trusted_cidrs
+		if (ssrf_mitigation && !c.tls_origination()
 			&& std::find_if(endpoints.begin(),
 				   endpoints.end(),
 				   [](tcp::endpoint const& ep) { return aux::is_local(ep.address()); })

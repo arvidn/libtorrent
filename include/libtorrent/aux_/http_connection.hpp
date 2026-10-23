@@ -111,7 +111,7 @@ struct TORRENT_EXTRA_EXPORT http_connection
 #if TORRENT_USE_I2P
 		, i2p_connection* i2p_conn = nullptr
 #endif
-		);
+		, bool tls_origination = false);
 
 	void close(bool force = false);
 
@@ -120,6 +120,9 @@ struct TORRENT_EXTRA_EXPORT http_connection
 	std::vector<tcp::endpoint> const& endpoints() const { return m_endpoints; }
 
 	std::string const& url() const { return m_url; }
+
+	// true if a trusted HTTP proxy originates TLS for the current request
+	bool tls_origination() const { return m_tls_origination; }
 
 private:
 #if TORRENT_USE_I2P
@@ -248,6 +251,8 @@ private:
 
 	// true if the connection is using ssl
 	bool m_ssl = false;
+
+	bool m_tls_origination = false;
 
 	bool m_abort = false;
 

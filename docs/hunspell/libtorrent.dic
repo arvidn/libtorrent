@@ -140,6 +140,7 @@ uint32
 HWND
 IPs
 CIDR
+CIDRs
 kademlia
 userdata
 dont
