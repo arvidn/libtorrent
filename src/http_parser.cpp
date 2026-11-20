@@ -161,9 +161,11 @@ namespace libtorrent::aux {
 		auto const i = m_header.find(std::string(key));
 #endif
 		if (i == m_header.end()) return std::nullopt;
-		auto const val = std::atol(i->second.c_str());
+		std::int64_t const val = std::strtoll(i->second.c_str(), nullptr, 10);
 		if (val <= 0) return std::nullopt;
-		return seconds32(val);
+		// the duration is added to a 32 bit time point. Limit it to a week, to
+		// not overflow
+		return seconds32(std::min(val, std::int64_t(7 * 24 * 60 * 60)));
 	}
 
 	http_parser::~http_parser() = default;
