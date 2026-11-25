@@ -1897,7 +1897,7 @@ TORRENT_TEST(removed)
 	TEST_CHECK(a != nullptr);
 }
 
-#if TORRENT_ABI_VERSION == 1 && TORRENT_USE_I2P
+#if TORRENT_ABI_VERSION == 1
 namespace {
 // adds a torrent through the deprecated add_torrent_params::resume_data
 // field, with resume data saved from a torrent with resume_flags
@@ -1917,8 +1917,40 @@ torrent_flags_t legacy_resume_flags(
 	p.resume_data = write_resume_data_buf(saved);
 	return ses.add_torrent(std::move(p)).flags();
 }
+
+torrent_flags_t const network_flags =
+	torrent_flags::allow_i2p_peers | torrent_flags::allow_clearnet_peers;
 } // anonymous namespace
 
+TORRENT_TEST(legacy_resume_network_flags)
+{
+	// resume data wins
+	TEST_CHECK((legacy_resume_flags(torrent_flags::allow_i2p_peers, {}) & network_flags)
+		== torrent_flags::allow_i2p_peers);
+	TEST_CHECK(
+		(legacy_resume_flags(torrent_flags::allow_i2p_peers, torrent_flags::allow_clearnet_peers)
+			& network_flags)
+		== torrent_flags::allow_i2p_peers);
+	TEST_CHECK((legacy_resume_flags(network_flags, {}) & network_flags) == network_flags);
+}
+
+TORRENT_TEST(legacy_resume_network_flags_automatic)
+{
+	// resume data in automatic mode keeps the caller's policy
+	TEST_CHECK((legacy_resume_flags({}, torrent_flags::allow_i2p_peers) & network_flags)
+		== torrent_flags::allow_i2p_peers);
+	TEST_CHECK((legacy_resume_flags({}, {}) & network_flags) == torrent_flags_t{});
+}
+
+TORRENT_TEST(legacy_resume_network_flags_override)
+{
+	TEST_CHECK((legacy_resume_flags(torrent_flags::allow_clearnet_peers,
+					torrent_flags::allow_i2p_peers | add_torrent_params::flag_override_resume_data)
+				   & network_flags)
+		== torrent_flags::allow_i2p_peers);
+}
+
+#if TORRENT_USE_I2P
 TORRENT_TEST(legacy_resume_i2p_torrent)
 {
 	TEST_CHECK(legacy_resume_flags(torrent_flags::i2p_torrent, {}) & torrent_flags::i2p_torrent);
@@ -1926,4 +1958,5 @@ TORRENT_TEST(legacy_resume_i2p_torrent)
 				   torrent_flags::i2p_torrent, add_torrent_params::flag_override_resume_data)
 		& torrent_flags::i2p_torrent);
 }
+#endif
 #endif
