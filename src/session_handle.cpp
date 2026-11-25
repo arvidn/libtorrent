@@ -339,6 +339,17 @@ namespace {
 
 			atp.flags &= ~mask;
 			atp.flags |= resume_data.flags & mask;
+
+			// resume data in automatic mode keeps the caller's policy. The two
+			// flags are one setting, OR-ing them could turn i2p-only into mixed
+			// mode
+			torrent_flags_t const network_mask =
+				torrent_flags::allow_i2p_peers | torrent_flags::allow_clearnet_peers;
+			if (resume_data.flags & network_mask)
+			{
+				atp.flags &= ~network_mask;
+				atp.flags |= resume_data.flags & network_mask;
+			}
 		}
 		else
 		{
