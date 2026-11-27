@@ -60,7 +60,7 @@ std::vector<ip_range<address_v4>> const expected1 =
 	, {addr4("3.0.0.1"), addr4("255.255.255.255"), 0}
 };
 
-// **** test joining of ranges at the end ****
+// test joining of ranges at the end
 TORRENT_TEST(joining_ranges_at_end)
 {
 	ip_filter f;
@@ -73,7 +73,7 @@ TORRENT_TEST(joining_ranges_at_end)
 	TEST_CHECK(range == expected1);
 }
 
-// **** test joining of ranges at the start ****
+// test joining of ranges at the start
 TORRENT_TEST(joining_ranges_at_start)
 {
 	ip_filter f;
@@ -86,7 +86,7 @@ TORRENT_TEST(joining_ranges_at_start)
 	TEST_CHECK(range == expected1);
 }
 
-// **** test joining of overlapping ranges at the start ****
+// test joining of overlapping ranges at the start
 TORRENT_TEST(joining_overlapping_ranges_at_start)
 {
 	ip_filter f;
@@ -99,7 +99,7 @@ TORRENT_TEST(joining_overlapping_ranges_at_start)
 	TEST_CHECK(range == expected1);
 }
 
-// **** test joining of overlapping ranges at the end ****
+// test joining of overlapping ranges at the end
 TORRENT_TEST(joining_overlapping_ranges_at_end)
 {
 	ip_filter f;
@@ -112,7 +112,7 @@ TORRENT_TEST(joining_overlapping_ranges_at_end)
 	TEST_CHECK(range == expected1);
 }
 
-// **** test joining of multiple overlapping ranges 1 ****
+// test joining of multiple overlapping ranges 1
 TORRENT_TEST(joining_multiple_overlapping_ranges_1)
 {
 	ip_filter f;
@@ -135,7 +135,7 @@ TORRENT_TEST(joining_multiple_overlapping_ranges_1)
 	TEST_CHECK(range == expected);
 }
 
-// **** test joining of multiple overlapping ranges 2 ****
+// test joining of multiple overlapping ranges 2
 TORRENT_TEST(joining_multiple_overlapping_ranges_2)
 {
 	ip_filter f;
@@ -159,7 +159,7 @@ TORRENT_TEST(joining_multiple_overlapping_ranges_2)
 	TEST_CHECK(range == expected);
 }
 
-// **** test IPv6 ****
+// test IPv6
 TORRENT_TEST(ipv6)
 {
 	std::vector<ip_range<address_v6>> const expected2 =
@@ -202,39 +202,49 @@ TORRENT_TEST(ipv6_low_half)
 	test_rules_invariant(std::get<1>(f.export_filter()), f);
 }
 
-namespace {
-
-// addr_less() must order addresses the same way as comparing their bytes
-// lexicographically, which is what makes ranges of addresses contiguous
-template <typename Bytes>
-void test_addr_less()
+// a range ending at the last address of a /64 makes the next range start
+// with a carry into the upper 64 bits, and exporting the range before one
+// starting at the first address of a /64 borrows from them
+TORRENT_TEST(ipv6_carry)
 {
-	Bytes a;
-	a.fill(0x80);
-	TEST_CHECK(!aux::addr_less(a, a));
-	for (std::size_t i = 0; i < a.size(); ++i)
-	{
-		Bytes b = a;
-		b[i] = 0x81;
-		TEST_CHECK(aux::addr_less(a, b));
-		TEST_CHECK(!aux::addr_less(b, a));
+	ip_filter f;
+	f.add_rule(addr("2001:db8::"), addr("2001:db8::ffff:ffff:ffff:ffff"), ip_filter::blocked);
 
-		// an earlier byte outweighs any later byte
-		if (i + 1 < a.size())
-		{
-			b[i + 1] = 0;
-			TEST_CHECK(aux::addr_less(a, b));
-			TEST_CHECK(!aux::addr_less(b, a));
-		}
-	}
+	TEST_CHECK(f.access(addr("2001:db7:ffff:ffff:ffff:ffff:ffff:ffff")) == 0);
+	TEST_CHECK(f.access(addr("2001:db8::")) == ip_filter::blocked);
+	TEST_CHECK(f.access(addr("2001:db8::ffff:ffff:ffff:ffff")) == ip_filter::blocked);
+	TEST_CHECK(f.access(addr("2001:db8:0:1::")) == 0);
+
+	std::vector<ip_range<address_v6>> const expected = {
+		{addr6("::"), addr6("2001:db7:ffff:ffff:ffff:ffff:ffff:ffff"), 0},
+		{addr6("2001:db8::"), addr6("2001:db8::ffff:ffff:ffff:ffff"), ip_filter::blocked},
+		{addr6("2001:db8:0:1::"), addr6("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"), 0},
+	};
+	auto const ranges = std::get<1>(f.export_filter());
+	test_rules_invariant(ranges, f);
+	TEST_CHECK(ranges == expected);
 }
 
-} // anonymous namespace
-
-TORRENT_TEST(addr_less)
+// IPv4 rules covering the edges of the address space
+TORRENT_TEST(ipv4_edges)
 {
-	test_addr_less<address_v4::bytes_type>();
-	test_addr_less<address_v6::bytes_type>();
+	ip_filter f;
+	f.add_rule(addr("0.0.0.0"), addr("0.0.0.255"), ip_filter::blocked);
+	f.add_rule(addr("255.255.255.0"), addr("255.255.255.255"), ip_filter::blocked);
+
+	TEST_CHECK(f.access(addr("0.0.0.0")) == ip_filter::blocked);
+	TEST_CHECK(f.access(addr("0.0.1.0")) == 0);
+	TEST_CHECK(f.access(addr("255.255.254.255")) == 0);
+	TEST_CHECK(f.access(addr("255.255.255.255")) == ip_filter::blocked);
+
+	std::vector<ip_range<address_v4>> const expected = {
+		{addr4("0.0.0.0"), addr4("0.0.0.255"), ip_filter::blocked},
+		{addr4("0.0.1.0"), addr4("255.255.254.255"), 0},
+		{addr4("255.255.255.0"), addr4("255.255.255.255"), ip_filter::blocked},
+	};
+	auto const ranges = std::get<0>(f.export_filter());
+	test_rules_invariant(ranges, f);
+	TEST_CHECK(ranges == expected);
 }
 
 TORRENT_TEST(default_empty)
@@ -260,8 +270,8 @@ TORRENT_TEST(default_empty)
 	}
 }
 
-// **** test that v4-mapped IPv6 addresses are treated as their IPv4
-// equivalent when looking up an address ****
+// test that v4-mapped IPv6 addresses are treated as their IPv4
+// equivalent when looking up an address
 TORRENT_TEST(v4_mapped_access)
 {
 	ip_filter f;
@@ -274,10 +284,10 @@ TORRENT_TEST(v4_mapped_access)
 	TEST_EQUAL(f.access(addr("1234::1")), 0);
 }
 
-// **** test that adding a rule expressed as a v4-mapped IPv6 range ends
+// test that adding a rule expressed as a v4-mapped IPv6 range ends
 // up blocking the corresponding IPv4 addresses, and does not create a
 // dead rule in the IPv6 filter (which access() never queries for
-// addresses in the v4-mapped range) ****
+// addresses in the v4-mapped range)
 TORRENT_TEST(v4_mapped_add_rule)
 {
 	ip_filter f;
@@ -292,10 +302,10 @@ TORRENT_TEST(v4_mapped_add_rule)
 	TEST_EQUAL(rangev6[0].flags, 0);
 }
 
-// **** test that a v6 rule which only partially overlaps (or straddles)
+// test that a v6 rule which only partially overlaps (or straddles)
 // ::ffff:0:0/96 is kept as a plain IPv6 rule and is not split at the
 // boundary, i.e. it has no effect on IPv4 addresses. Only a range with
-// both endpoints expressed as v4-mapped addresses is normalized. ****
+// both endpoints expressed as v4-mapped addresses is normalized.
 TORRENT_TEST(v4_mapped_range_not_split)
 {
 	ip_filter f;
@@ -305,8 +315,8 @@ TORRENT_TEST(v4_mapped_range_not_split)
 	TEST_EQUAL(f.access(addr("2000::1")), ip_filter::blocked);
 }
 
-// **** test that a v6 range not overlapping the v4-mapped subnet leaves
-// the IPv4 filter untouched ****
+// test that a v6 range not overlapping the v4-mapped subnet leaves
+// the IPv4 filter untouched
 TORRENT_TEST(v4_mapped_range_no_overlap)
 {
 	ip_filter f;
@@ -317,6 +327,45 @@ TORRENT_TEST(v4_mapped_range_no_overlap)
 	auto const range4 = std::get<0>(f.export_filter());
 	TEST_EQUAL(range4.size(), 1);
 	TEST_EQUAL(range4[0].flags, 0);
+}
+
+// a range mixing IPv4 and IPv6 endpoints is ignored
+TORRENT_TEST(mixed_range_ignored)
+{
+	ip_filter f;
+	f.add_rule(addr("::ffff:1.2.3.4"), addr6("2000::"), ip_filter::blocked);
+	f.add_rule(addr6("::1"), addr4("1.2.3.4"), ip_filter::blocked);
+	f.add_rule(addr4("1.2.3.4"), addr("::ffff:1.2.3.5"), ip_filter::blocked);
+
+	TEST_CHECK(f.empty());
+}
+
+// the IPv6 export must not contain ranges with a v4-mapped endpoint, since
+// those can't be added back. Rule boundaries right at the edges of the
+// v4-mapped block would otherwise produce such ranges
+TORRENT_TEST(v4_mapped_export_round_trip)
+{
+	ip_filter f;
+	f.add_rule(addr6("::"), addr6("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"), ip_filter::blocked);
+	f.add_rule(addr6("::"), addr6("::fffe:ffff:ffff"), 0);
+	f.add_rule(addr6("::1:0:0:0"), addr6("::1:0:0:1"), 0);
+
+	auto const ranges = std::get<1>(f.export_filter());
+	for (auto const& r : ranges)
+	{
+		TEST_CHECK(!r.first.is_v4_mapped());
+		TEST_CHECK(!r.last.is_v4_mapped());
+	}
+
+	ip_filter copy;
+	for (auto const& r : ranges)
+		copy.add_rule(r.first, r.last, r.flags);
+
+	TEST_CHECK(copy.export_filter() == f.export_filter());
+	TEST_EQUAL(copy.access(addr6("::fffe:ffff:ffff")), 0);
+	TEST_EQUAL(copy.access(addr6("::1:0:0:1")), 0);
+	TEST_EQUAL(copy.access(addr6("::1:0:0:2")), ip_filter::blocked);
+	TEST_EQUAL(copy.access(addr4("1.2.3.4")), 0);
 }
 
 TORRENT_TEST(port_filter)
