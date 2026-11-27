@@ -16,6 +16,10 @@ see LICENSE file.
 #include "libtorrent/error_code.hpp"
 #include <cstring>
 
+#if defined __APPLE__ && TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
+#include "libtorrent/aux_/route.h"
+#endif
+
 using namespace lt;
 using namespace lt::aux;
 
@@ -290,3 +294,44 @@ TORRENT_TEST(has_internet_route)
 	TEST_CHECK(has_internet_route("tun1", AF_INET, routes));
 	TEST_CHECK(has_internet_route("tun1", AF_INET6, routes));
 }
+
+#if defined __APPLE__ && TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
+TORRENT_TEST(darwin_ipv4_interface_route)
+{
+	// Darwin pads routing sockaddrs to four bytes. The link gateway takes
+	// twelve bytes and the compact /1 netmask has only one address byte.
+	struct
+	{
+		rt_msghdr header{};
+		sockaddr_in dst{};
+		char gateway[12]{};
+		char mask[8]{};
+	} msg;
+	msg.header.rtm_msglen = sizeof(msg);
+	msg.header.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_NETMASK;
+	msg.header.rtm_flags = RTF_UP;
+	msg.dst.sin_len = sizeof(msg.dst);
+	msg.dst.sin_family = AF_INET;
+	msg.dst.sin_addr.s_addr = htonl(0x80000000);
+	msg.gateway[0] = sizeof(msg.gateway);
+	msg.gateway[1] = AF_LINK;
+	msg.mask[0] = 5;
+	msg.mask[4] = static_cast<char>(0x80);
+	// Padding is outside sa_len and must not become part of the mask.
+	msg.mask[5] = 1;
+
+	ip_route route;
+	TEST_CHECK(parse_sysctl_route(&msg.header, route));
+	TEST_EQUAL(route.destination, make_address("128.0.0.0"));
+	TEST_EQUAL(route.netmask, make_address("128.0.0.0"));
+	TEST_CHECK(route.gateway.is_unspecified());
+
+	for (int flag : {RTF_HOST, RTF_IFSCOPE, RTF_REJECT, RTF_BLACKHOLE})
+	{
+		msg.header.rtm_flags = RTF_UP | flag;
+		TEST_CHECK(!parse_sysctl_route(&msg.header, route));
+	}
+	msg.header.rtm_flags = 0;
+	TEST_CHECK(!parse_sysctl_route(&msg.header, route));
+}
+#endif
