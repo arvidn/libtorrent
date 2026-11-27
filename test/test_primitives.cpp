@@ -248,7 +248,7 @@ TORRENT_TEST(announce_endpoint_initialize)
 
 TORRENT_TEST(byteswap)
 {
-	TEST_CHECK(aux::swap_byteorder(0x12345678) == 0x78563412);
+	TEST_CHECK(aux::swap_byteorder(0x12345678u) == 0x78563412);
 	TEST_CHECK(aux::swap_byteorder(0xfeefaffa) == 0xfaafeffe);
 }
 

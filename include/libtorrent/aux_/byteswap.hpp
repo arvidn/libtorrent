@@ -59,6 +59,16 @@ inline std::uint32_t swap_byteorder(std::uint32_t const x)
 #endif
 }
 
+inline std::uint64_t swap_byteorder(std::uint64_t const x)
+{
+#ifdef __GNUC__
+	return __builtin_bswap64(x);
+#else
+	return std::uint64_t(swap_byteorder(std::uint32_t(x))) << 32
+		| swap_byteorder(std::uint32_t(x >> 32));
+#endif
+}
+
 inline std::uint32_t little_endian_to_host(std::uint32_t x)
 {
 #if BOOST_ENDIAN_BIG_BYTE
@@ -70,6 +80,16 @@ inline std::uint32_t little_endian_to_host(std::uint32_t x)
 #endif
 }
 
+inline std::uint64_t big_endian_to_host(std::uint64_t const x)
+{
+#if BOOST_ENDIAN_BIG_BYTE
+	return x;
+#elif BOOST_ENDIAN_LITTLE_BYTE
+	return swap_byteorder(x);
+#else
+#error "unknown endian"
+#endif
+}
 }
 }
 

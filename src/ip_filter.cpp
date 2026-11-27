@@ -8,13 +8,49 @@ You may use, distribute and modify this code under the terms of the BSD license,
 see LICENSE file.
 */
 
+#include <cstring> // for memcpy
 #include <iterator> // for next
 
 #include "libtorrent/ip_filter.hpp"
 #include "libtorrent/assert.hpp"
 #include "libtorrent/aux_/ip_helpers.hpp"
+#include "libtorrent/aux_/byteswap.hpp"
+#include "libtorrent/aux_/io_bytes.hpp"
 
 namespace libtorrent {
+
+namespace {
+
+// this is on the lookup path. Reading the bytes one at a time with
+// read_uint64() isn't turned into a byte swap by GCC here, since the bytes
+// are held in registers
+aux::ipv6_int to_int(address_v6 const& addr)
+{
+	auto const bytes = addr.to_bytes();
+	// TODO: use std::bit_cast instead of memcpy() once this is merged into master
+	std::uint64_t high;
+	std::uint64_t low;
+	std::memcpy(&high, bytes.data(), sizeof(high));
+	std::memcpy(&low, bytes.data() + sizeof(high), sizeof(low));
+	return {aux::big_endian_to_host(high), aux::big_endian_to_host(low)};
+}
+
+constexpr aux::ipv6_int v4_mapped_first{0, 0xffff00000000};
+constexpr aux::ipv6_int v4_mapped_last{0, 0xffffffffffff};
+
+address_v4 to_external(std::uint32_t const addr) { return address_v4(addr); }
+
+address_v6 to_external(aux::ipv6_int const& addr)
+{
+	address_v6::bytes_type bytes;
+	auto it = bytes.begin();
+	aux::write_uint64(addr.first, it);
+	aux::write_uint64(addr.second, it);
+	return address_v6(bytes);
+}
+
+std::uint16_t to_external(std::uint16_t const port) { return port; }
+} // anonymous namespace
 
 	ip_filter::ip_filter() = default;
 	ip_filter::ip_filter(ip_filter const&) = default;
@@ -25,42 +61,57 @@ namespace libtorrent {
 
 	bool ip_filter::empty() const { return m_filter4.empty() && m_filter6.empty(); }
 
-	void ip_filter::add_rule(address const& first, address const& last, std::uint32_t flags)
+	void ip_filter::add_rule(address const& first, address const& last, std::uint32_t const flags)
 	{
-		if (first.is_v4())
-		{
-			TORRENT_ASSERT(last.is_v4());
-			m_filter4.add_rule(first.to_v4().to_bytes(), last.to_v4().to_bytes(), flags);
-			return;
-		}
-
-		TORRENT_ASSERT(first.is_v6());
-		TORRENT_ASSERT(last.is_v6());
-
 		address const a = aux::normalize_address(first);
 		address const b = aux::normalize_address(last);
 
-		if (a.is_v4() && b.is_v4())
+		if (first.is_v4() != last.is_v4() || a.is_v4() != b.is_v4())
+			return;
+
+		if (a.is_v4())
 		{
-			m_filter4.add_rule(a.to_v4().to_bytes(), b.to_v4().to_bytes(), flags);
+			m_filter4.add_rule(a.to_v4().to_uint(), b.to_v4().to_uint(), flags);
 			return;
 		}
 
-		m_filter6.add_rule(first.to_v6().to_bytes(), last.to_v6().to_bytes(), flags);
+		m_filter6.add_rule(to_int(first.to_v6()), to_int(last.to_v6()), flags);
 	}
 
 	std::uint32_t ip_filter::access(address const& addr) const
 	{
 		address const a = aux::normalize_address(addr);
 		if (a.is_v4())
-			return m_filter4.access(a.to_v4().to_bytes());
-		return m_filter6.access(a.to_v6().to_bytes());
+			return m_filter4.access(a.to_v4().to_uint());
+		return m_filter6.access(to_int(a.to_v6()));
 	}
 
 	ip_filter::filter_tuple_t ip_filter::export_filter() const
 	{
-		return std::make_tuple(m_filter4.export_filter<address_v4>()
-			, m_filter6.export_filter<address_v6>());
+		// access() never looks up v4-mapped addresses in m_filter6. Leaving
+		// that block out keeps every exported range a valid add_rule() input,
+		// rather than one mixing a v4-mapped and a non-mapped endpoint.
+		// Merging neighbors across it makes the export independent of the
+		// unreachable rules inside it
+		std::vector<ip_range<address_v6>> v6;
+		for (auto r : m_filter6.export_filter<address_v6>())
+		{
+			bool const first_mapped = r.first.is_v4_mapped();
+			bool const last_mapped = r.last.is_v4_mapped();
+			if (first_mapped && last_mapped)
+				continue;
+			if (!v6.empty() && v6.back().flags == r.flags)
+			{
+				v6.back().last = r.last;
+				continue;
+			}
+			if (first_mapped)
+				r.first = to_external(aux::plus_one(v4_mapped_last));
+			if (last_mapped)
+				r.last = to_external(aux::minus_one(v4_mapped_first));
+			v6.push_back(r);
+		}
+		return std::make_tuple(m_filter4.export_filter<address_v4>(), std::move(v6));
 	}
 
 	port_filter::port_filter() = default;
@@ -243,26 +294,28 @@ namespace aux {
 			, end(m_access_list.end()); i != end;)
 		{
 			ip_range<ExternalAddressType> r;
-			r.first = ExternalAddressType(i->start);
+			r.first = to_external(i->start);
 			r.flags = i->access;
 
 			++i;
 			if (i == end)
-				r.last = ExternalAddressType(max_addr<Addr>());
+				r.last = to_external(max_addr<Addr>());
 			else
-				r.last = ExternalAddressType(minus_one(i->start));
+				r.last = to_external(minus_one(i->start));
 
 			ret.push_back(r);
 		}
 		return ret;
 	}
 
-	template class EXPORT_INST filter_impl<address_v4::bytes_type>;
-	template class EXPORT_INST filter_impl<address_v6::bytes_type>;
+	template class EXPORT_INST filter_impl<std::uint32_t>;
+	template class EXPORT_INST filter_impl<ipv6_int>;
 	template class EXPORT_INST filter_impl<std::uint16_t>;
 
-	template EXPORT_INST std::vector<ip_range<address_v4>> filter_impl<address_v4::bytes_type>::export_filter() const;
-	template EXPORT_INST std::vector<ip_range<address_v6>> filter_impl<address_v6::bytes_type>::export_filter() const;
+	template EXPORT_INST std::vector<ip_range<address_v4>>
+	filter_impl<std::uint32_t>::export_filter() const;
+	template EXPORT_INST std::vector<ip_range<address_v6>>
+	filter_impl<ipv6_int>::export_filter() const;
 	template EXPORT_INST std::vector<ip_range<std::uint16_t>> filter_impl<std::uint16_t>::export_filter() const;
 
 #undef EXPORT_INST
