@@ -1272,6 +1272,152 @@ TORRENT_TEST_DISK_IO(test_disk_io_num_blocks_written)
 	TEST_EQUAL(cnt[lt::counters::num_blocks_written], 2);
 }
 
+// the back ends assert on an invalid index, the fallback is only reachable with
+// asserts disabled
+#if !TORRENT_USE_ASSERTS
+// a job posted for a removed storage, or for an index that was never handed
+// out, fails with operation_aborted
+TORRENT_TEST_DISK_IO(test_disk_io_invalid_storage_index)
+{
+	lt::io_context ios;
+	lt::counters cnt;
+	lt::settings_pack sett = lt::default_settings();
+	std::unique_ptr<lt::disk_interface> disk_thread = disk_io(ios, sett, cnt);
+	// ~pread_disk_io asserts that abort() has been called
+	auto const abort_guard = lt::aux::scope_end([&] { disk_thread->abort(true); });
+
+	int const piece_size = 2 * lt::default_block_size;
+	lt::file_storage fs;
+	fs.set_piece_length(piece_size);
+	fs.add_file("test-torrent/file", piece_size * 2, {});
+	fs.set_num_pieces(2);
+	lt::storage_holder storage =
+		add_test_torrent(*disk_thread, fs, "test_torrent_store_invalid_index", true, false);
+	lt::storage_index_t const removed = storage;
+	storage.reset();
+	TEST_CHECK(!storage);
+
+	std::vector<char> const buffer(std::size_t(lt::default_block_size), 'A');
+	lt::peer_request req;
+	req.piece = lt::piece_index_t{0};
+	req.start = 0;
+	req.length = lt::default_block_size;
+
+	auto const is_aborted = [](lt::storage_error const& e) {
+		return e.ec == boost::asio::error::operation_aborted;
+	};
+
+	for (lt::storage_index_t const idx : {removed, lt::storage_index_t{1000}})
+	{
+		int completions = 0;
+		int failed = 0;
+		auto const check = [&](lt::storage_error const& e) {
+			++completions;
+			if (is_aborted(e))
+				++failed;
+		};
+
+		disk_thread->async_read(
+			idx, req, [&](lt::disk_buffer_holder, lt::storage_error const& e) { check(e); });
+		TEST_CHECK(!disk_thread->async_write(
+			idx, req, buffer.data(), {}, [&](lt::storage_error const& e) { check(e); }));
+		disk_thread->async_hash(idx,
+			req.piece,
+			{},
+			lt::disk_interface::v1_hash,
+			[&](lt::piece_index_t, lt::sha1_hash const&, lt::storage_error const& e) { check(e); });
+		disk_thread->async_hash2(idx,
+			req.piece,
+			0,
+			{},
+			[&](lt::piece_index_t, lt::sha256_hash const&, lt::storage_error const& e) {
+				check(e);
+			});
+		disk_thread->async_rename_file(idx,
+			0_file,
+			"renamed",
+			[&](std::string const&, lt::file_index_t, lt::storage_error const& e) { check(e); });
+		disk_thread->async_set_file_priority(idx,
+			{},
+			[&](lt::storage_error const& e,
+				lt::aux::vector<lt::download_priority_t, lt::file_index_t>) { check(e); });
+		bool released = false;
+		disk_thread->async_release_files(idx, [&] { released = true; });
+		disk_thread->submit_jobs();
+
+		int const num_jobs = 6;
+		auto const start_time = lt::aux::time_now();
+		while (!released || completions < num_jobs)
+		{
+			ios.run_for(5ms);
+			if (lt::aux::time_now() - start_time > 10s)
+			{
+				TEST_ERROR("timeout");
+				break;
+			}
+		}
+		ios.restart();
+		TEST_CHECK(released);
+		TEST_EQUAL(completions, num_jobs);
+		TEST_EQUAL(failed, num_jobs);
+	}
+	TEST_EQUAL(cnt[lt::counters::num_blocks_written], 0);
+}
+
+// a read on a removed index fails, even if the removed storage still has
+// writes that haven't been flushed
+TORRENT_TEST_DISK_IO(test_disk_io_read_removed_storage_pending_write)
+{
+	lt::io_context ios;
+	lt::counters cnt;
+	lt::settings_pack sett = lt::default_settings();
+	std::unique_ptr<lt::disk_interface> disk_thread = disk_io(ios, sett, cnt);
+	auto const abort_guard = lt::aux::scope_end([&] { disk_thread->abort(true); });
+
+	lt::file_storage fs;
+	fs.set_piece_length(lt::default_block_size);
+	fs.add_file("test-torrent/file", lt::default_block_size, {});
+	fs.set_num_pieces(1);
+	lt::storage_holder storage =
+		add_test_torrent(*disk_thread, fs, "test_torrent_store_pending_write", true, false);
+	lt::storage_index_t const removed = storage;
+
+	std::vector<char> const buffer(std::size_t(lt::default_block_size), 'A');
+	lt::peer_request req;
+	req.piece = lt::piece_index_t{0};
+	req.start = 0;
+	req.length = lt::default_block_size;
+
+	bool write_done = false;
+	disk_thread->async_write(
+		removed, req, buffer.data(), {}, [&](lt::storage_error const&) { write_done = true; });
+	storage.reset();
+
+	bool read_done = false;
+	lt::storage_error read_error;
+	disk_thread->async_read(removed, req, [&](lt::disk_buffer_holder, lt::storage_error const& e) {
+		read_done = true;
+		read_error = e;
+	});
+	disk_thread->submit_jobs();
+
+	auto const start_time = lt::aux::time_now();
+	while (!read_done || !write_done)
+	{
+		ios.run_for(5ms);
+		if (lt::aux::time_now() - start_time > 10s)
+		{
+			TEST_ERROR("timeout");
+			break;
+		}
+	}
+	ios.restart();
+	TEST_CHECK(read_done);
+	TEST_CHECK(write_done);
+	TEST_EQUAL(read_error.ec, boost::asio::error::operation_aborted);
+}
+#endif // TORRENT_USE_ASSERTS
+
 // like test_pread_disk_io_fence, but raises a SECOND, stacked fence in the
 // middle of each piece (after its first block), leaving a partial piece queued
 // between two fences. Exercises forward progress when a stacked fence is
