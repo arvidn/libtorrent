@@ -16,6 +16,8 @@ see LICENSE file.
 
 #include <string>
 #include <memory>
+#include <limits>
+#include <cstdint>
 
 #include "libtorrent/fwd.hpp"
 #include "libtorrent/units.hpp"
@@ -410,11 +412,13 @@ namespace file_open_mode {
 
 		// release ownership of the storage, removing the torrent from
 		// the disk subsystem. After this call the holder is empty and
-		// ``operator bool()`` returns false.
+		// ``operator bool()`` returns false. The index it converts to no
+		// longer refers to any storage.
 		void reset()
 		{
 			if (m_disk_io) m_disk_io->remove_torrent(m_idx);
 			m_disk_io = nullptr;
+			m_idx = invalid_idx;
 		}
 
 		storage_holder(storage_holder const&) = delete;
@@ -425,6 +429,7 @@ namespace file_open_mode {
 			, m_idx(rhs.m_idx)
 		{
 			rhs.m_disk_io = nullptr;
+			rhs.m_idx = invalid_idx;
 		}
 
 		storage_holder& operator=(storage_holder&& rhs) noexcept
@@ -434,11 +439,15 @@ namespace file_open_mode {
 			m_disk_io = rhs.m_disk_io;
 			m_idx = rhs.m_idx;
 			rhs.m_disk_io = nullptr;
+			rhs.m_idx = invalid_idx;
 			return *this;
 		}
+
 	private:
+		static constexpr storage_index_t invalid_idx{std::numeric_limits<std::uint32_t>::max()};
+
 		disk_interface* m_disk_io = nullptr;
-		storage_index_t m_idx{0};
+		storage_index_t m_idx = invalid_idx;
 	};
 
 } // namespace libtorrent

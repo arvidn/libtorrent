@@ -5537,7 +5537,8 @@ bool trigger_announce(aux::session_interface& ses,
 			catch (std::exception const& e)
 			{
 				TORRENT_UNUSED(e);
-				m_storage.reset();
+				// m_storage is kept until the torrent is destructed, since there
+				// may still be outstanding jobs referring to its index
 #ifndef TORRENT_DISABLE_LOGGING
 				debug_log("Failed to flush disk cache: %s", e.what());
 #endif
