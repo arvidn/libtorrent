@@ -934,7 +934,7 @@ namespace libtorrent::aux {
 		void announce_with_tracker(event_t = event_t::none, bool high_priority = false);
 		void announce_tracker_now(aux::announce_entry& ae, event_t e, bool high_priority);
 		void refresh_tracker_endpoints();
-		aux::announce_policy make_announce_policy(event_t e) const;
+		aux::announce_flags_t tracker_announce_flags(event_t e) const;
 
 		// populates the fields of a tracker_request that describe this
 		// torrent's state, i.e. everything that's the same regardless of

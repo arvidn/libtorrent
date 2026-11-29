@@ -262,13 +262,13 @@ tracker_list::lane_state& tracker_list::find_lane(aux::listen_socket_handle cons
 	return m_lanes.emplace_back(s);
 }
 
-bool tracker_list::all_lanes_done(announce_policy const& p) const
+bool tracker_list::all_lanes_done(announce_flags_t const flags) const
 {
 	if (m_lanes.empty())
 		return false;
 	return std::all_of(m_lanes.begin(), m_lanes.end(), [&](lane_state const& l) {
 		for (protocol_version const v : all_versions)
-			if (p.protocols[v] && !l.state[v].done)
+			if ((flags & announce_flags::version(v)) && !l.state[v].done)
 				return false;
 		return true;
 	});

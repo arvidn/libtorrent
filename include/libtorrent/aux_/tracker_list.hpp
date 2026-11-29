@@ -23,6 +23,7 @@ see LICENSE file.
 #include "libtorrent/aux_/array.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
 #include "libtorrent/aux_/listen_socket_handle.hpp"
+#include "libtorrent/flags.hpp"
 #include "libtorrent/info_hash.hpp"
 #include "libtorrent/span.hpp"
 #include "libtorrent/time.hpp"
@@ -35,19 +36,27 @@ see LICENSE file.
 
 namespace libtorrent::aux {
 
-struct announce_policy
+using announce_flags_t = flags::bitfield_flag<std::uint8_t, struct announce_flags_tag>;
+
+namespace announce_flags {
+
+constexpr announce_flags_t all_tiers = 0_bit;
+constexpr announce_flags_t all_trackers = 1_bit;
+constexpr announce_flags_t seed = 2_bit;
+
+// there's no point in sending event=stopped to a tracker that never got
+// event=started
+constexpr announce_flags_t stopping = 3_bit;
+
+// the info hash versions the torrent has
+constexpr announce_flags_t v1 = 4_bit;
+constexpr announce_flags_t v2 = 5_bit;
+
+constexpr announce_flags_t version(protocol_version const v)
 {
-	bool all_tiers = false;
-	bool all_trackers = false;
-	bool is_seed = false;
-
-	// there's no point in sending event=stopped to a tracker that never got
-	// event=started
-	bool stopping = false;
-
-	// the info hash versions the torrent has
-	aux::array<bool, num_protocols, protocol_version> protocols{};
-};
+	return v == protocol_version::V1 ? v1 : v2;
+}
+}
 
 struct announce_slot
 {
@@ -111,15 +120,15 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 		bool complete_sent);
 
 	// Walks the trackers in tier order, independently for each listen socket
-	// and info hash version, and calls ``send`` with every announce_slot the
-	// policy selects that is due at ``now``. ``supported`` filters out
+	// and info hash version in ``flags``, and calls ``send`` with every
+	// announce_slot selected according to ``flags`` that is due at ``now``. ``supported`` filters out
 	// trackers that can't be used. Returns the earliest time a selected slot
 	// that isn't currently updating becomes due, or max() if there is none.
 	// When ``send`` doesn't announce, slots due now make the return value <=
 	// ``now``.
 	template <typename Supported, typename Send>
 	time_point32 select_announces(
-		time_point32 now, announce_policy const& p, Supported&& supported, Send&& send);
+		time_point32 now, announce_flags_t flags, Supported&& supported, Send&& send);
 
 	// TODO: make these iterators const
 	iterator begin() { return m_trackers.begin(); }
@@ -150,7 +159,7 @@ private:
 	};
 
 	lane_state& find_lane(aux::listen_socket_handle const& s);
-	bool all_lanes_done(announce_policy const& p) const;
+	bool all_lanes_done(announce_flags_t flags) const;
 
 #if TORRENT_USE_INVARIANT_CHECKS
 	friend struct libtorrent::invariant_access;
@@ -175,7 +184,7 @@ private:
 
 template <typename Supported, typename Send>
 time_point32 tracker_list::select_announces(
-	time_point32 const now, announce_policy const& p, Supported&& supported, Send&& send)
+	time_point32 const now, announce_flags_t const flags, Supported&& supported, Send&& send)
 {
 	time_point32 deadline = time_point32::max();
 	m_lanes.clear();
@@ -196,7 +205,7 @@ time_point32 tracker_list::select_announces(
 
 			for (protocol_version const v : all_versions)
 			{
-				if (!p.protocols[v])
+				if (!(flags & announce_flags::version(v)))
 					continue;
 
 				auto& st = lane.state[v];
@@ -205,7 +214,7 @@ time_point32 tracker_list::select_announces(
 
 				if (int(ae.tier) != st.tier)
 				{
-					if (st.tier_has_working && !p.all_tiers)
+					if (st.tier_has_working && !(flags & announce_flags::all_tiers))
 					{
 						st.done = true;
 						continue;
@@ -213,7 +222,7 @@ time_point32 tracker_list::select_announces(
 					st.tier = ae.tier;
 					st.tier_has_working = false;
 				}
-				else if (st.tier_has_working && !p.all_trackers)
+				else if (st.tier_has_working && !(flags & announce_flags::all_trackers))
 				{
 					continue;
 				}
@@ -221,10 +230,10 @@ time_point32 tracker_list::select_announces(
 				auto& a = aep.info_hashes[v];
 				if (ae.fail_limit != 0 && a.fails >= ae.fail_limit)
 					continue;
-				if (p.stopping && !a.start_sent)
+				if ((flags & announce_flags::stopping) && !a.start_sent)
 					continue;
 
-				time_point32 const due = a.due_time(p.is_seed);
+				time_point32 const due = a.due_time(bool(flags & announce_flags::seed));
 				// the slack matches can_announce()
 				if (!a.updating && now + seconds32(1) >= due)
 					send(announce_slot{ae, aep, v, a});
@@ -234,13 +243,13 @@ time_point32 tracker_list::select_announces(
 				if (a.is_working())
 				{
 					st.tier_has_working = true;
-					if (!p.all_tiers && !p.all_trackers)
+					if (!(flags & (announce_flags::all_tiers | announce_flags::all_trackers)))
 						st.done = true;
 				}
 			}
 		}
 
-		if (all_lanes_done(p))
+		if (all_lanes_done(flags))
 			break;
 	}
 	return deadline;

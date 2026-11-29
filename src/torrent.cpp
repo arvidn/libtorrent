@@ -3320,16 +3320,22 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			ver, sockets, bool(m_flags & torrent_internal_flags::complete_sent));
 	}
 
-	aux::announce_policy torrent::make_announce_policy(event_t const e) const
+	aux::announce_flags_t torrent::tracker_announce_flags(event_t const e) const
 	{
-		aux::announce_policy p;
-		p.all_tiers = settings().get_bool(settings_pack::announce_to_all_tiers);
-		p.all_trackers = settings().get_bool(settings_pack::announce_to_all_trackers);
-		p.is_seed = is_seed();
-		p.stopping = e == event_t::stopped;
-		p.protocols[protocol_version::V1] = m_info_hash.has_v1();
-		p.protocols[protocol_version::V2] = m_info_hash.has_v2();
-		return p;
+		aux::announce_flags_t ret{};
+		if (settings().get_bool(settings_pack::announce_to_all_tiers))
+			ret |= aux::announce_flags::all_tiers;
+		if (settings().get_bool(settings_pack::announce_to_all_trackers))
+			ret |= aux::announce_flags::all_trackers;
+		if (is_seed())
+			ret |= aux::announce_flags::seed;
+		if (e == event_t::stopped)
+			ret |= aux::announce_flags::stopping;
+		if (m_info_hash.has_v1())
+			ret |= aux::announce_flags::v1;
+		if (m_info_hash.has_v2())
+			ret |= aux::announce_flags::v2;
+		return ret;
 	}
 
 	void torrent::announce_with_tracker(event_t e, bool const high_priority)
@@ -3387,12 +3393,12 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		tracker_request req = build_tracker_request(e);
 		time_point32 const now = aux::time_now32();
-		aux::announce_policy const policy = make_announce_policy(e);
+		aux::announce_flags_t const aflags = tracker_announce_flags(e);
 
 		refresh_tracker_endpoints();
 		time_point32 const deadline = m_trackers.select_announces(
 			now,
-			policy,
+			aflags,
 			[this](aux::announce_entry const& ae) { return tracker_supported(ae); },
 			[&](aux::announce_slot const& s) {
 				// if trackerid is not specified for tracker use default one, probably set explicitly
@@ -3413,8 +3419,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		if (should_log())
 		{
 			debug_log("*** announce: [ all_tiers: %d all_trackers: %d num_trackers: %d next: %d ]",
-				policy.all_tiers,
-				policy.all_trackers,
+				bool(aflags & aux::announce_flags::all_tiers),
+				bool(aflags & aux::announce_flags::all_trackers),
 				int(m_trackers.size()),
 				deadline == time_point32::max() ? -1 : int(total_seconds(deadline - now)));
 		}
@@ -10725,7 +10731,7 @@ namespace {
 		refresh_tracker_endpoints();
 		time_point32 const deadline = m_trackers.select_announces(
 			now,
-			make_announce_policy(event_t::none),
+			tracker_announce_flags(event_t::none),
 			[this](aux::announce_entry const& ae) { return tracker_supported(ae); },
 			[](aux::announce_slot const&) {});
 		arm_tracker_timer(now, deadline);
