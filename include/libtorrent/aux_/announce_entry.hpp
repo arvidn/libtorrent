@@ -106,6 +106,11 @@ namespace aux {
 		// hasn't expired yet.
 		bool can_announce(time_point now, bool is_seed, std::uint8_t fail_limit) const;
 
+		// the earliest time an announce is allowed, ignoring ``updating`` and
+		// the fail limit. A seed that hasn't sent event=completed is exempt
+		// from the tracker's min interval.
+		time_point32 due_time(bool is_seed) const;
+
 		// returns true if the last time we tried to announce to this
 		// tracker succeeded, or if we haven't tried yet.
 		bool is_working() const { return fails == 0; }
