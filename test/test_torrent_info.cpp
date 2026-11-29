@@ -1799,6 +1799,42 @@ TORRENT_TEST(resolve_duplicates)
 		test_resolve_duplicates(t);
 }
 
+// every file that has to be renamed counts against max_duplicate_filenames,
+// also when the first name we try is free
+TORRENT_TEST(resolve_duplicates_limit)
+{
+	std::vector<lt::create_file_entry> fs;
+	for (auto const name : {"test/a", "test/A", "test/b", "test/B", "test/c", "test/C"})
+	{
+		fs.emplace_back(name, 0x4000);
+	}
+
+	lt::create_torrent t(std::move(fs), 0x4000, create_torrent::v1_only);
+
+	for (auto const i : t.piece_range())
+		t.set_hash(i, sha1_hash::max());
+
+	std::vector<char> const buf = t.generate_buf();
+
+	{
+		error_code ec;
+		load_torrent_limits cfg;
+		cfg.max_duplicate_filenames = 3;
+		auto const atp = load_torrent_buffer(buf, ec, cfg);
+		TEST_CHECK(!ec);
+		TEST_CHECK(atp.ti);
+		TEST_EQUAL(atp.renamed_files.size(), 3);
+	}
+
+	{
+		error_code ec;
+		load_torrent_limits cfg;
+		cfg.max_duplicate_filenames = 2;
+		load_torrent_buffer(buf, ec, cfg);
+		TEST_EQUAL(ec, errors::too_many_duplicate_filenames);
+	}
+}
+
 namespace {
 
 	// a small number of test_torrents entries validate fields that live

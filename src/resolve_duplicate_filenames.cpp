@@ -91,6 +91,12 @@ namespace {
 		// keep track of the total number of name collisions. If there are too
 		// many, it's probably a malicious torrent and we should just fail
 		int num_collisions = 0;
+
+		// bounds the total cost of scanning a hash bucket for a real match,
+		// whether or not one is found.
+		std::int64_t const max_bucket_scan = std::int64_t(fs.num_files()) * 16;
+		std::int64_t bucket_scan_cost = 0;
+
 		for (auto const i : fs.file_range())
 		{
 			// as long as this file already exists
@@ -102,6 +108,14 @@ namespace {
 				files.insert({hash, {i, 0}});
 				continue;
 			}
+
+			bucket_scan_cost += std::distance(range.first, range.second);
+			if (bucket_scan_cost > max_bucket_scan)
+			{
+				ec = errors::too_many_duplicate_filenames;
+				return {};
+			}
+
 			std::string const this_name = fs.file_path(i);
 			auto const match = std::find_if(
 				range.first, range.second, [&](std::pair<std::uint32_t, name_entry> const& o) {
@@ -144,6 +158,13 @@ namespace {
 			int cnt = 0;
 			for (;;)
 			{
+				++num_collisions;
+				if (num_collisions > max_duplicate_filenames)
+				{
+					ec = errors::too_many_duplicate_filenames;
+					return {};
+				}
+
 				++cnt;
 				char new_ext[50];
 				std::snprintf(new_ext, sizeof(new_ext), ".%d%s", cnt, ext.c_str());
@@ -156,12 +177,6 @@ namespace {
 				{
 					files.insert({new_hash, {i, 0}});
 					break;
-				}
-				++num_collisions;
-				if (num_collisions > max_duplicate_filenames)
-				{
-					ec = errors::too_many_duplicate_filenames;
-					return {};
 				}
 			}
 			ret.insert({i, filename});
