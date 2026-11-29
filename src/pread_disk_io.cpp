@@ -510,14 +510,15 @@ void pread_disk_io::settings_updated()
 void pread_disk_io::perform_job(aux::pread_disk_job* j, jobqueue_t& completed_jobs)
 {
 	TORRENT_ASSERT(j->next == nullptr);
+	TORRENT_ASSERT(j->storage);
 
 #if DEBUG_DISK_THREAD
 	{
 		std::unique_lock<std::mutex> l(m_job_mutex);
 
-		DLOG("perform_job job: %s outstanding: %d\n"
-			, print_job(*j).c_str()
-			, j->storage ? j->storage->num_outstanding_jobs() : -1);
+		DLOG("perform_job job: %s outstanding: %d\n",
+			print_job(*j).c_str(),
+			j->storage->num_outstanding_jobs());
 	}
 #endif
 
@@ -567,7 +568,7 @@ status_t pread_disk_io::do_job(aux::job::partial_read& a, aux::pread_disk_job* j
 		m_stats_counters.inc_stats_counter(counters::disk_job_time, read_time);
 	}
 
-	TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+	TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 	return status_t{};
 }
 
@@ -601,7 +602,7 @@ status_t pread_disk_io::do_job(aux::job::read& a, aux::pread_disk_job* j)
 		m_stats_counters.inc_stats_counter(counters::disk_read_time, read_time);
 		m_stats_counters.inc_stats_counter(counters::disk_job_time, read_time);
 	}
-	TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+	TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 	return status_t{};
 }
 
@@ -669,7 +670,7 @@ void pread_disk_io::execute_read_batch(jobqueue_t jobs)
 		auto* const j = static_cast<aux::pread_disk_job*>(jobs.pop_front());
 		j->error = result;
 		j->ret = ret;
-		TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+		TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 		completed_jobs.push_back(j);
 	}
 	add_completed_jobs(std::move(completed_jobs));
@@ -1728,7 +1729,6 @@ void pread_disk_io::add_fence_job(aux::pread_disk_job* j, bool const user_add)
 		, print_job(*j).c_str()
 		, j->storage->num_outstanding_jobs());
 
-	TORRENT_ASSERT(j->storage);
 	m_stats_counters.inc_stats_counter(aux::fenced_job_counter(j->get_type()));
 
 	int const ret = j->storage->raise_fence(j, m_stats_counters);
@@ -1737,7 +1737,7 @@ void pread_disk_io::add_fence_job(aux::pread_disk_job* j, bool const user_add)
 		std::unique_lock<std::mutex> l(m_job_mutex);
 		if (ret == aux::disk_job_fence::fence_post_fence)
 		{
-			TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+			TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 			m_generic_threads.push_back(j);
 		}
 
@@ -1788,20 +1788,21 @@ bool pread_disk_io::admit_job(aux::pread_disk_job* j)
 
 	TORRENT_ASSERT(!(j->flags & aux::disk_job::in_progress));
 
-	DLOG("add_job: %s (outstanding: %d)\n"
-		, print_job(*j).c_str()
-		, j->storage ? j->storage->num_outstanding_jobs() : 0);
+	DLOG("add_job: %s (outstanding: %d)\n",
+		print_job(*j).c_str(),
+		j->storage->num_outstanding_jobs());
 
 	// is the fence up for this storage?
 	// jobs that are instantaneous are not affected by the fence, is_blocked()
 	// will take ownership of the job and queue it up, in case the fence is up
 	// if the fence flag is set, this job just raised the fence on the storage
 	// and should be scheduled
-	if (j->storage && j->storage->is_blocked(j, m_stats_counters))
+	if (j->storage->is_blocked(j, m_stats_counters))
 	{
-		DLOG("blocked job: %s (torrent: %d total: %d)\n"
-			, print_job(*j).c_str(), j->storage ? j->storage->num_blocked() : 0
-			, int(m_stats_counters[counters::blocked_disk_jobs]));
+		DLOG("blocked job: %s (torrent: %d total: %d)\n",
+			print_job(*j).c_str(),
+			j->storage->num_blocked(),
+			int(m_stats_counters[counters::blocked_disk_jobs]));
 		return false;
 	}
 	return true;
@@ -1821,7 +1822,7 @@ void pread_disk_io::add_job(aux::pread_disk_job* j, bool const user_add)
 	// write is sitting un-flushed in the cache; do_job(read) reads disk
 	// unconditionally, so this must happen here. prepare_read() may instead turn j
 	// into a partial_read, which falls through to the pool.
-	if (j->storage && std::holds_alternative<aux::job::read>(j->action) && prepare_read(j))
+	if (std::holds_alternative<aux::job::read>(j->action) && prepare_read(j))
 	{
 		jobqueue_t completed;
 		completed.push_back(j);
@@ -1833,12 +1834,12 @@ void pread_disk_io::add_job(aux::pread_disk_job* j, bool const user_add)
 }
 
 // enqueue a job that has already passed the fence gate (is_blocked() returned
-// false, or the job carries no storage)
+// false)
 void pread_disk_io::queue_job(aux::pread_disk_job* j, bool const user_add)
 {
 	std::unique_lock<std::mutex> l(m_job_mutex);
 
-	TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+	TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 
 	auto& q = pool_for_job(j);
 	q.push_back(j);
@@ -2178,9 +2179,9 @@ void pread_disk_io::thread_fun(aux::disk_io_thread_pool& pool
 				auto j = static_cast<aux::pread_disk_job*>(retry.pop_front());
 				TORRENT_ASSERT(&pool_for_job(j) == &m_hash_threads);
 
-				DLOG("retry_job: %s (outstanding: %d)\n"
-					, print_job(*j).c_str()
-					, j->storage ? j->storage->num_outstanding_jobs() : 0);
+				DLOG("retry_job: %s (outstanding: %d)\n",
+					print_job(*j).c_str(),
+					j->storage->num_outstanding_jobs());
 
 				// a job hung on a piece already passed the fence gate in
 				// async_hash() or do_job(hash), so it is counted. Calling
@@ -2242,7 +2243,7 @@ void pread_disk_io::thread_fun(aux::disk_io_thread_pool& pool
 
 		l.unlock();
 
-		TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+		TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 
 		if (read_batch.size() > 1)
 			execute_read_batch(std::move(read_batch));
@@ -2415,8 +2416,7 @@ void pread_disk_io::add_completed_jobs_impl(
 
 		if (j->flags & aux::disk_job::in_progress)
 		{
-			TORRENT_ASSERT(j->storage);
-			if (j->storage) ret += j->storage->job_complete(j, repost);
+			ret += j->storage->job_complete(j, repost);
 		}
 
 		// a fence completed but the storage still has a fence up: a stacked fence
@@ -2427,7 +2427,7 @@ void pread_disk_io::add_completed_jobs_impl(
 		// very writes) would wait forever. Queue the storage in m_fence_flush so a
 		// generic thread drains them, the same way add_fence_job() does when a fence
 		// is first raised over outstanding writes.
-		if ((j->flags & aux::disk_job::fence) && j->storage && j->storage->has_fence())
+		if ((j->flags & aux::disk_job::fence) && j->storage->has_fence())
 		{
 			std::lock_guard<std::mutex> l(m_job_mutex);
 			if (!j->storage->in_fence_flush())
@@ -2491,7 +2491,7 @@ void pread_disk_io::add_completed_jobs_impl(
 			while (!ctx.to_pool.empty())
 			{
 				auto* j = static_cast<aux::pread_disk_job*>(ctx.to_pool.pop_front());
-				TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+				TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 				j->ret = disk_status::fatal_disk_error;
 				j->error = storage_error(boost::asio::error::operation_aborted);
 				completed.push_back(j);

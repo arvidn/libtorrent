@@ -388,15 +388,16 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 	void mmap_disk_io::perform_job(aux::mmap_disk_job* j, jobqueue_t& completed_jobs)
 	{
 		TORRENT_ASSERT(j->next == nullptr);
-		TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+		TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
+		TORRENT_ASSERT(j->storage);
 
 #if DEBUG_DISK_THREAD
 		{
 			std::unique_lock<std::mutex> l(m_job_mutex);
 
-			DLOG("perform_job job: %s outstanding: %d\n"
-				, print_job(*j).c_str()
-				, j->storage ? j->storage->num_outstanding_jobs() : -1);
+			DLOG("perform_job job: %s outstanding: %d\n",
+				print_job(*j).c_str(),
+				j->storage->num_outstanding_jobs());
 		}
 #endif
 
@@ -1229,14 +1230,13 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 			, print_job(*j).c_str()
 			, j->storage->num_outstanding_jobs());
 
-		TORRENT_ASSERT(j->storage);
 		m_stats_counters.inc_stats_counter(aux::fenced_job_counter(j->get_type()));
 
 		int ret = j->storage->raise_fence(j, m_stats_counters);
 		if (ret == aux::disk_job_fence::fence_post_fence)
 		{
 			std::unique_lock<std::mutex> l(m_job_mutex);
-			TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+			TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 			m_generic_threads.push_back(j);
 			l.unlock();
 
@@ -1274,26 +1274,27 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 
 		TORRENT_ASSERT(!(j->flags & aux::mmap_disk_job::in_progress));
 
-		DLOG("add_job: %s (outstanding: %d)\n"
-			, print_job(*j).c_str()
-			, j->storage ? j->storage->num_outstanding_jobs() : 0);
+		DLOG("add_job: %s (outstanding: %d)\n",
+			print_job(*j).c_str(),
+			j->storage->num_outstanding_jobs());
 
 		// is the fence up for this storage?
 		// jobs that are instantaneous are not affected by the fence, is_blocked()
 		// will take ownership of the job and queue it up, in case the fence is up
 		// if the fence flag is set, this job just raised the fence on the storage
 		// and should be scheduled
-		if (j->storage && j->storage->is_blocked(j, m_stats_counters))
+		if (j->storage->is_blocked(j, m_stats_counters))
 		{
-			DLOG("blocked job: %s (torrent: %d total: %d)\n"
-				, print_job(*j).c_str(), j->storage ? j->storage->num_blocked() : 0
-				, int(m_stats_counters[counters::blocked_disk_jobs]));
+			DLOG("blocked job: %s (torrent: %d total: %d)\n",
+				print_job(*j).c_str(),
+				j->storage->num_blocked(),
+				int(m_stats_counters[counters::blocked_disk_jobs]));
 			return;
 		}
 
 		std::unique_lock<std::mutex> l(m_job_mutex);
 
-		TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+		TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 
 		auto& q = pool_for_job(j);
 		q.push_back(j);
@@ -1386,7 +1387,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 			auto* const j = static_cast<aux::mmap_disk_job*>(pool.pop_front());
 			l.unlock();
 
-			TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+			TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 			execute_job(j);
 
 			l.lock();
@@ -1491,16 +1492,14 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		for (auto i = jobs.iterate(); i.get(); i.next())
 		{
 			auto* j = static_cast<aux::mmap_disk_job*>(i.get());
-			TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+			TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 
 			if (j->flags & aux::disk_job::fence)
 			{
 				m_stats_counters.inc_stats_counter(aux::fenced_job_counter(j->get_type()), -1);
 			}
 
-			TORRENT_ASSERT(j->storage);
-			if (j->storage)
-				ret += j->storage->job_complete(j, new_jobs);
+			ret += j->storage->job_complete(j, new_jobs);
 
 			TORRENT_ASSERT(ret == new_jobs.size());
 			TORRENT_ASSERT(!(j->flags & aux::disk_job::in_progress));
@@ -1543,7 +1542,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 				while (!new_jobs.empty())
 				{
 					auto* j = static_cast<aux::mmap_disk_job*>(new_jobs.pop_front());
-					TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+					TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 					j->ret = disk_status::fatal_disk_error;
 					j->error = storage_error(boost::asio::error::operation_aborted);
 					completed.push_back(j);
