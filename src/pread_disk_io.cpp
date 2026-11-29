@@ -1160,11 +1160,8 @@ void pread_disk_io::async_check_files(storage_index_t const storage
 	, aux::vector<std::string, file_index_t> links
 	, std::function<void(status_t, storage_error const&)> handler)
 {
-	aux::vector<std::string, file_index_t>* links_vector = nullptr;
-	if (!links.empty()) links_vector = new aux::vector<std::string, file_index_t>(std::move(links));
-
 	aux::pread_disk_job* j = m_job_pool.allocate_job<aux::job::check_fastresume>(
-		{}, m_torrents.find(storage), std::move(handler), links_vector, resume_data);
+		{}, m_torrents.find(storage), std::move(handler), std::move(links), resume_data);
 
 	add_fence_job(j);
 }
@@ -1581,11 +1578,10 @@ status_t pread_disk_io::do_job(aux::job::check_fastresume& a, aux::pread_disk_jo
 	add_torrent_params tmp;
 	if (rd == nullptr) rd = &tmp;
 
-	std::unique_ptr<aux::vector<std::string, file_index_t>> links(a.links);
 	// check if the fastresume data is up to date
 	// if it is, use it and return true. If it
 	// isn't return false and the full check
-	// will be run. If the links pointer is non-empty, it has the same number
+	// will be run. If the links vector is non-empty, it has the same number
 	// of elements as there are files. Each element is either empty or contains
 	// the absolute path to a file identical to the corresponding file in this
 	// torrent. The storage must create hard links (or copy) those files. If
@@ -1599,8 +1595,7 @@ status_t pread_disk_io::do_job(aux::job::check_fastresume& a, aux::pread_disk_jo
 
 	// we must call verify_resume_data() unconditionally of the setting below, in
 	// order to set up the links (if present)
-	bool const verify_success = j->storage->verify_resume_data(*rd
-		, links ? *links : aux::vector<std::string, file_index_t>(), j->error);
+	bool const verify_success = j->storage->verify_resume_data(*rd, a.links, j->error);
 
 	// j->error may have been set at this point, by verify_resume_data()
 	// it's important to not have it cleared out subsequent calls, as long
