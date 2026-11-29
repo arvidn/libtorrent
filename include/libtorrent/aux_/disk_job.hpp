@@ -204,10 +204,10 @@ namespace job {
 		std::function<void(status_t, storage_error const&)> handler;
 
 		// optional, passed in
-		// this is a vector of hard-links to create. Each element corresponds to
-		// a file in the file_storage. The string is the absolute path of the
-		// identical file to create the hard link to.
-		aux::vector<std::string, file_index_t>* links;
+		// this is a vector of hard-links to create. Either empty, or each
+		// element corresponds to a file in the file_storage. The string is the
+		// absolute path of the identical file to create the hard link to.
+		aux::vector<std::string, file_index_t> links;
 
 		// optional, passed in
 		add_torrent_params const* resume_data;
