@@ -620,6 +620,266 @@ TORRENT_TEST(complete_sent)
 				TEST_EQUAL(a.complete_sent, true);
 }
 
+namespace {
+
+lt::time_point32 const now = lt::time_point_cast<lt::seconds32>(lt::clock_type::now());
+
+// a, b in tier 0 and c, d in tier 1, each with one endpoint
+void four_trackers(tracker_list& tl)
+{
+	for (auto const* url : {"http://a.com/announce",
+			 "http://b.com/announce",
+			 "http://c.com/announce",
+			 "http://d.com/announce"})
+	{
+		announce_entry ae(url);
+		ae.tier = std::uint8_t(url[7] < 'c' ? 0 : 1);
+		tl.add_tracker(ae);
+	}
+	std::vector<listen_socket_handle> const sockets(1);
+	tl.refresh_endpoints(1, sockets, false);
+}
+
+announce_infohash& slot(tracker_list& tl, char const* url)
+{
+	return tl.find_tracker(url)->endpoints.front().info_hashes[lt::protocol_version::V1];
+}
+
+announce_policy v1_policy()
+{
+	announce_policy p;
+	p.protocols[lt::protocol_version::V1] = true;
+	return p;
+}
+
+struct result
+{
+	std::string sent;
+	lt::time_point32 deadline;
+};
+
+// mimics torrent::send_tracker_request(), and records the host of each
+// tracker sent to
+result run(tracker_list& tl,
+	announce_policy const& p,
+	bool const send = true,
+	std::string const& unsupported = "")
+{
+	result r;
+	r.deadline = tl.select_announces(
+		now,
+		p,
+		[&](announce_entry const& ae) { return ae.url != unsupported; },
+		[&](announce_slot const& s) {
+			r.sent += s.tracker.url[7];
+			if (!send)
+				return;
+			s.state.updating = true;
+			s.state.next_announce = now;
+			s.state.min_announce = now;
+		});
+	return r;
+}
+
+}
+
+TORRENT_TEST(select_announces_default)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto const r = run(tl, v1_policy());
+	TEST_EQUAL(r.sent, "a");
+	TEST_CHECK(r.deadline == lt::time_point32::max());
+}
+
+TORRENT_TEST(select_announces_dry_run)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto const r = run(tl, v1_policy(), false);
+	TEST_EQUAL(r.sent, "a");
+	TEST_CHECK(r.deadline <= now);
+}
+
+TORRENT_TEST(select_announces_all_trackers)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto p = v1_policy();
+	p.all_trackers = true;
+	TEST_EQUAL(run(tl, p).sent, "ab");
+}
+
+TORRENT_TEST(select_announces_all_tiers)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto p = v1_policy();
+	p.all_tiers = true;
+	TEST_EQUAL(run(tl, p).sent, "ac");
+}
+
+TORRENT_TEST(select_announces_all_trackers_and_tiers)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto p = v1_policy();
+	p.all_tiers = true;
+	p.all_trackers = true;
+	TEST_EQUAL(run(tl, p).sent, "abcd");
+}
+
+TORRENT_TEST(select_announces_failing_tracker)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto& a = slot(tl, "http://a.com/announce");
+	a.fails = 1;
+	a.next_announce = now + lt::seconds32(60);
+	auto const r = run(tl, v1_policy());
+	TEST_EQUAL(r.sent, "b");
+	TEST_CHECK(r.deadline == now + lt::seconds32(60));
+}
+
+TORRENT_TEST(select_announces_failing_tier)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	for (auto const* url : {"http://a.com/announce", "http://b.com/announce"})
+	{
+		auto& a = slot(tl, url);
+		a.fails = 1;
+		a.next_announce = now + lt::seconds32(60);
+	}
+	TEST_EQUAL(run(tl, v1_policy()).sent, "c");
+}
+
+TORRENT_TEST(select_announces_failed_out)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	tl.find_tracker("http://a.com/announce")->fail_limit = 1;
+	auto& a = slot(tl, "http://a.com/announce");
+	a.fails = 1;
+	a.next_announce = now + lt::seconds32(60);
+	auto const r = run(tl, v1_policy());
+	TEST_EQUAL(r.sent, "b");
+	TEST_CHECK(r.deadline == lt::time_point32::max());
+}
+
+TORRENT_TEST(select_announces_not_due)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto& a = slot(tl, "http://a.com/announce");
+	a.next_announce = now + lt::seconds32(100);
+	a.min_announce = now + lt::seconds32(30);
+	auto const r = run(tl, v1_policy());
+	TEST_EQUAL(r.sent, "");
+	TEST_CHECK(r.deadline == now + lt::seconds32(100));
+}
+
+TORRENT_TEST(select_announces_min_interval)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto& a = slot(tl, "http://a.com/announce");
+	a.next_announce = now;
+	a.min_announce = now + lt::seconds32(30);
+	auto const r = run(tl, v1_policy());
+	TEST_EQUAL(r.sent, "");
+	TEST_CHECK(r.deadline == now + lt::seconds32(30));
+}
+
+TORRENT_TEST(select_announces_seed_ignores_min_interval)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto& a = slot(tl, "http://a.com/announce");
+	a.next_announce = now;
+	a.min_announce = now + lt::seconds32(30);
+	auto p = v1_policy();
+	p.is_seed = true;
+	TEST_EQUAL(run(tl, p).sent, "a");
+}
+
+TORRENT_TEST(select_announces_updating)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	slot(tl, "http://a.com/announce").updating = true;
+	auto const r = run(tl, v1_policy());
+	TEST_EQUAL(r.sent, "");
+	TEST_CHECK(r.deadline == lt::time_point32::max());
+}
+
+TORRENT_TEST(select_announces_stopping)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	slot(tl, "http://b.com/announce").start_sent = true;
+	auto p = v1_policy();
+	p.stopping = true;
+	TEST_EQUAL(run(tl, p).sent, "b");
+}
+
+TORRENT_TEST(select_announces_unsupported)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	TEST_EQUAL(run(tl, v1_policy(), true, "http://a.com/announce").sent, "b");
+}
+
+TORRENT_TEST(select_announces_disabled_endpoint)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	tl.find_tracker("http://a.com/announce")->endpoints.front().enabled = false;
+	TEST_EQUAL(run(tl, v1_policy()).sent, "b");
+}
+
+TORRENT_TEST(select_announces_both_versions)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto p = v1_policy();
+	p.protocols[lt::protocol_version::V2] = true;
+	// v1 is in its min interval on a, so that lane moves on to b while v2
+	// still announces to a
+	auto& a = slot(tl, "http://a.com/announce");
+	a.fails = 1;
+	a.next_announce = now + lt::seconds32(60);
+	TEST_EQUAL(run(tl, p).sent, "ab");
+}
+
+TORRENT_TEST(refresh_endpoints)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	TEST_CHECK(!tl.endpoints_stale(1));
+	TEST_CHECK(tl.endpoints_stale(2));
+	for (auto const& ae : tl)
+		TEST_EQUAL(ae.endpoints.size(), 1);
+
+	tl.find_tracker("http://a.com/announce")->endpoints.front().enabled = false;
+	tl.add_tracker(announce_entry("http://e.com/announce"));
+	TEST_CHECK(tl.endpoints_stale(1));
+
+	std::vector<listen_socket_handle> const sockets(1);
+	tl.refresh_endpoints(1, sockets, false);
+	TEST_CHECK(!tl.endpoints_stale(1));
+	TEST_EQUAL(tl.find_tracker("http://e.com/announce")->endpoints.size(), 1);
+	// a was already refreshed against this version, so it's left alone
+	TEST_CHECK(!tl.find_tracker("http://a.com/announce")->endpoints.front().enabled);
+
+	tl.refresh_endpoints(2, sockets, false);
+	TEST_CHECK(tl.find_tracker("http://a.com/announce")->endpoints.front().enabled);
+
+	tl.refresh_endpoints(3, {}, false);
+	for (auto const& ae : tl)
+		TEST_EQUAL(ae.endpoints.size(), 0);
+}
+
 // TODO: reset
 // TODO: completed
 // TODO: dont_try_again

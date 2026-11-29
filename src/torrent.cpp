@@ -3304,98 +3304,32 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		return aux::is_tracker_protocol_supported(ae.url);
 	}
 
-	namespace {
-	void refresh_endpoint_list(aux::session_interface& ses,
-		std::uint32_t const ver,
-		bool const is_ssl,
-		bool const complete_sent,
-		aux::announce_entry& ae)
+	void torrent::refresh_tracker_endpoints()
 	{
-		if (ver == ae.listen_socket_version)
+		auto const ver = m_ses.listen_socket_version();
+		if (!m_trackers.endpoints_stale(ver))
 			return;
-		ae.listen_socket_version = ver;
 
-		// endpoints that failed may be reachable with the new set of listen
-		// sockets, give them one more chance
-		for (auto& aep : ae.endpoints)
-			aep.enabled = true;
-
-#if TORRENT_USE_I2P
-		if (ae.i2p)
-		{
-			if (ae.endpoints.size() > 1)
-			{
-				ae.endpoints.erase(ae.endpoints.begin() + 1, ae.endpoints.end());
-			}
-			else if (ae.endpoints.empty())
-			{
-				ae.endpoints.emplace_back(aux::listen_socket_handle(), complete_sent);
-			}
-			return;
-		}
-#endif
-
-		// update the endpoint list by adding entries for new listen sockets
-		// and removing entries for non-existent ones
-		std::size_t valid_endpoints = 0;
-		ses.for_each_listen_socket([&](aux::listen_socket_handle const& s) {
-			if (s.is_ssl() != is_ssl)
-				return;
-			for (auto& aep : ae.endpoints)
-			{
-				if (aep.socket != s) continue;
-				if (&ae.endpoints[valid_endpoints] != &aep) std::swap(ae.endpoints[valid_endpoints], aep);
-				valid_endpoints++;
-				return;
-			}
-
-			ae.endpoints.emplace_back(s, complete_sent);
-			std::swap(ae.endpoints[valid_endpoints], ae.endpoints.back());
-			valid_endpoints++;
+		bool const ssl = is_ssl_torrent();
+		std::vector<aux::listen_socket_handle> sockets;
+		m_ses.for_each_listen_socket([&](aux::listen_socket_handle const& s) {
+			if (s.is_ssl() == ssl)
+				sockets.push_back(s);
 		});
-
-#if TORRENT_USE_RTC
-		if(auto pos = ae.url.find(':'); pos != string_view::npos)
-		{
-			string_view const protocol = string_view(ae.url).substr(0, pos);
-			if (protocol == "ws" || protocol == "wss")
-			{
-				// WebSocket trackers will ignore the endpoint anyway
-				valid_endpoints = std::min(valid_endpoints, std::size_t(1));
-			}
-		}
-#endif
-
-		TORRENT_ASSERT(valid_endpoints <= ae.endpoints.size());
-		ae.endpoints.erase(ae.endpoints.begin() + int(valid_endpoints), ae.endpoints.end());
-	}
+		m_trackers.refresh_endpoints(
+			ver, sockets, bool(m_flags & torrent_internal_flags::complete_sent));
 	}
 
-	namespace
+	aux::announce_policy torrent::make_announce_policy(event_t const e) const
 	{
-		struct announce_protocol_state
-		{
-			// the tier is kept as INT_MAX until we find the first
-			// tracker that works, then it's set to that tracker's
-			// tier.
-			int tier = INT_MAX;
-
-			// have we sent an announce in this tier yet?
-			bool sent_announce = false;
-
-			// have we finished sending announces on this listen socket?
-			bool done = false;
-		};
-
-		struct announce_state
-		{
-			explicit announce_state(aux::listen_socket_handle s)
-				: socket(std::move(s)) {}
-
-			aux::listen_socket_handle socket;
-
-			aux::array<announce_protocol_state, num_protocols, protocol_version> state;
-		};
+		aux::announce_policy p;
+		p.all_tiers = settings().get_bool(settings_pack::announce_to_all_tiers);
+		p.all_trackers = settings().get_bool(settings_pack::announce_to_all_trackers);
+		p.is_seed = is_seed();
+		p.stopping = e == event_t::stopped;
+		p.protocols[protocol_version::V1] = m_info_hash.has_v1();
+		p.protocols[protocol_version::V2] = m_info_hash.has_v2();
+		return p;
 	}
 
 	void torrent::announce_with_tracker(event_t e, bool const high_priority)
@@ -3452,166 +3386,41 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			e = event_t::paused;
 
 		tracker_request req = build_tracker_request(e);
-
-// some older versions of clang had a bug where it would fire this warning here
-#ifdef __clang__
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wmissing-braces"
-#endif
-		aux::array<bool const, num_protocols, protocol_version> const supports_protocol
-		{ {
-			m_info_hash.has_v1(),
-			m_info_hash.has_v2()
-		} };
-#ifdef __clang__
-#pragma clang diagnostic pop
-#endif
-
 		time_point32 const now = aux::time_now32();
+		aux::announce_policy const policy = make_announce_policy(e);
 
-		// each listen socket gets its own announce state
-		// so that each one should get at least one announce
-		std::vector<announce_state> listen_socket_states;
+		refresh_tracker_endpoints();
+		time_point32 const deadline = m_trackers.select_announces(
+			now,
+			policy,
+			[this](aux::announce_entry const& ae) { return tracker_supported(ae); },
+			[&](aux::announce_slot const& s) {
+				// if trackerid is not specified for tracker use default one, probably set explicitly
+				req.trackerid = s.tracker.trackerid.empty() ? m_trackerid : s.tracker.trackerid;
+				req.url = s.tracker.url;
+#if TORRENT_USE_I2P
+				// req is reused across iterations, so set the i2p bit to match
+				// this tracker rather than only ever OR-ing it in.
+				if (s.tracker.i2p)
+					req.kind |= tracker_request::i2p;
+				else
+					req.kind &= ~tracker_request::i2p;
+#endif
+				send_tracker_request(req, s.endpoint, s.state, s.version, e, high_priority, now);
+			});
 
-		bool const announce_to_all_tiers = settings().get_bool(settings_pack::announce_to_all_tiers);
-		bool const announce_to_all_trackers = settings().get_bool(settings_pack::announce_to_all_trackers);
 #ifndef TORRENT_DISABLE_LOGGING
-		int idx = -1;
 		if (should_log())
 		{
-			debug_log("*** announce: "
-				"[ announce_to_all_tiers: %d announce_to_all_trackers: %d num_trackers: %d ]"
-				, announce_to_all_tiers
-				, announce_to_all_trackers
-				, int(m_trackers.size()));
+			debug_log("*** announce: [ all_tiers: %d all_trackers: %d num_trackers: %d next: %d ]",
+				policy.all_tiers,
+				policy.all_trackers,
+				int(m_trackers.size()),
+				deadline == time_point32::max() ? -1 : int(total_seconds(deadline - now)));
 		}
 #endif
-
-		// TODO: it would be nice to raise the abstraction level of the
-		// tracker_list or trackers a bit here
-		auto const listen_ver = m_ses.listen_socket_version();
-		for (auto& ae : m_trackers)
-		{
-#ifndef TORRENT_DISABLE_LOGGING
-			++idx;
-#endif
-			refresh_endpoint_list(m_ses,
-				listen_ver,
-				is_ssl_torrent(),
-				bool(m_flags & torrent_internal_flags::complete_sent),
-				ae);
-
-			// if trackerid is not specified for tracker use default one, probably set explicitly
-			req.trackerid = ae.trackerid.empty() ? m_trackerid : ae.trackerid;
-			req.url = ae.url;
-
-			// update_tracker_timer() applies the same skip, so the timer
-			// doesn't keep firing for a tracker that's never contacted.
-			if (!tracker_supported(ae))
-				continue;
-#if TORRENT_USE_I2P
-			// req is reused across iterations, so set the i2p bit to match
-			// this tracker rather than only ever OR-ing it in.
-			if (ae.i2p)
-				req.kind |= tracker_request::i2p;
-			else
-				req.kind &= ~tracker_request::i2p;
-#endif
-
-			for (auto& aep : ae.endpoints)
-			{
-				// do not add code which continues to the next endpoint here!
-				// listen_socket_states needs to be populated even if none of the endpoints
-				// will be announcing for this tracker
-				// otherwise the early bail out when neither announce_to_all_trackers
-				// nor announce_to_all_tiers is set may be triggered prematurely
-
-				auto aep_state_iter = std::find_if(listen_socket_states.begin(), listen_socket_states.end()
-					, [&](announce_state const& s) { return s.socket == aep.socket; });
-				if (aep_state_iter == listen_socket_states.end())
-				{
-					listen_socket_states.emplace_back(aep.socket);
-					aep_state_iter = listen_socket_states.end() - 1;
-				}
-				announce_state& ep_state = *aep_state_iter;
-
-				if (!aep.enabled) continue;
-
-				for (protocol_version const ih : all_versions)
-				{
-					if (!supports_protocol[ih]) continue;
-
-					auto& state = ep_state.state[ih];
-					auto& a = aep.info_hashes[ih];
-
-					// if we haven't sent an event=start to the tracker, there's no
-					// point in sending an event=stopped
-					if (!a.start_sent && req.event == event_t::stopped)
-						continue;
-
-					if (state.done) continue;
-
-#ifndef TORRENT_DISABLE_LOGGING
-					if (should_log())
-					{
-						debug_log("*** tracker:  (%d) [ep: %s ] \"%s\" [ "
-							" i->tier: %d tier: %d working: %d limit: %d"
-							" can: %d sent: %d ]"
-							, idx, print_endpoint(aep.local_endpoint).c_str()
-							, ae.url.c_str(), ae.tier, state.tier, a.is_working(), ae.fail_limit
-							, a.can_announce(now, is_seed(), ae.fail_limit), state.sent_announce);
-					}
-#endif
-
-					if (announce_to_all_tiers
-						&& !announce_to_all_trackers
-						&& state.sent_announce
-						&& ae.tier <= state.tier
-						&& state.tier != INT_MAX)
-						continue;
-
-					if (ae.tier > state.tier && state.sent_announce
-						&& !announce_to_all_tiers) continue;
-					if (a.is_working()) { state.tier = ae.tier; state.sent_announce = false; }
-					if (!a.can_announce(now, is_seed(), ae.fail_limit))
-					{
-						// this counts
-						if (a.is_working())
-						{
-							state.sent_announce = true;
-							if (!announce_to_all_trackers
-								&& !announce_to_all_tiers)
-							{
-								state.done = true;
-							}
-						}
-						continue;
-					}
-
-					send_tracker_request(req, aep, a, ih, e, high_priority, now);
-
-					state.sent_announce = true;
-					if (a.is_working()
-						&& !announce_to_all_trackers
-						&& !announce_to_all_tiers)
-					{
-						state.done = true;
-					}
-				}
-			}
-
-			if (std::all_of(listen_socket_states.begin(), listen_socket_states.end()
-				, [supports_protocol](announce_state const& s) {
-					for (protocol_version const ih : all_versions)
-					{
-						if (supports_protocol[ih] && !s.state[ih].done)
-							return false;
-					}
-					return true;
-				}))
-				break;
-		}
-		update_tracker_timer(now);
+		if (m_flags & torrent_internal_flags::announcing)
+			arm_tracker_timer(now, deadline);
 	}
 
 	tracker_request torrent::build_tracker_request(event_t const e)
@@ -3793,11 +3602,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		tracker_request req = build_tracker_request(e);
 		time_point32 const now = aux::time_now32();
 
-		refresh_endpoint_list(m_ses,
-			m_ses.listen_socket_version(),
-			is_ssl_torrent(),
-			bool(m_flags & torrent_internal_flags::complete_sent),
-			ae);
+		refresh_tracker_endpoints();
 		req.trackerid = ae.trackerid.empty() ? m_trackerid : ae.trackerid;
 		req.url = ae.url;
 
@@ -3880,11 +3685,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 #if TORRENT_USE_I2P
 		if (ae.i2p) req.kind |= tracker_request::i2p;
 #endif
-		refresh_endpoint_list(m_ses,
-			m_ses.listen_socket_version(),
-			is_ssl_torrent(),
-			bool(m_flags & torrent_internal_flags::complete_sent),
-			ae);
+		refresh_tracker_endpoints();
 		req.url = ae.url;
 		req.private_torrent = m_torrent_file && m_torrent_file->priv();
 #if TORRENT_ABI_VERSION == 1
@@ -4359,17 +4160,9 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 namespace {
 
-bool trigger_announce(aux::session_interface& ses,
-	std::uint32_t const listen_ver,
-	bool const is_ssl,
-	bool const complete_sent,
-	reannounce_flags_t const flags,
-	time_point const t,
-	aux::announce_entry& e)
+bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::announce_entry& e)
 {
 	bool ret = false;
-	// make sure we check for new endpoints from the listen sockets
-	refresh_endpoint_list(ses, listen_ver, is_ssl, complete_sent, e);
 	for (auto& aep : e.endpoints)
 	{
 		for (auto& a : aep.info_hashes)
@@ -4408,17 +4201,9 @@ bool trigger_announce(aux::session_interface& ses,
 		if (tracker_idx == -1)
 		{
 			bool found_one = false;
-			auto const listen_ver = m_ses.listen_socket_version();
+			refresh_tracker_endpoints();
 			for (auto& e : m_trackers)
-			{
-				found_one |= trigger_announce(m_ses,
-					listen_ver,
-					is_ssl_torrent(),
-					bool(m_flags & torrent_internal_flags::complete_sent),
-					flags,
-					t,
-					e);
-			}
+				found_one |= trigger_announce(flags, t, e);
 
 #ifndef TORRENT_DISABLE_LOGGING
 			if (!found_one)
@@ -4442,13 +4227,8 @@ bool trigger_announce(aux::session_interface& ses,
 		if (tracker_idx < 0 || tracker_idx >= int(m_trackers.size())) return;
 		auto* e = m_trackers.find(tracker_idx);
 		if (e == nullptr) return;
-		bool const found_one = trigger_announce(m_ses,
-			m_ses.listen_socket_version(),
-			is_ssl_torrent(),
-			bool(m_flags & torrent_internal_flags::complete_sent),
-			flags,
-			t,
-			*e);
+		refresh_tracker_endpoints();
+		bool const found_one = trigger_announce(flags, t, *e);
 
 #ifndef TORRENT_DISABLE_LOGGING
 		if (!found_one)
@@ -4482,13 +4262,8 @@ bool trigger_announce(aux::session_interface& ses,
 			return;
 		}
 
-		bool const found = trigger_announce(m_ses,
-			m_ses.listen_socket_version(),
-			is_ssl_torrent(),
-			bool(m_flags & torrent_internal_flags::complete_sent),
-			flags,
-			t,
-			*e);
+		refresh_tracker_endpoints();
+		bool const found = trigger_announce(flags, t, *e);
 
 		// see the comment in force_tracker_request() above: this must reach
 		// this specific tracker regardless of the state of any other one,
@@ -9531,13 +9306,7 @@ namespace {
 
 		// completed() skips disabled endpoints, refreshing re-enables the ones
 		// that failed before the listen sockets changed
-		auto const listen_ver = m_ses.listen_socket_version();
-		for (auto& t : m_trackers)
-			refresh_endpoint_list(m_ses,
-				listen_ver,
-				is_ssl_torrent(),
-				bool(m_flags & torrent_internal_flags::complete_sent),
-				t);
+		refresh_tracker_endpoints();
 
 		m_trackers.completed(aux::time_now32());
 		announce_with_tracker();
@@ -10942,25 +10711,6 @@ namespace {
 		do_connect_boost();
 	}
 
-	namespace
-	{
-		struct timer_state
-		{
-			explicit timer_state(aux::listen_socket_handle s)
-				: socket(std::move(s)) {}
-
-			aux::listen_socket_handle socket;
-
-			struct state_t
-			{
-				int tier = INT_MAX;
-				bool found_working = false;
-				bool done = false;
-			};
-			aux::array<state_t, num_protocols, protocol_version> state;
-		};
-	}
-
 	void torrent::update_tracker_timer(time_point32 const now)
 	{
 		TORRENT_ASSERT(is_single_thread());
@@ -10972,145 +10722,17 @@ namespace {
 			return;
 		}
 
-#ifdef __clang__
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wmissing-braces"
-#endif
-		aux::array<bool const, num_protocols, protocol_version> const supports_protocol{
-		{
-			m_info_hash.has_v1(),
-			m_info_hash.has_v2()
-		}};
-#ifdef __clang__
-#pragma clang diagnostic pop
-#endif
+		refresh_tracker_endpoints();
+		time_point32 const deadline = m_trackers.select_announces(
+			now,
+			make_announce_policy(event_t::none),
+			[this](aux::announce_entry const& ae) { return tracker_supported(ae); },
+			[](aux::announce_slot const&) {});
+		arm_tracker_timer(now, deadline);
+	}
 
-		time_point32 next_announce = time_point32::max();
-
-		// one entry per listen socket, mirroring announce_with_tracker()'s
-		// announce_state vector. The set of listen sockets is small (a
-		// handful at most), so linear search is cheaper than a map.
-		std::vector<timer_state> listen_socket_states;
-
-		bool const announce_to_all_tiers = settings().get_bool(settings_pack::announce_to_all_tiers);
-		bool const announce_to_all_trackers = settings().get_bool(settings_pack::announce_to_all_trackers);
-#ifndef TORRENT_DISABLE_LOGGING
-		int idx = -1;
-		if (should_log())
-		{
-			debug_log("*** update_tracker_timer: "
-				"[ announce_to_all_tiers: %d announce_to_all_trackers: %d num_trackers: %d ]"
-				, announce_to_all_tiers
-				, announce_to_all_trackers
-				, int(m_trackers.size()));
-		}
-#endif
-		auto const listen_ver = m_ses.listen_socket_version();
-		for (auto& t : m_trackers)
-		{
-#ifndef TORRENT_DISABLE_LOGGING
-			++idx;
-#endif
-			// announce_with_tracker() stops at the first tracker that satisfies
-			// every listen socket, so the ones after it may still have
-			// endpoints for closed sockets. Scheduling those would fire
-			// announces that are never sent
-			refresh_endpoint_list(m_ses,
-				listen_ver,
-				is_ssl_torrent(),
-				bool(m_flags & torrent_internal_flags::complete_sent),
-				t);
-
-			// Skip trackers that announce_with_tracker() will skip too.
-			// Without this, those trackers' default next_announce
-			// (time_point32::min()) drives the timer to fire immediately,
-			// calling announce_with_tracker() which skips again, looping
-			// forever and spinning the CPU.
-			if (!tracker_supported(t))
-				continue;
-			for (auto const& aep : t.endpoints)
-			{
-				auto ep_state_iter = std::find_if(listen_socket_states.begin(),
-					listen_socket_states.end(),
-					[&](timer_state const& s) { return s.socket == aep.socket; });
-				if (ep_state_iter == listen_socket_states.end())
-				{
-					listen_socket_states.emplace_back(aep.socket);
-					ep_state_iter = listen_socket_states.end() - 1;
-				}
-				timer_state& ep_state = *ep_state_iter;
-
-				if (!aep.enabled) continue;
-				for (protocol_version const ih : all_versions)
-				{
-					if (!supports_protocol[ih]) continue;
-
-					auto& state = ep_state.state[ih];
-					auto const& a = aep.info_hashes[ih];
-
-					if (state.done) continue;
-
-#ifndef TORRENT_DISABLE_LOGGING
-					if (should_log())
-					{
-						debug_log("*** tracker: (%d) [ep: %s ] \"%s\" ["
-							" found: %d i->tier: %d tier: %d"
-							" working: %d fails: %d limit: %d upd: %d ]"
-							, idx, print_endpoint(aep.local_endpoint).c_str(), t.url.c_str()
-							, state.found_working, t.tier, state.tier, a.is_working()
-							, a.fails, t.fail_limit, a.updating);
-					}
-#endif
-
-					if (announce_to_all_tiers
-						&& !announce_to_all_trackers
-						&& state.found_working
-						&& t.tier <= state.tier
-						&& state.tier != INT_MAX)
-						continue;
-
-					if (t.tier > state.tier)
-					{
-						// only stop at a higher tier once this one has a
-						// working tracker, the same as announce_with_tracker()
-						if (!announce_to_all_tiers && state.found_working)
-							continue;
-						state.found_working = false;
-					}
-					state.tier = t.tier;
-					if (a.fails >= t.fail_limit && t.fail_limit != 0) continue;
-					if (!a.updating && a.next_announce != time_point32::min())
-					{
-						// min() means either an endpoint that has not been
-						// announced on yet (e.g. created for a new listen
-						// socket) or a tracker announce_with_tracker()
-						// filtered out. The latter would never advance
-						// next_announce, so letting min() snap the timer to
-						// "now" would re-fire it endlessly.
-						time_point32 const next_tracker_announce = std::max(a.next_announce, a.min_announce);
-						if (next_tracker_announce < next_announce)
-							next_announce = next_tracker_announce;
-					}
-					if (a.is_working()) state.found_working = true;
-					if (state.found_working
-						&& !announce_to_all_trackers
-						&& !announce_to_all_tiers)
-						state.done = true;
-				}
-			}
-
-			if (std::all_of(listen_socket_states.begin(),
-					listen_socket_states.end(),
-					[supports_protocol](timer_state const& s) {
-						for (protocol_version const ih : all_versions)
-						{
-							if (supports_protocol[ih] && !s.state[ih].done) return false;
-						}
-						return true;
-					}))
-				break;
-		}
-
+	void torrent::arm_tracker_timer(time_point32 const now, time_point32 next_announce)
+	{
 #ifndef TORRENT_DISABLE_LOGGING
 		bool before_now = false;
 		bool none_eligible = false;

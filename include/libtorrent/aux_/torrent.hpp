@@ -933,6 +933,8 @@ namespace libtorrent::aux {
 		void scrape_tracker_impl(aux::announce_entry& ae, bool user_triggered);
 		void announce_with_tracker(event_t = event_t::none, bool high_priority = false);
 		void announce_tracker_now(aux::announce_entry& ae, event_t e, bool high_priority);
+		void refresh_tracker_endpoints();
+		aux::announce_policy make_announce_policy(event_t e) const;
 
 		// populates the fields of a tracker_request that describe this
 		// torrent's state, i.e. everything that's the same regardless of
@@ -943,8 +945,7 @@ namespace libtorrent::aux {
 		// resolves the event type, sends req to the tracker for a single
 		// endpoint/info-hash, and updates that endpoint's announce state
 		// (updating, next_announce, min_announce) and posts the
-		// tracker_announce_alert. Does not touch any tier-selection state;
-		// callers that have one (announce_with_tracker) update it themselves.
+		// tracker_announce_alert.
 		void send_tracker_request(tracker_request& req,
 			aux::announce_endpoint& aep,
 			aux::announce_infohash& a,
@@ -1109,9 +1110,7 @@ namespace libtorrent::aux {
 		bool allow_clearnet_peers() const;
 
 		// combines the peer network policy with URL-scheme
-		// support. update_tracker_timer() and announce_with_tracker() must
-		// agree on this, or a tracker that's always skipped can still pull
-		// the timer back to "now", spinning the CPU.
+		// support.
 		bool tracker_supported(aux::announce_entry const& ae) const;
 
 		// this is the asio callback that is called when a name
@@ -1523,6 +1522,7 @@ namespace libtorrent::aux {
 		void update_peer_interest(bool was_finished);
 
 		void update_tracker_timer(time_point32 now);
+		void arm_tracker_timer(time_point32 now, time_point32 next_announce);
 
 		void on_tracker_announce(error_code const& ec);
 

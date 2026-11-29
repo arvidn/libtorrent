@@ -10,6 +10,7 @@ see LICENSE file.
 */
 
 #include "libtorrent/config.hpp"
+#include <algorithm> // for max
 #include "libtorrent/announce_entry.hpp"
 #include "libtorrent/aux_/string_util.hpp" // for is_space
 #include "libtorrent/aux_/time.hpp"
@@ -241,16 +242,20 @@ namespace aux {
 		updating = false;
 	}
 
-	bool announce_infohash::can_announce(time_point now, bool is_seed, std::uint8_t fail_limit) const
+	time_point32 announce_infohash::due_time(bool const is_seed) const
 	{
 		// if we're a seed and we haven't sent a completed
 		// event, we need to let this announce through
-		bool const need_send_complete = is_seed && !complete_sent;
+		if (is_seed && !complete_sent)
+			return next_announce;
+		return std::max(next_announce, min_announce);
+	}
 
+	bool announce_infohash::can_announce(
+		time_point now, bool is_seed, std::uint8_t fail_limit) const
+	{
 		// add some slack here for rounding errors
-		return now  + seconds(1) >= next_announce
-			&& (now >= min_announce || need_send_complete)
-			&& (fails < fail_limit || fail_limit == 0)
+		return now + seconds(1) >= due_time(is_seed) && (fails < fail_limit || fail_limit == 0)
 			&& !updating;
 	}
 

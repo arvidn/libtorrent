@@ -17,6 +17,9 @@ see LICENSE file.
 #include "libtorrent/aux_/parse_url.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
 #include "libtorrent/aux_/string_util.hpp"
+#if TORRENT_USE_RTC
+#include "libtorrent/aux_/tracker_manager.hpp" // for is_websocket_tracker_url
+#endif
 
 namespace libtorrent::aux {
 
@@ -85,6 +88,7 @@ bool tracker_list::add_tracker(announce_entry const& ae)
 		m_trackers.push_back(*new_ae);
 		// TODO: if this throws, new_ae needs to be freed
 		m_url_index.insert(std::make_pair(string_view(new_ae->url), new_ae));
+		m_listen_socket_version = 0;
 		return true;
 	}
 
@@ -95,6 +99,7 @@ bool tracker_list::add_tracker(announce_entry const& ae)
 	m_trackers.insert(iter, *new_ae);
 	// TODO: if this throws, new_ae needs to be freed
 	m_url_index.insert(std::make_pair(string_view(new_ae->url), new_ae));
+	m_listen_socket_version = 0;
 
 	if (new_ae->source == 0) new_ae->source = lt::announce_entry::source_client;
 	return true;
@@ -175,6 +180,98 @@ void tracker_list::replace(std::vector<lt::announce_entry> const& aes)
 	{ return lhs.tier < rhs.tier; });
 
 	m_last_working_tracker = nullptr;
+	m_listen_socket_version = 0;
+}
+
+namespace {
+
+void refresh_tracker_endpoints(std::uint32_t const ver,
+	span<aux::listen_socket_handle const> const sockets,
+	bool const complete_sent,
+	aux::announce_entry& ae)
+{
+	if (ver == ae.listen_socket_version)
+		return;
+	ae.listen_socket_version = ver;
+
+	// endpoints that failed may be reachable with the new set of listen
+	// sockets, give them one more chance
+	for (auto& aep : ae.endpoints)
+		aep.enabled = true;
+
+#if TORRENT_USE_I2P
+	if (ae.i2p)
+	{
+		if (ae.endpoints.size() > 1)
+			ae.endpoints.erase(ae.endpoints.begin() + 1, ae.endpoints.end());
+		else if (ae.endpoints.empty())
+			ae.endpoints.emplace_back(aux::listen_socket_handle(), complete_sent);
+		return;
+	}
+#endif
+
+	// keep the endpoints of sockets that still exist at the front, in socket
+	// order, and drop the rest
+	std::size_t valid_endpoints = 0;
+	for (auto const& s : sockets)
+	{
+		auto const i = std::find_if(ae.endpoints.begin() + std::ptrdiff_t(valid_endpoints),
+			ae.endpoints.end(),
+			[&](aux::announce_endpoint const& aep) { return aep.socket == s; });
+		if (i == ae.endpoints.end())
+		{
+			ae.endpoints.emplace_back(s, complete_sent);
+			std::swap(ae.endpoints[valid_endpoints], ae.endpoints.back());
+		}
+		else if (i != ae.endpoints.begin() + std::ptrdiff_t(valid_endpoints))
+		{
+			std::swap(ae.endpoints[valid_endpoints], *i);
+		}
+		++valid_endpoints;
+	}
+
+#if TORRENT_USE_RTC
+	// WebSocket trackers ignore the endpoint anyway
+	if (aux::is_websocket_tracker_url(ae.url))
+		valid_endpoints = std::min(valid_endpoints, std::size_t(1));
+#endif
+
+	TORRENT_ASSERT(valid_endpoints <= ae.endpoints.size());
+	ae.endpoints.erase(ae.endpoints.begin() + std::ptrdiff_t(valid_endpoints), ae.endpoints.end());
+}
+
+}
+
+void tracker_list::refresh_endpoints(std::uint32_t const listen_socket_version,
+	span<aux::listen_socket_handle const> const sockets,
+	bool const complete_sent)
+{
+	if (listen_socket_version == m_listen_socket_version)
+		return;
+	for (auto& ae : m_trackers)
+		refresh_tracker_endpoints(listen_socket_version, sockets, complete_sent, ae);
+	m_listen_socket_version = listen_socket_version;
+}
+
+tracker_list::lane_state& tracker_list::find_lane(aux::listen_socket_handle const& s)
+{
+	auto const i = std::find_if(
+		m_lanes.begin(), m_lanes.end(), [&](lane_state const& l) { return l.socket == s; });
+	if (i != m_lanes.end())
+		return *i;
+	return m_lanes.emplace_back(s);
+}
+
+bool tracker_list::all_lanes_done(announce_policy const& p) const
+{
+	if (m_lanes.empty())
+		return false;
+	return std::all_of(m_lanes.begin(), m_lanes.end(), [&](lane_state const& l) {
+		for (protocol_version const v : all_versions)
+			if (p.protocols[v] && !l.state[v].done)
+				return false;
+		return true;
+	});
 }
 
 void tracker_list::completed(time_point32 const now)

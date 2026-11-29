@@ -10,13 +10,22 @@ see LICENSE file.
 #ifndef TORRENT_TRACKER_LIST_HPP_INCLUDED
 #define TORRENT_TRACKER_LIST_HPP_INCLUDED
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "libtorrent/aux_/announce_entry.hpp"
 #include "libtorrent/announce_entry.hpp"
 #include "libtorrent/aux_/vector.hpp"
+#include "libtorrent/aux_/array.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
+#include "libtorrent/aux_/listen_socket_handle.hpp"
+#include "libtorrent/info_hash.hpp"
+#include "libtorrent/span.hpp"
+#include "libtorrent/time.hpp"
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/intrusive/list.hpp>
@@ -25,6 +34,28 @@ see LICENSE file.
 
 
 namespace libtorrent::aux {
+
+struct announce_policy
+{
+	bool all_tiers = false;
+	bool all_trackers = false;
+	bool is_seed = false;
+
+	// there's no point in sending event=stopped to a tracker that never got
+	// event=started
+	bool stopping = false;
+
+	// the info hash versions the torrent has
+	aux::array<bool, num_protocols, protocol_version> protocols{};
+};
+
+struct announce_slot
+{
+	aux::announce_entry& tracker;
+	aux::announce_endpoint& endpoint;
+	protocol_version version;
+	aux::announce_infohash& state;
+};
 
 struct TORRENT_EXTRA_EXPORT tracker_list
 {
@@ -69,6 +100,27 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 
 	bool any_verified() const;
 
+	bool endpoints_stale(std::uint32_t const listen_socket_version) const
+	{
+		return listen_socket_version != m_listen_socket_version;
+	}
+
+	// make every tracker have one endpoint per socket in ``sockets``
+	void refresh_endpoints(std::uint32_t listen_socket_version,
+		span<aux::listen_socket_handle const> sockets,
+		bool complete_sent);
+
+	// Walks the trackers in tier order, independently for each listen socket
+	// and info hash version, and calls ``send`` with every announce_slot the
+	// policy selects that is due at ``now``. ``supported`` filters out
+	// trackers that can't be used. Returns the earliest time a selected slot
+	// that isn't currently updating becomes due, or max() if there is none.
+	// When ``send`` doesn't announce, slots due now make the return value <=
+	// ``now``.
+	template <typename Supported, typename Send>
+	time_point32 select_announces(
+		time_point32 now, announce_policy const& p, Supported&& supported, Send&& send);
+
 	// TODO: make these iterators const
 	iterator begin() { return m_trackers.begin(); }
 	iterator end() { return m_trackers.end(); }
@@ -80,6 +132,25 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 	aux::announce_entry* find(int const idx);
 
 private:
+	struct lane_state
+	{
+		explicit lane_state(aux::listen_socket_handle s)
+			: socket(std::move(s))
+		{}
+
+		struct protocol_state
+		{
+			int tier = -1;
+			bool tier_has_working = false;
+			bool done = false;
+		};
+
+		aux::listen_socket_handle socket;
+		aux::array<protocol_state, num_protocols, protocol_version> state;
+	};
+
+	lane_state& find_lane(aux::listen_socket_handle const& s);
+	bool all_lanes_done(announce_policy const& p) const;
 
 #if TORRENT_USE_INVARIANT_CHECKS
 	friend struct libtorrent::invariant_access;
@@ -92,8 +163,88 @@ private:
 
 	// the index to the last tracker that worked
 	aux::announce_entry* m_last_working_tracker = nullptr;
+
+	// scratch space for select_announces(), kept to avoid an allocation per
+	// call
+	std::vector<lane_state> m_lanes;
+
+	// the listen socket version every tracker's endpoints were last refreshed
+	// against. 0 means some tracker may not have been refreshed yet.
+	std::uint32_t m_listen_socket_version = 0;
 };
 
+template <typename Supported, typename Send>
+time_point32 tracker_list::select_announces(
+	time_point32 const now, announce_policy const& p, Supported&& supported, Send&& send)
+{
+	time_point32 deadline = time_point32::max();
+	m_lanes.clear();
+
+	for (auto& ae : m_trackers)
+	{
+		if (!supported(std::as_const(ae)))
+			continue;
+
+		for (auto& aep : ae.endpoints)
+		{
+			// the lane must exist even if this endpoint is disabled, or
+			// all_lanes_done() could end the walk before reaching a tracker
+			// that works for this socket
+			lane_state& lane = find_lane(aep.socket);
+			if (!aep.enabled)
+				continue;
+
+			for (protocol_version const v : all_versions)
+			{
+				if (!p.protocols[v])
+					continue;
+
+				auto& st = lane.state[v];
+				if (st.done)
+					continue;
+
+				if (int(ae.tier) != st.tier)
+				{
+					if (st.tier_has_working && !p.all_tiers)
+					{
+						st.done = true;
+						continue;
+					}
+					st.tier = ae.tier;
+					st.tier_has_working = false;
+				}
+				else if (st.tier_has_working && !p.all_trackers)
+				{
+					continue;
+				}
+
+				auto& a = aep.info_hashes[v];
+				if (ae.fail_limit != 0 && a.fails >= ae.fail_limit)
+					continue;
+				if (p.stopping && !a.start_sent)
+					continue;
+
+				time_point32 const due = a.due_time(p.is_seed);
+				// the slack matches can_announce()
+				if (!a.updating && now + seconds32(1) >= due)
+					send(announce_slot{ae, aep, v, a});
+				if (!a.updating)
+					deadline = std::min(deadline, due);
+
+				if (a.is_working())
+				{
+					st.tier_has_working = true;
+					if (!p.all_tiers && !p.all_trackers)
+						st.done = true;
+				}
+			}
+		}
+
+		if (all_lanes_done(p))
+			break;
+	}
+	return deadline;
+}
 }
 #endif
 
