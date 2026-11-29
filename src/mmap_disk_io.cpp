@@ -853,6 +853,9 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		}
 
 		aux::mmap_disk_job* j = m_job_pool.allocate_job(aux::job_action_t::read);
+		// the buffer is allocated by do_read(), but the handler expects a
+		// disk_buffer_holder even if the job is aborted before it runs
+		j->argument = disk_buffer_holder{};
 		j->storage = m_torrents[storage]->shared_from_this();
 		j->piece = r.piece;
 		j->d.io.offset = r.start;
