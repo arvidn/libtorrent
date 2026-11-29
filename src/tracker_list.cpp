@@ -16,8 +16,14 @@ see LICENSE file.
 #include "libtorrent/aux_/invariant_check.hpp"
 #include "libtorrent/aux_/parse_url.hpp" // for normalize_url
 #include "libtorrent/aux_/string_util.hpp"
+#include "libtorrent/aux_/scope_end.hpp"
+#if TORRENT_USE_RTC
+#include "libtorrent/aux_/tracker_manager.hpp" // for is_websocket_tracker_url
+#endif
 
 namespace libtorrent::aux {
+
+using namespace std::chrono_literals;
 
 aux::announce_entry* tracker_list::find_tracker(std::string const& url)
 {
@@ -56,6 +62,7 @@ aux::announce_entry* tracker_list::find(int const idx)
 
 void tracker_list::deprioritize_tracker(aux::announce_entry* ae)
 {
+	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
 	TORRENT_ASSERT(m_storage.is_from(ae));
@@ -75,6 +82,7 @@ void tracker_list::dont_try_again(aux::announce_entry* ae)
 
 bool tracker_list::add_tracker(announce_entry const& ae)
 {
+	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
 	if (ae.url.empty()) return false;
@@ -91,6 +99,7 @@ bool tracker_list::add_tracker(announce_entry const& ae)
 		m_trackers.push_back(*new_ae);
 		// TODO: if this throws, new_ae needs to be freed
 		m_url_index.insert(std::make_pair(string_view(new_ae->url), new_ae));
+		m_listen_socket_version = 0;
 		return true;
 	}
 
@@ -101,6 +110,7 @@ bool tracker_list::add_tracker(announce_entry const& ae)
 	m_trackers.insert(iter, *new_ae);
 	// TODO: if this throws, new_ae needs to be freed
 	m_url_index.insert(std::make_pair(string_view(new_ae->url), new_ae));
+	m_listen_socket_version = 0;
 
 	if (new_ae->source == 0) new_ae->source = lt::announce_entry::source_client;
 	return true;
@@ -108,6 +118,7 @@ bool tracker_list::add_tracker(announce_entry const& ae)
 
 void tracker_list::prioritize_udp_trackers()
 {
+	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
 	// trackers are only reordered within their tier. insert_pos is the first
@@ -137,6 +148,7 @@ void tracker_list::record_working(aux::announce_entry const* ae)
 
 void tracker_list::replace(std::vector<lt::announce_entry> const& aes)
 {
+	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
 	m_trackers.clear();
@@ -166,6 +178,237 @@ void tracker_list::replace(std::vector<lt::announce_entry> const& aes)
 	{ return lhs.tier < rhs.tier; });
 
 	m_last_working_tracker = nullptr;
+	m_listen_socket_version = 0;
+	m_scrape_max = {};
+}
+
+void tracker_list::invalidate_endpoints()
+{
+	// 0 is never a valid listen socket version
+	for (auto& ae : m_trackers)
+		ae.listen_socket_version = 0;
+	m_listen_socket_version = 0;
+}
+
+namespace {
+
+// returns true if any endpoint was removed
+bool refresh_tracker_endpoints(std::uint32_t const ver,
+	span<aux::listen_socket_handle const> const sockets,
+	bool const complete_sent,
+	aux::announce_entry& ae)
+{
+	if (ver == ae.listen_socket_version)
+		return false;
+	ae.listen_socket_version = ver;
+
+	// endpoints that failed may be reachable with the new set of listen
+	// sockets, give them one more chance
+	for (auto& aep : ae.endpoints)
+		aep.enabled = true;
+
+#if TORRENT_USE_I2P
+	if (ae.i2p)
+	{
+		if (ae.endpoints.size() > 1)
+		{
+			ae.endpoints.erase(ae.endpoints.begin() + 1, ae.endpoints.end());
+			return true;
+		}
+		if (ae.endpoints.empty())
+			ae.endpoints.emplace_back(aux::listen_socket_handle(), complete_sent);
+		return false;
+	}
+#endif
+
+	// keep the endpoints of sockets that still exist at the front, in socket
+	// order, and drop the rest
+	std::size_t valid_endpoints = 0;
+	for (auto const& s : sockets)
+	{
+		auto const i = std::find_if(ae.endpoints.begin() + std::ptrdiff_t(valid_endpoints),
+			ae.endpoints.end(),
+			[&](aux::announce_endpoint const& aep) { return aep.socket == s; });
+		if (i == ae.endpoints.end())
+		{
+			ae.endpoints.emplace_back(s, complete_sent);
+			std::swap(ae.endpoints[valid_endpoints], ae.endpoints.back());
+		}
+		else if (i != ae.endpoints.begin() + std::ptrdiff_t(valid_endpoints))
+		{
+			std::swap(ae.endpoints[valid_endpoints], *i);
+		}
+		++valid_endpoints;
+	}
+
+#if TORRENT_USE_RTC
+	// WebSocket trackers ignore the endpoint anyway
+	if (aux::is_websocket_tracker_url(ae.url))
+		valid_endpoints = std::min(valid_endpoints, std::size_t(1));
+#endif
+
+	TORRENT_ASSERT(valid_endpoints <= ae.endpoints.size());
+	if (valid_endpoints == ae.endpoints.size())
+		return false;
+	ae.endpoints.erase(ae.endpoints.begin() + std::ptrdiff_t(valid_endpoints), ae.endpoints.end());
+	return true;
+}
+
+}
+
+void tracker_list::refresh_endpoints(std::uint32_t const listen_socket_version,
+	span<aux::listen_socket_handle const> const sockets,
+	bool const complete_sent)
+{
+	if (listen_socket_version == m_listen_socket_version)
+		return;
+	bool removed = false;
+	for (auto& ae : m_trackers)
+		removed |= refresh_tracker_endpoints(listen_socket_version, sockets, complete_sent, ae);
+	m_listen_socket_version = listen_socket_version;
+	if (removed)
+		m_scrape_max = compute_scrape_max();
+}
+
+void tracker_list::set_scrape(aux::announce_infohash& a, scrape_counts const& s)
+{
+	INVARIANT_CHECK;
+
+	// a lower value can only lower the maximum if this slot held it
+	bool rescan = false;
+	auto const update = [&](int& field, int& max, int const value) {
+		if (value < 0)
+			return;
+		if (value >= max)
+			max = value;
+		else if (field == max)
+			rescan = true;
+		field = value;
+	};
+	update(a.scrape_complete, m_scrape_max.complete, s.complete);
+	update(a.scrape_incomplete, m_scrape_max.incomplete, s.incomplete);
+	update(a.scrape_downloaded, m_scrape_max.downloaded, s.downloaded);
+
+	if (rescan)
+		m_scrape_max = compute_scrape_max();
+}
+
+scrape_counts tracker_list::compute_scrape_max() const
+{
+	scrape_counts ret;
+	for (auto const& t : m_trackers)
+	{
+		for (auto const& aep : t.endpoints)
+		{
+			for (auto const& a : aep.info_hashes)
+			{
+				ret.complete = std::max(ret.complete, a.scrape_complete);
+				ret.incomplete = std::max(ret.incomplete, a.scrape_incomplete);
+				ret.downloaded = std::max(ret.downloaded, a.scrape_downloaded);
+			}
+		}
+	}
+	return ret;
+}
+
+tracker_list::lane_state& tracker_list::find_lane(aux::listen_socket_handle const& s)
+{
+	auto const i = std::find_if(
+		m_lanes.begin(), m_lanes.end(), [&](lane_state const& l) { return l.socket == s; });
+	if (i != m_lanes.end())
+		return *i;
+	return m_lanes.emplace_back(s);
+}
+
+time_point32 tracker_list::select_announces(time_point32 const now,
+	announce_flags_t const flags,
+	std::function<bool(aux::announce_entry const&)> const& supported,
+	std::function<void(announce_slot const&)> const& send)
+{
+	time_point32 deadline = time_point32::max();
+#if TORRENT_USE_ASSERTS
+	TORRENT_ASSERT(!m_in_select);
+	m_in_select = true;
+	auto const guard = aux::scope_end([this] { m_in_select = false; });
+#endif
+	m_lanes.clear();
+
+	for (auto& ae : m_trackers)
+	{
+		if (!supported(ae))
+			continue;
+
+		for (auto& aep : ae.endpoints)
+		{
+			// the lane must exist even if this endpoint is disabled, or
+			// all_lanes_done() could end the walk before reaching a tracker
+			// that works for this socket
+			lane_state& lane = find_lane(aep.socket);
+			if (!aep.enabled)
+				continue;
+
+			for (protocol_version const v : all_versions)
+			{
+				if (!(flags & announce_flags::version(v)))
+					continue;
+
+				auto& st = lane.state[v];
+				if (st.done)
+					continue;
+
+				if (int(ae.tier) != st.tier)
+				{
+					if (st.tier_has_working && !(flags & announce_flags::all_tiers))
+					{
+						st.done = true;
+						continue;
+					}
+					st.tier = ae.tier;
+					st.tier_has_working = false;
+				}
+				else if (st.tier_has_working && !(flags & announce_flags::all_trackers))
+				{
+					continue;
+				}
+
+				auto& a = aep.info_hashes[v];
+				if (ae.fail_limit != 0 && a.fails >= ae.fail_limit)
+					continue;
+				if ((flags & announce_flags::stopping) && !a.start_sent)
+					continue;
+
+				time_point32 const due = a.due_time(bool(flags & announce_flags::seed));
+				// the slack matches can_announce()
+				if (!a.updating && now + 1s >= due)
+					send(announce_slot{ae, aep, v, a});
+				if (!a.updating)
+					deadline = std::min(deadline, due);
+
+				if (a.is_working())
+				{
+					st.tier_has_working = true;
+					if (!(flags & (announce_flags::all_tiers | announce_flags::all_trackers)))
+						st.done = true;
+				}
+			}
+		}
+
+		if (all_lanes_done(flags))
+			break;
+	}
+	return deadline;
+}
+
+bool tracker_list::all_lanes_done(announce_flags_t const flags) const
+{
+	if (m_lanes.empty())
+		return false;
+	return std::all_of(m_lanes.begin(), m_lanes.end(), [&](lane_state const& l) {
+		for (protocol_version const v : all_versions)
+			if ((flags & announce_flags::version(v)) && !l.state[v].done)
+				return false;
+		return true;
+	});
 }
 
 void tracker_list::completed(time_point32 const now)
@@ -265,6 +508,7 @@ void tracker_list::check_invariant() const
 		}));
 
 	TORRENT_ASSERT(m_url_index.size() == m_trackers.size());
+	TORRENT_ASSERT(m_scrape_max == compute_scrape_max());
 	TORRENT_ASSERT(m_last_working_tracker == nullptr || m_storage.is_from(m_last_working_tracker));
 }
 #endif

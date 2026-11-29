@@ -10,6 +10,7 @@ see LICENSE file.
 */
 
 #include "libtorrent/config.hpp"
+#include <algorithm> // for max
 #include "libtorrent/announce_entry.hpp"
 #include "libtorrent/aux_/string_util.hpp" // for is_space
 #include "libtorrent/aux_/parse_url.hpp" // for normalize_url
@@ -20,13 +21,15 @@ see LICENSE file.
 
 namespace libtorrent {
 
-	namespace {
-		// wait at least 5 seconds before retrying a failed tracker
-		seconds32 constexpr tracker_retry_delay_min{ 5 };
+using namespace std::chrono_literals;
 
-		// never wait more than 60 minutes to retry a tracker
-		minutes32 constexpr tracker_retry_delay_max{ 60 };
-	}
+namespace {
+// wait at least 5 seconds before retrying a failed tracker
+seconds32 constexpr tracker_retry_delay_min{5};
+
+// never wait more than 60 minutes to retry a tracker
+minutes32 constexpr tracker_retry_delay_max{60};
+}
 
 TORRENT_VERSION_NAMESPACE_2
 
@@ -245,16 +248,20 @@ namespace aux {
 		updating = false;
 	}
 
-	bool announce_infohash::can_announce(time_point now, bool is_seed, std::uint8_t fail_limit) const
+	time_point32 announce_infohash::due_time(bool const is_seed) const
 	{
 		// if we're a seed and we haven't sent a completed
 		// event, we need to let this announce through
-		bool const need_send_complete = is_seed && !complete_sent;
+		if (is_seed && !complete_sent)
+			return next_announce;
+		return std::max(next_announce, min_announce);
+	}
 
+	bool announce_infohash::can_announce(
+		time_point now, bool is_seed, std::uint8_t fail_limit) const
+	{
 		// add some slack here for rounding errors
-		return now  + seconds(1) >= next_announce
-			&& (now >= min_announce || need_send_complete)
-			&& (fails < fail_limit || fail_limit == 0)
+		return now + 1s >= due_time(is_seed) && (fails < fail_limit || fail_limit == 0)
 			&& !updating;
 	}
 
