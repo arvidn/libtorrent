@@ -1404,6 +1404,26 @@ void sanity_check(std::shared_ptr<torrent_info const> const& ti)
 }
 }
 
+TORRENT_TEST(symlink_hop_limit)
+{
+	// a chain of 12 symlinks, each one's target using the next as a
+	// directory hop, landing on a real 11-level-deep directory tower.
+	// Hops needed to fully resolve symlink i (0-indexed, root = 0) is
+	// (11 - i); with limit of 8, index 3 (needs exactly 8 hops) resolves for
+	// real, index 2 (needs 9) doesn't and is left self-pointing instead
+	std::string const root_dir = parent_path(current_working_directory());
+	std::string const filename =
+		combine_path(combine_path(root_dir, "test_torrents"), "symlink_hop_limit.torrent");
+
+	auto atp = load_torrent_file(filename);
+	TEST_EQUAL(atp.ti->num_files(), 14);
+	TEST_EQUAL(
+		atp.ti->layout().symlink(file_index_t{4}) != atp.ti->layout().file_path(file_index_t{4}),
+		true);
+	TEST_EQUAL(
+		atp.ti->layout().symlink(file_index_t{3}), atp.ti->layout().file_path(file_index_t{3}));
+}
+
 TORRENT_TEST(parse_torrents)
 {
 	// test torrent parsing
