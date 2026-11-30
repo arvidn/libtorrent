@@ -1012,3 +1012,24 @@ TORRENT_TEST(has_tracker_query_string)
 	TEST_CHECK(!has_tracker_query_string("info_hash1=abc"_sv));
 	TEST_CHECK(!has_tracker_query_string("&1port=abc"_sv));
 }
+
+TORRENT_TEST(parse_url_view)
+{
+	error_code ec;
+	string_view const url = "udp://u:p@[::1]:6969/announce?a=b";
+	url_view const v = parse_url_view(url, ec);
+	TEST_CHECK(!ec);
+	TEST_EQUAL(v.protocol, "udp");
+	TEST_EQUAL(v.auth, "u:p");
+	TEST_EQUAL(v.hostname, "::1");
+	TEST_EQUAL(v.port, 6969);
+	TEST_EQUAL(v.path, "/announce?a=b");
+
+	// the parts point into the input
+	TEST_CHECK(v.hostname.data() == url.data() + 11);
+	TEST_CHECK(v.path.data() == url.data() + 20);
+
+	TEST_EQUAL(parse_url_view("http://host.com", ec).path, "");
+	TEST_CHECK(!ec);
+	TEST_EQUAL(parse_url_view("http://host.com?x", ec).path, "?x");
+}
