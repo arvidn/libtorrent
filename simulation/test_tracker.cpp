@@ -1264,7 +1264,7 @@ TORRENT_TEST(try_next)
 		[](lt::add_torrent_params& p, lt::session&)
 		{
 		// TODO: 3 use tracker_tiers here to put the trackers in different tiers
-			p.trackers.push_back("udp://failing-tracker.com/announce");
+			p.trackers.push_back("udp://failing-tracker.com:6969/announce");
 			p.trackers.push_back("http://failing-tracker.com/announce");
 
 			// this is the working tracker
@@ -1313,7 +1313,7 @@ TORRENT_TEST(try_next)
 					}
 					TEST_EQUAL(tr[i].verified, false);
 				}
-				else if (tr[i].url == "udp://failing-tracker.com/announce")
+				else if (tr[i].url == "udp://failing-tracker.com:6969/announce")
 				{
 					TEST_EQUAL(tr[i].verified, false);
 					for (auto const& aep : tr[i].endpoints)
