@@ -167,6 +167,10 @@ namespace {
 #ifdef TORRENT_WINDOWS
 #include <wincrypt.h>
 #endif
+#ifdef __APPLE__
+#include <Security/Security.h>
+#include <openssl/err.h>
+#endif
 #endif // TORRENT_USE_OPENSSL
 
 #ifdef TORRENT_WINDOWS
@@ -650,6 +654,80 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 		if (ec) session_log("SSL add_verify_path failed: %s", ec.message().c_str());
 #endif
 		ec.clear();
+#if defined TORRENT_USE_OPENSSL
+		// load certificates from the macOS system trust settings, mirroring
+		// the Windows system certificate store loading above. /etc/ssl/cert.pem
+		// is a static subset of the system roots and may lack recently added CAs
+		{
+			X509_STORE* store = SSL_CTX_get_cert_store(m_ssl_ctx.native_handle());
+			SecTrustSettingsDomain const domains[] = {
+				kSecTrustSettingsDomainSystem,
+				kSecTrustSettingsDomainAdmin,
+				kSecTrustSettingsDomainUser
+			};
+			for (SecTrustSettingsDomain const domain : domains)
+			{
+				CFArrayRef certs = nullptr;
+				// this is best effort
+				if (SecTrustSettingsCopyCertificates(domain, &certs) != errSecSuccess
+					|| certs == nullptr)
+					continue;
+				CFIndex const num_certs = CFArrayGetCount(certs);
+				for (CFIndex i = 0; i < num_certs; ++i)
+				{
+					auto const cert = reinterpret_cast<SecCertificateRef>(
+						const_cast<void*>(CFArrayGetValueAtIndex(certs, i)));
+
+					// skip certificates that have been explicitly distrusted
+					bool distrusted = false;
+					SecTrustSettingsDomain const override_domains[] = {
+						kSecTrustSettingsDomainAdmin, kSecTrustSettingsDomainUser
+					};
+					for (SecTrustSettingsDomain const override_domain : override_domains)
+					{
+						CFArrayRef settings = nullptr;
+						if (SecTrustSettingsCopyTrustSettings(cert, override_domain, &settings)
+							!= errSecSuccess || settings == nullptr)
+							continue;
+						CFIndex const num_settings = CFArrayGetCount(settings);
+						for (CFIndex j = 0; j < num_settings; ++j)
+						{
+							auto const dict = reinterpret_cast<CFDictionaryRef>(
+								CFArrayGetValueAtIndex(settings, j));
+							auto const result = reinterpret_cast<CFNumberRef>(
+								CFDictionaryGetValue(dict, kSecTrustSettingsResult));
+							int result_value = 0;
+							if (result != nullptr
+								&& CFNumberGetValue(result, kCFNumberIntType, &result_value)
+								&& result_value == kSecTrustSettingsResultDeny)
+							{
+								distrusted = true;
+								break;
+							}
+						}
+						CFRelease(settings);
+						if (distrusted) break;
+					}
+					if (distrusted) continue;
+
+					CFDataRef const der = SecCertificateCopyData(cert);
+					if (der == nullptr) continue;
+					unsigned char const* cert_ptr = CFDataGetBytePtr(der);
+					X509* x509 = d2i_X509(nullptr, &cert_ptr
+						, static_cast<long>(CFDataGetLength(der)));
+					CFRelease(der);
+					// this is best effort
+					if (x509 == nullptr) continue;
+					X509_STORE_add_cert(store, x509);
+					X509_free(x509);
+				}
+				CFRelease(certs);
+			}
+			// duplicates against /etc/ssl/cert.pem are expected; don't leave
+			// stale errors in the OpenSSL error queue
+			ERR_clear_error();
+		}
+#endif // TORRENT_USE_OPENSSL
 #endif // __APPLE__
 #ifdef __linux__
 		// Debian, Ubuntu, Alpine, openSUSE

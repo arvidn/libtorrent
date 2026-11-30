@@ -653,7 +653,7 @@ endif()
 
 if (APPLE)
 	# for ip_notifier
-	target_link_libraries(torrent-rasterbar PRIVATE "-framework CoreFoundation" "-framework SystemConfiguration")
+	target_link_libraries(torrent-rasterbar PRIVATE "-framework CoreFoundation" "-framework SystemConfiguration" "-framework Security")
 endif()
 
 # check if we need to link with libatomic (not needed on MSVC)
