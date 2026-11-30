@@ -17,6 +17,7 @@ see LICENSE file.
 #include "libtorrent/aux_/parse_url.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
 #include "libtorrent/aux_/string_util.hpp"
+#include "libtorrent/aux_/scope_end.hpp"
 #if TORRENT_USE_RTC
 #include "libtorrent/aux_/tracker_manager.hpp" // for is_websocket_tracker_url
 #endif
@@ -53,6 +54,7 @@ aux::announce_entry* tracker_list::find(int const idx)
 
 void tracker_list::deprioritize_tracker(aux::announce_entry* ae)
 {
+	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
 	TORRENT_ASSERT(m_storage.is_from(ae));
@@ -72,6 +74,7 @@ void tracker_list::dont_try_again(aux::announce_entry* ae)
 
 bool tracker_list::add_tracker(announce_entry const& ae)
 {
+	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
 	if (ae.url.empty()) return false;
@@ -107,6 +110,7 @@ bool tracker_list::add_tracker(announce_entry const& ae)
 
 void tracker_list::prioritize_udp_trackers()
 {
+	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
 	// trackers are only reordered within their tier, so the search for a
@@ -151,6 +155,7 @@ void tracker_list::record_working(aux::announce_entry const* ae)
 
 void tracker_list::replace(std::vector<lt::announce_entry> const& aes)
 {
+	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
 	m_trackers.clear();
@@ -260,6 +265,85 @@ tracker_list::lane_state& tracker_list::find_lane(aux::listen_socket_handle cons
 	if (i != m_lanes.end())
 		return *i;
 	return m_lanes.emplace_back(s);
+}
+
+time_point32 tracker_list::select_announces(time_point32 const now,
+	announce_flags_t const flags,
+	std::function<bool(aux::announce_entry const&)> const& supported,
+	std::function<void(announce_slot const&)> const& send)
+{
+	time_point32 deadline = time_point32::max();
+#if TORRENT_USE_ASSERTS
+	TORRENT_ASSERT(!m_in_select);
+	m_in_select = true;
+	auto const guard = aux::scope_end([this] { m_in_select = false; });
+#endif
+	m_lanes.clear();
+
+	for (auto& ae : m_trackers)
+	{
+		if (!supported(ae))
+			continue;
+
+		for (auto& aep : ae.endpoints)
+		{
+			// the lane must exist even if this endpoint is disabled, or
+			// all_lanes_done() could end the walk before reaching a tracker
+			// that works for this socket
+			lane_state& lane = find_lane(aep.socket);
+			if (!aep.enabled)
+				continue;
+
+			for (protocol_version const v : all_versions)
+			{
+				if (!(flags & announce_flags::version(v)))
+					continue;
+
+				auto& st = lane.state[v];
+				if (st.done)
+					continue;
+
+				if (int(ae.tier) != st.tier)
+				{
+					if (st.tier_has_working && !(flags & announce_flags::all_tiers))
+					{
+						st.done = true;
+						continue;
+					}
+					st.tier = ae.tier;
+					st.tier_has_working = false;
+				}
+				else if (st.tier_has_working && !(flags & announce_flags::all_trackers))
+				{
+					continue;
+				}
+
+				auto& a = aep.info_hashes[v];
+				if (ae.fail_limit != 0 && a.fails >= ae.fail_limit)
+					continue;
+				if ((flags & announce_flags::stopping) && !a.start_sent)
+					continue;
+
+				time_point32 const due = a.due_time(bool(flags & announce_flags::seed));
+				// the slack matches can_announce()
+				if (!a.updating && now + seconds32(1) >= due)
+					send(announce_slot{ae, aep, v, a});
+				if (!a.updating)
+					deadline = std::min(deadline, due);
+
+				if (a.is_working())
+				{
+					st.tier_has_working = true;
+					if (!(flags & (announce_flags::all_tiers | announce_flags::all_trackers)))
+						st.done = true;
+				}
+			}
+		}
+
+		if (all_lanes_done(flags))
+			break;
+	}
+	return deadline;
 }
 
 bool tracker_list::all_lanes_done(announce_flags_t const flags) const

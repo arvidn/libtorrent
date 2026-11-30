@@ -10,8 +10,8 @@ see LICENSE file.
 #ifndef TORRENT_TRACKER_LIST_HPP_INCLUDED
 #define TORRENT_TRACKER_LIST_HPP_INCLUDED
 
-#include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -58,6 +58,9 @@ constexpr announce_flags_t version(protocol_version const v)
 }
 }
 
+// the unit of announcing: one tracker, from one local endpoint (listen
+// socket), for one info hash version. Each slot has its own announce timing
+// and failure state.
 struct announce_slot
 {
 	aux::announce_entry& tracker;
@@ -119,16 +122,17 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 		span<aux::listen_socket_handle const> sockets,
 		bool complete_sent);
 
-	// Walks the trackers in tier order, independently for each listen socket
-	// and info hash version in ``flags``, and calls ``send`` with every
-	// announce_slot selected according to ``flags`` that is due at ``now``. ``supported`` filters out
-	// trackers that can't be used. Returns the earliest time a selected slot
-	// that isn't currently updating becomes due, or max() if there is none.
-	// When ``send`` doesn't announce, slots due now make the return value <=
-	// ``now``.
-	template <typename Supported, typename Send>
-	time_point32 select_announces(
-		time_point32 now, announce_flags_t flags, Supported&& supported, Send&& send);
+	// Walks the trackers in tier order, independently for each lane (see
+	// lane_state), and calls ``send`` with every announce_slot selected
+	// according to ``flags`` that is due at ``now``. ``supported`` filters
+	// out trackers that can't be used. Returns the earliest time a selected
+	// slot that isn't currently updating becomes due, or max() if there is
+	// none. When ``send`` doesn't announce, slots due now make the return
+	// value <= ``now``.
+	time_point32 select_announces(time_point32 now,
+		announce_flags_t flags,
+		std::function<bool(aux::announce_entry const&)> const& supported,
+		std::function<void(announce_slot const&)> const& send);
 
 	// TODO: make these iterators const
 	iterator begin() { return m_trackers.begin(); }
@@ -141,6 +145,10 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 	aux::announce_entry* find(int const idx);
 
 private:
+	// a lane is one (listen socket, info hash version) pair. Tracker selection
+	// runs independently per lane, so each socket and version gets announced
+	// through its own working tracker. A slot belongs to the lane of its
+	// endpoint's socket and its version.
 	struct lane_state
 	{
 		explicit lane_state(aux::listen_socket_handle s)
@@ -180,80 +188,12 @@ private:
 	// the listen socket version every tracker's endpoints were last refreshed
 	// against. 0 means some tracker may not have been refreshed yet.
 	std::uint32_t m_listen_socket_version = 0;
+
+#if TORRENT_USE_ASSERTS
+	// select_announces() is not re-entrant, ``send`` must not end up calling
+	// back into it, or mutate the tracker list
+	bool m_in_select = false;
+#endif
 };
-
-template <typename Supported, typename Send>
-time_point32 tracker_list::select_announces(
-	time_point32 const now, announce_flags_t const flags, Supported&& supported, Send&& send)
-{
-	time_point32 deadline = time_point32::max();
-	m_lanes.clear();
-
-	for (auto& ae : m_trackers)
-	{
-		if (!supported(std::as_const(ae)))
-			continue;
-
-		for (auto& aep : ae.endpoints)
-		{
-			// the lane must exist even if this endpoint is disabled, or
-			// all_lanes_done() could end the walk before reaching a tracker
-			// that works for this socket
-			lane_state& lane = find_lane(aep.socket);
-			if (!aep.enabled)
-				continue;
-
-			for (protocol_version const v : all_versions)
-			{
-				if (!(flags & announce_flags::version(v)))
-					continue;
-
-				auto& st = lane.state[v];
-				if (st.done)
-					continue;
-
-				if (int(ae.tier) != st.tier)
-				{
-					if (st.tier_has_working && !(flags & announce_flags::all_tiers))
-					{
-						st.done = true;
-						continue;
-					}
-					st.tier = ae.tier;
-					st.tier_has_working = false;
-				}
-				else if (st.tier_has_working && !(flags & announce_flags::all_trackers))
-				{
-					continue;
-				}
-
-				auto& a = aep.info_hashes[v];
-				if (ae.fail_limit != 0 && a.fails >= ae.fail_limit)
-					continue;
-				if ((flags & announce_flags::stopping) && !a.start_sent)
-					continue;
-
-				time_point32 const due = a.due_time(bool(flags & announce_flags::seed));
-				// the slack matches can_announce()
-				if (!a.updating && now + seconds32(1) >= due)
-					send(announce_slot{ae, aep, v, a});
-				if (!a.updating)
-					deadline = std::min(deadline, due);
-
-				if (a.is_working())
-				{
-					st.tier_has_working = true;
-					if (!(flags & (announce_flags::all_tiers | announce_flags::all_trackers)))
-						st.done = true;
-				}
-			}
-		}
-
-		if (all_lanes_done(flags))
-			break;
-	}
-	return deadline;
-}
 }
 #endif
-
