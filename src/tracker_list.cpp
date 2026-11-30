@@ -10,6 +10,8 @@ see LICENSE file.
 
 #include <algorithm>
 #include <iterator> // for next()
+#include <limits>
+#include <string>
 #include <utility> // for swap()
 
 #include "libtorrent/aux_/tracker_list.hpp"
@@ -24,12 +26,57 @@ see LICENSE file.
 
 namespace libtorrent::aux {
 
+namespace {
+
+// the scheme and hostname are case-insensitive, lower-casing them lets
+// trackers be matched and compared with plain string comparisons. Returns
+// the hostname range, which is empty if the URL couldn't be parsed.
+std::pair<std::size_t, std::size_t> normalize_url(std::string& url)
+{
+	error_code ec;
+	url_view const v = parse_url_view(url, ec);
+	auto const lower = [&](string_view const part) {
+		if (part.empty())
+			return;
+		auto const begin = std::size_t(part.data() - url.data());
+		for (std::size_t i = begin; i < begin + part.size(); ++i)
+			url[i] = to_lower(url[i]);
+	};
+	lower(v.protocol);
+	lower(v.hostname);
+	if (ec || v.hostname.empty())
+		return {0, 0};
+	auto const begin = std::size_t(v.hostname.data() - url.data());
+	return {begin, begin + v.hostname.size()};
+}
+
+void normalize_url(aux::announce_entry& ae)
+{
+	auto const [begin, end] = normalize_url(ae.url);
+	if (end > std::numeric_limits<std::uint16_t>::max())
+		return;
+	ae.host_begin = std::uint16_t(begin);
+	ae.host_end = std::uint16_t(end);
+}
+
+}
+
 aux::announce_entry* tracker_list::find_tracker(std::string const& url)
 {
 	INVARIANT_CHECK;
 
-	auto const i = m_url_index.find(url);
-	if (i == m_url_index.end()) return nullptr;
+	auto i = m_url_index.find(url);
+	if (i == m_url_index.end())
+	{
+		// a URL that didn't come from this list may differ in case
+		std::string normalized = url;
+		normalize_url(normalized);
+		if (normalized == url)
+			return nullptr;
+		i = m_url_index.find(normalized);
+		if (i == m_url_index.end())
+			return nullptr;
+	}
 	TORRENT_ASSERT(m_storage.is_from(i->second));
 	return i->second;
 }
@@ -86,6 +133,7 @@ bool tracker_list::add_tracker(announce_entry const& ae)
 	}
 
 	auto* new_ae = m_storage.construct(ae);
+	normalize_url(*new_ae);
 	if (m_trackers.empty())
 	{
 		m_trackers.push_back(*new_ae);
@@ -113,6 +161,10 @@ void tracker_list::prioritize_udp_trackers()
 	TORRENT_ASSERT(!m_in_select);
 	INVARIANT_CHECK;
 
+	auto const is_udp = [](aux::announce_entry const& ae) {
+		return string_view(ae.url).starts_with("udp://");
+	};
+
 	// trackers are only reordered within their tier, so the search for a
 	// matching http tracker is limited to the start of the current tier
 	auto tier_begin = m_trackers.begin();
@@ -120,19 +172,19 @@ void tracker_list::prioritize_udp_trackers()
 	{
 		if (i->tier != tier_begin->tier)
 			tier_begin = i;
-		if (string_view(i->url).substr(0, 6) != "udp://")
+		if (!is_udp(*i))
 			continue;
 		// now, look for trackers with the same hostname
 		// that is has higher priority than this one
 		// if we find one, swap with the udp-tracker
-		error_code ec;
-		string_view const udp_hostname = parse_url_view(i->url, ec).hostname;
+		string_view const udp_hostname = i->hostname();
+		if (udp_hostname.empty())
+			continue;
 		for (auto j = tier_begin; j != i; ++j)
 		{
-			if (string_view(j->url).substr(0, 6) == "udp://")
+			if (is_udp(*j))
 				continue;
-			string_view const hostname = parse_url_view(j->url, ec).hostname;
-			if (!string_equal_no_case(hostname, udp_hostname))
+			if (j->hostname() != udp_hostname)
 				continue;
 			auto const next = std::next(i);
 			m_trackers.splice(j, m_trackers, i);
@@ -168,6 +220,7 @@ void tracker_list::replace(std::vector<lt::announce_entry> const& aes)
 	{
 		if (ae.url.empty()) continue;
 		aux::announce_entry* new_ae = m_storage.construct(ae);
+		normalize_url(*new_ae);
 		auto const [iter, added] = m_url_index.insert(std::make_pair(string_view(new_ae->url), new_ae));
 		if (!added)
 		{
@@ -445,6 +498,8 @@ void tracker_list::check_invariant() const
 		auto i = m_url_index.find(ae.url);
 		TORRENT_ASSERT(i != m_url_index.end());
 		TORRENT_ASSERT(i->second == &ae);
+		TORRENT_ASSERT(ae.host_begin <= ae.host_end);
+		TORRENT_ASSERT(ae.host_end <= ae.url.size());
 	}
 
 	// the announce logic relies on the list being ordered by tier

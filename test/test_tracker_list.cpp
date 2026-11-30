@@ -395,8 +395,8 @@ TORRENT_TEST(test_prioritize_udp_case_insensitive)
 	tl.replace(trackers);
 	tl.prioritize_udp_trackers();
 
-	// hostnames are case insensitive
-	check_order(tl, {"udp://example1.com/announce", "http://Example1.COM/announce"});
+	// hostnames are case insensitive, and stored lower-case
+	check_order(tl, {"udp://example1.com/announce", "http://example1.com/announce"});
 }
 
 TORRENT_TEST(test_prioritize_udp_same_host_multiple_tiers)
@@ -861,6 +861,87 @@ TORRENT_TEST(refresh_endpoints)
 	tl.refresh_endpoints(3, {}, false);
 	for (auto const& ae : tl)
 		TEST_EQUAL(ae.endpoints.size(), 0);
+}
+
+TORRENT_TEST(normalize_url)
+{
+	tracker_list tl;
+	tl.add_tracker(announce_entry("HTTP://User:PW@Tracker.COM:80/Announce?Key=V"));
+	auto const* ae = tl.first();
+	// only the scheme and hostname are case-insensitive
+	TEST_EQUAL(ae->url, "http://User:PW@tracker.com:80/Announce?Key=V");
+	TEST_EQUAL(ae->hostname(), "tracker.com");
+}
+
+TORRENT_TEST(normalize_url_ipv6)
+{
+	tracker_list tl;
+	tl.add_tracker(announce_entry("UDP://[2001:DB8::1]:6969/announce"));
+	auto const* ae = tl.first();
+	TEST_EQUAL(ae->url, "udp://[2001:db8::1]:6969/announce");
+	TEST_EQUAL(ae->hostname(), "2001:db8::1");
+}
+
+TORRENT_TEST(normalize_url_invalid)
+{
+	tracker_list tl;
+	tl.add_tracker(announce_entry("not a url"));
+	TEST_EQUAL(tl.first()->hostname(), "");
+}
+
+TORRENT_TEST(normalize_url_long_hostname)
+{
+	tracker_list tl;
+	std::string url = "http://" + std::string(70000, 'a') + ".com/announce";
+	tl.add_tracker(announce_entry(url));
+	TEST_EQUAL(tl.first()->url, url);
+	TEST_EQUAL(tl.first()->hostname(), "");
+}
+
+TORRENT_TEST(normalize_url_long_path)
+{
+	tracker_list tl;
+	std::string const url = "http://tracker.com/" + std::string(70000, 'a');
+	tl.add_tracker(announce_entry(url));
+	TEST_EQUAL(tl.first()->hostname(), "tracker.com");
+}
+
+TORRENT_TEST(find_tracker_case_insensitive)
+{
+	tracker_list tl;
+	tl.add_tracker(announce_entry("http://tracker.com/announce"));
+	TEST_CHECK(tl.find_tracker("HTTP://Tracker.Com/announce") == tl.first());
+	TEST_CHECK(tl.find_tracker("http://tracker.com/ANNOUNCE") == nullptr);
+}
+
+TORRENT_TEST(add_tracker_dedup_case)
+{
+	tracker_list tl;
+	TEST_CHECK(tl.add_tracker(announce_entry("http://tracker.com/announce")));
+	TEST_CHECK(!tl.add_tracker(announce_entry("HTTP://TRACKER.COM/announce")));
+	TEST_EQUAL(tl.size(), 1);
+}
+
+TORRENT_TEST(replace_dedup_case)
+{
+	tracker_list tl;
+	std::vector<lt::announce_entry> trackers;
+	trackers.emplace_back("http://tracker.com/announce");
+	trackers.emplace_back("http://TRACKER.com/announce");
+	tl.replace(trackers);
+	TEST_EQUAL(tl.size(), 1);
+}
+
+TORRENT_TEST(prioritize_udp_unparsable)
+{
+	tracker_list tl;
+	std::vector<lt::announce_entry> trackers;
+	trackers.emplace_back("http:///announce");
+	trackers.emplace_back("udp:///announce");
+	tl.replace(trackers);
+	tl.prioritize_udp_trackers();
+	// neither has a hostname, so they don't count as the same host
+	check_order(tl, {"http:///announce", "udp:///announce"});
 }
 
 // TODO: reset

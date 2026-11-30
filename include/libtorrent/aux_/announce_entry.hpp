@@ -189,6 +189,11 @@ namespace aux {
 		// a row, before this tracker is not used anymore. 0 means unlimited
 		std::uint8_t fail_limit = 0;
 
+		// the hostname as offsets into url, set by tracker_list. Both are 0 if
+		// the URL couldn't be parsed or the hostname ends beyond 64 kiB
+		std::uint16_t host_begin = 0;
+		std::uint16_t host_end = 0;
+
 		// a bitmask specifying which sources we got this tracker from.
 		std::uint8_t source:4;
 
@@ -205,6 +210,11 @@ namespace aux {
 		// The announce_entry will look like we've never talked to
 		// the tracker.
 		void reset();
+
+		string_view hostname() const
+		{
+			return string_view(url).substr(host_begin, host_end - host_begin);
+		}
 
 		// internal
 		announce_endpoint* find_endpoint(aux::listen_socket_handle const& s);
