@@ -111,21 +111,18 @@ void tracker_list::prioritize_udp_trackers()
 	{
 		if (i->tier != tier_begin->tier)
 			tier_begin = i;
-		if (i->url.substr(0, 6) != "udp://") continue;
+		if (string_view(i->url).substr(0, 6) != "udp://")
+			continue;
 		// now, look for trackers with the same hostname
 		// that is has higher priority than this one
 		// if we find one, swap with the udp-tracker
 		error_code ec;
-		std::string udp_hostname;
-		using std::ignore;
-		std::tie(ignore, ignore, udp_hostname, ignore, ignore)
-			= parse_url_components(i->url, ec);
+		string_view const udp_hostname = parse_url_view(i->url, ec).hostname;
 		for (auto j = tier_begin; j != i; ++j)
 		{
-			if (j->url.substr(0, 6) == "udp://") continue;
-			std::string hostname;
-			std::tie(ignore, ignore, hostname, ignore, ignore)
-				= parse_url_components(j->url, ec);
+			if (string_view(j->url).substr(0, 6) == "udp://")
+				continue;
+			string_view const hostname = parse_url_view(j->url, ec).hostname;
 			if (!string_equal_no_case(hostname, udp_hostname))
 				continue;
 			auto const next = std::next(i);
