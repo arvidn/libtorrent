@@ -7006,16 +7006,12 @@ bool trigger_announce(aux::session_interface& ses,
 			|| m_ses.num_connections() >= settings().get_int(settings_pack::connections_limit))
 			return;
 
-		std::string protocol;
-		std::string auth;
-		std::string hostname;
-		int port;
-		std::string path;
 		error_code ec;
-		std::tie(protocol, auth, hostname, port, path)
-			= parse_url_components(web->url, ec);
+		url_view const url = parse_url_view(web->url, ec);
+		string_view const protocol = url.protocol;
+		int port = url.port;
 
-		if (!settings().get_bool(settings_pack::allow_idna) && is_idna(hostname))
+		if (!settings().get_bool(settings_pack::allow_idna) && is_idna(url.hostname))
 		{
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())
@@ -7082,7 +7078,7 @@ bool trigger_announce(aux::session_interface& ses,
 			return;
 		}
 
-		if (hostname.empty())
+		if (url.hostname.empty())
 		{
 			if (m_ses.alerts().should_post<url_seed_alert>())
 			{
@@ -7124,6 +7120,7 @@ bool trigger_announce(aux::session_interface& ses,
 			return;
 		}
 
+		std::string const hostname(url.hostname);
 		aux::proxy_settings const& ps = m_ses.proxy();
 		if ((ps.type == settings_pack::http
 			|| ps.type == settings_pack::http_pw)
@@ -7212,12 +7209,11 @@ bool trigger_announce(aux::session_interface& ses,
 
 		tcp::endpoint a(addrs[0], std::uint16_t(port));
 
-		std::string hostname;
 		error_code ec;
-		std::string protocol;
-		std::tie(protocol, std::ignore, hostname, port, std::ignore)
-			= parse_url_components(web->url, ec);
-		if (port == -1) port = protocol == "http" ? 80 : 443;
+		url_view const url = parse_url_view(web->url, ec);
+		port = url.port;
+		if (port == -1)
+			port = url.protocol == "http" ? 80 : 443;
 
 		if (ec)
 		{
@@ -7238,6 +7234,7 @@ bool trigger_announce(aux::session_interface& ses,
 			return;
 		}
 
+		std::string const hostname(url.hostname);
 		if (web_seed_hostname_via_proxy(m_ses.proxy(), hostname))
 		{
 			// let the proxy resolve the web seed's hostname itself, instead
@@ -7404,12 +7401,9 @@ bool trigger_announce(aux::session_interface& ses,
 			inner->set_no_connect(true);
 		}
 
-		std::string hostname;
-		std::string path;
 		error_code ec;
-		using std::ignore;
-		std::tie(ignore, ignore, hostname, ignore, path)
-			= parse_url_components(web->url, ec);
+		url_view const url = parse_url_view(web->url, ec);
+		string_view const path = url.path;
 		if (ec)
 		{
 			if (m_ses.alerts().should_post<url_seed_alert>())
@@ -7417,7 +7411,7 @@ bool trigger_announce(aux::session_interface& ses,
 			return;
 		}
 
-		if (!settings().get_bool(settings_pack::allow_idna) && is_idna(hostname))
+		if (!settings().get_bool(settings_pack::allow_idna) && is_idna(url.hostname))
 		{
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())
@@ -7433,6 +7427,7 @@ bool trigger_announce(aux::session_interface& ses,
 			return;
 		}
 
+		std::string const hostname(url.hostname);
 		bool const is_ip = aux::is_ip_address(hostname);
 		if (is_ip)
 			a.address(make_address(hostname, ec));
@@ -7443,7 +7438,7 @@ bool trigger_announce(aux::session_interface& ses,
 		// settings_pack::proxy_hostnames), since a.address() is then an
 		// unspecified placeholder rather than the real target address
 		if (settings().get_bool(settings_pack::ssrf_mitigation) && address_known
-			&& aux::is_local(a.address()) && path.find('?') != std::string::npos)
+			&& aux::is_local(a.address()) && path.find('?') != string_view::npos)
 		{
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())

@@ -141,10 +141,8 @@ namespace libtorrent::aux {
 		// be passed to ssrf_blocks() here.
 		if (ssrf_mitigation && !m_tracker_ip.is_unspecified())
 		{
-			std::string path;
 			error_code ec;
-			std::tie(std::ignore, std::ignore, std::ignore, std::ignore, path) =
-				parse_url_components(url, ec);
+			string_view const path = parse_url_view(url, ec).path;
 			if (!ec && ssrf_blocks(m_tracker_ip, path))
 			{
 				fail(errors::ssrf_mitigation, operation_t::bittorrent);
@@ -621,11 +619,8 @@ namespace libtorrent::aux {
 			// here. Parse the path once and remove any endpoint that's
 			// rejected by ssrf_blocks() (see that function for the actual
 			// mitigation logic).
-			std::string path;
-
 			error_code ec;
-			std::tie(std::ignore, std::ignore, std::ignore, std::ignore, path)
-				= parse_url_components(c.url(), ec);
+			string_view const path = parse_url_view(c.url(), ec).path;
 			if (ec)
 			{
 				fail(ec, operation_t::parse_address);

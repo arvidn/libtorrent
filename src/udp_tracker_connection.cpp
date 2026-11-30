@@ -58,14 +58,11 @@ namespace libtorrent::aux {
 	void udp_tracker_connection::start()
 	{
 		// TODO: 2 support authentication here. tracker_req().auth
-		std::string hostname;
-		std::string protocol;
-		int port;
 		error_code ec;
-
-		std::tie(protocol, std::ignore, hostname, port, std::ignore)
-			= parse_url_components(tracker_req().url, ec);
-		if (port == -1) port = protocol == "http" ? 80 : 443;
+		aux::url_view const url = parse_url_view(tracker_req().url, ec);
+		int port = url.port;
+		if (port == -1)
+			port = url.protocol == "http" ? 80 : 443;
 
 		if (ec)
 		{
@@ -94,13 +91,14 @@ namespace libtorrent::aux {
 			&& (proxy_type == settings_pack::socks5
 				|| proxy_type == settings_pack::socks5_pw))
 		{
-			m_hostname = hostname;
+			m_hostname = std::string(url.hostname);
 			m_target.port(std::uint16_t(port));
 			start_announce();
 		}
 		else
 		{
 			using namespace std::placeholders;
+			std::string const hostname(url.hostname);
 			ADD_OUTSTANDING_ASYNC("udp_tracker_connection::name_lookup");
 			// when stopping, pass in the cache-only flag, because we
 			// don't want to get stuck on DNS lookups when shutting down

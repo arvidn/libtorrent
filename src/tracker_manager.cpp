@@ -294,7 +294,7 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 		key.is_shutdown = m_abort;
 
 		error_code ec;
-		auto const components = parse_url_components(req.url, ec);
+		aux::url_view const url = parse_url_view(req.url, ec);
 		if (ec)
 		{
 			// the URL didn't parse, so we can't reliably key it. Give it a
@@ -303,9 +303,9 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 			key.no_coalesce = ++m_http_unique;
 			return key;
 		}
-		key.hostname = std::get<2>(components);
-		key.ssl = (std::get<0>(components) == "https");
-		int port = std::get<3>(components);
+		key.hostname = std::string(url.hostname);
+		key.ssl = (url.protocol == "https");
+		int port = url.port;
 		if (port == -1) port = key.ssl ? 443 : 80;
 		key.port = std::uint16_t(port);
 		key.bind = req.outgoing_socket;

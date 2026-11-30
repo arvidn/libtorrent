@@ -78,7 +78,7 @@ TORRENT_EXTRA_EXPORT bool is_valid_tracker_url(string_view url);
 // missing port is treated as 443 for "https" and 80 otherwise. Returns
 // false if either URL fails to parse. Used to decide whether credentials
 // may be forwarded across an HTTP redirect.
-TORRENT_EXTRA_EXPORT bool same_origin(std::string const& a, std::string const& b);
+TORRENT_EXTRA_EXPORT bool same_origin(string_view a, string_view b);
 }
 
 #endif

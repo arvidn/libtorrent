@@ -451,14 +451,11 @@ namespace libtorrent::aux {
 
 	bool is_i2p_url(string_view url)
 	{
-		using std::ignore;
-		std::string hostname;
 		error_code ec;
-		std::tie(ignore, ignore, hostname, ignore, ignore)
-			= parse_url_components(url, ec);
+		string_view const hostname = parse_url_view(url, ec).hostname;
 		// an IPv6 literal with a zone ID can be crafted to end in ".i2p", a
 		// colon can never appear in an i2p hostname
-		return hostname.find(':') == std::string::npos && string_ends_with(hostname, ".i2p");
+		return hostname.find(':') == string_view::npos && string_ends_with(hostname, ".i2p");
 	}
 
 	bool is_valid_i2p_name(string_view const name)

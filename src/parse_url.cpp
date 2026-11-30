@@ -217,20 +217,20 @@ std::tuple<std::string, std::string, std::string, int, std::string> parse_url_co
 		return false;
 	}
 
-	bool same_origin(std::string const& a, std::string const& b)
+	bool same_origin(string_view const a, string_view const b)
 	{
 		// the origin is the (scheme, host, port) triple. Scheme and host are
 		// compared case-insensitively. This is meant for http/https URLs: a
 		// missing port is replaced by 443 for "https" and 80 otherwise.
 		// userinfo, path and query are not part of the origin.
-		auto const origin = [](std::string const& u) {
+		auto const origin = [](string_view const u) {
 			error_code ec;
-			std::string protocol, host, ignore;
-			int port;
-			std::tie(protocol, ignore, host, port, ignore) = parse_url_components(u, ec);
-			if (ec) host.clear();
-			if (port == -1) port = string_equal_no_case(protocol, "https") ? 443 : 80;
-			return std::make_tuple(std::move(protocol), std::move(host), port);
+			url_view v = parse_url_view(u, ec);
+			if (ec)
+				v.hostname = {};
+			if (v.port == -1)
+				v.port = string_equal_no_case(v.protocol, "https") ? 443 : 80;
+			return std::make_tuple(v.protocol, v.hostname, v.port);
 		};
 		auto const oa = origin(a);
 		auto const ob = origin(b);
@@ -263,7 +263,7 @@ std::tuple<std::string, std::string, std::string, int, std::string> parse_url_co
 			return false;
 
 		error_code ec;
-		parse_url_components(url, ec);
+		parse_url_view(url, ec);
 		return !ec;
 	}
 
