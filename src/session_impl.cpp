@@ -168,8 +168,13 @@ namespace {
 #include <wincrypt.h>
 #endif
 #ifdef __APPLE__
-#include <Security/Security.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <Security/SecTrustSettings.h>
+#include <Security/SecCertificate.h>
+#include <Security/SecPolicy.h>
 #include <openssl/err.h>
+#endif
 #endif
 #endif // TORRENT_USE_OPENSSL
 
@@ -654,18 +659,87 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 		if (ec) session_log("SSL add_verify_path failed: %s", ec.message().c_str());
 #endif
 		ec.clear();
-#if defined TORRENT_USE_OPENSSL
+#if defined TORRENT_USE_OPENSSL && TARGET_OS_OSX
 		// load certificates from the macOS system trust settings, mirroring
 		// the Windows system certificate store loading above. /etc/ssl/cert.pem
-		// is a static subset of the system roots and may lack recently added CAs
+		// is a static subset of the system roots and may lack recently added CAs.
+		// Trust settings are evaluated for the SSL policy, modeling
+		// certificate-transparency-go's x509/root_cgo_darwin.go
 		{
 			X509_STORE* store = SSL_CTX_get_cert_store(m_ssl_ctx.native_handle());
-			SecTrustSettingsDomain const domains[] = {
-				kSecTrustSettingsDomainSystem,
-				kSecTrustSettingsDomainAdmin,
-				kSecTrustSettingsDomainUser
+
+			// evaluate a certificate's admin/user trust settings for the SSL
+			// policy. Returns 1 if trusted, -1 if denied, 0 if neither
+			auto const ssl_trust_result = [](SecCertificateRef cert) -> int
+			{
+				CFArrayRef settings = nullptr;
+				// user trust settings overrule admin trust settings
+				if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainUser, &settings)
+					!= errSecSuccess || settings == nullptr)
+				{
+					if (settings != nullptr) CFRelease(settings);
+					settings = nullptr;
+					if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainAdmin, &settings)
+						!= errSecSuccess || settings == nullptr)
+					{
+						if (settings != nullptr) CFRelease(settings);
+						return 0;
+					}
+				}
+				// an empty settings array means "always trust this certificate"
+				if (CFArrayGetCount(settings) == 0)
+				{
+					CFRelease(settings);
+					return 1;
+				}
+				int result = 0;
+				CFIndex const num_settings = CFArrayGetCount(settings);
+				for (CFIndex i = 0; i < num_settings; ++i)
+				{
+					auto const dict = static_cast<CFDictionaryRef>(
+						CFArrayGetValueAtIndex(settings, i));
+					// skip settings constrained to a non-SSL policy
+					CFTypeRef policy_value = nullptr;
+					if (CFDictionaryGetValueIfPresent(dict, kSecTrustSettingsPolicy, &policy_value)
+						&& policy_value != nullptr)
+					{
+						auto const policy = static_cast<SecPolicyRef>(const_cast<void*>(policy_value));
+						CFDictionaryRef const props = SecPolicyCopyProperties(policy);
+						CFTypeRef const oid = props != nullptr
+							? CFDictionaryGetValue(props, kSecPolicyOid) : nullptr;
+						bool const is_ssl = oid != nullptr && CFEqual(oid, kSecPolicyAppleSSL);
+						if (props != nullptr) CFRelease(props);
+						if (!is_ssl) continue;
+					}
+					// skip settings restricted to a hostname
+					if (CFDictionaryContainsKey(dict, kSecTrustSettingsPolicyString))
+						continue;
+
+					// a missing result key defaults to TrustRoot
+					int value = kSecTrustSettingsResultTrustRoot;
+					auto const num = static_cast<CFNumberRef>(
+						CFDictionaryGetValue(dict, kSecTrustSettingsResult));
+					if (num != nullptr)
+						CFNumberGetValue(num, kCFNumberIntType, &value);
+					if (value == kSecTrustSettingsResultTrustRoot
+						|| value == kSecTrustSettingsResultTrustAsRoot)
+					{
+						result = 1;
+						break;
+					}
+					if (value == kSecTrustSettingsResultDeny)
+					{
+						result = -1;
+						break;
+					}
+					// Unspecified or Invalid: keep looking
+				}
+				CFRelease(settings);
+				return result;
 			};
-			for (SecTrustSettingsDomain const domain : domains)
+
+			for (auto const domain : {kSecTrustSettingsDomainSystem
+				, kSecTrustSettingsDomainAdmin, kSecTrustSettingsDomainUser})
 			{
 				CFArrayRef certs = nullptr;
 				// this is best effort
@@ -675,40 +749,16 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 				CFIndex const num_certs = CFArrayGetCount(certs);
 				for (CFIndex i = 0; i < num_certs; ++i)
 				{
-					auto const cert = reinterpret_cast<SecCertificateRef>(
+					auto const cert = static_cast<SecCertificateRef>(
 						const_cast<void*>(CFArrayGetValueAtIndex(certs, i)));
+					if (cert == nullptr) continue;
 
-					// skip certificates that have been explicitly distrusted
-					bool distrusted = false;
-					SecTrustSettingsDomain const override_domains[] = {
-						kSecTrustSettingsDomainAdmin, kSecTrustSettingsDomainUser
-					};
-					for (SecTrustSettingsDomain const override_domain : override_domains)
-					{
-						CFArrayRef settings = nullptr;
-						if (SecTrustSettingsCopyTrustSettings(cert, override_domain, &settings)
-							!= errSecSuccess || settings == nullptr)
-							continue;
-						CFIndex const num_settings = CFArrayGetCount(settings);
-						for (CFIndex j = 0; j < num_settings; ++j)
-						{
-							auto const dict = reinterpret_cast<CFDictionaryRef>(
-								CFArrayGetValueAtIndex(settings, j));
-							auto const result = reinterpret_cast<CFNumberRef>(
-								CFDictionaryGetValue(dict, kSecTrustSettingsResult));
-							int result_value = 0;
-							if (result != nullptr
-								&& CFNumberGetValue(result, kCFNumberIntType, &result_value)
-								&& result_value == kSecTrustSettingsResultDeny)
-							{
-								distrusted = true;
-								break;
-							}
-						}
-						CFRelease(settings);
-						if (distrusted) break;
-					}
-					if (distrusted) continue;
+					// system anchors are trusted unless overruled by admin/user
+					// settings; other domains require a positive trust decision
+					int const trust = ssl_trust_result(cert);
+					bool const trusted = domain == kSecTrustSettingsDomainSystem
+						? trust >= 0 : trust > 0;
+					if (!trusted) continue;
 
 					CFDataRef const der = SecCertificateCopyData(cert);
 					if (der == nullptr) continue;
@@ -727,7 +777,7 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 			// stale errors in the OpenSSL error queue
 			ERR_clear_error();
 		}
-#endif // TORRENT_USE_OPENSSL
+#endif // TORRENT_USE_OPENSSL && TARGET_OS_OSX
 #endif // __APPLE__
 #ifdef __linux__
 		// Debian, Ubuntu, Alpine, openSUSE
