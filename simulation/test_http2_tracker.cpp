@@ -677,4 +677,46 @@ TORRENT_TEST(http2_tracker_redirects_wait_for_connection_slot)
 	});
 }
 
+TORRENT_TEST(http2_tracker_same_origin_redirect_uses_connection)
+{
+	fixture f;
+	std::vector<std::int32_t> streams;
+	f.server.on_request = [&](auto& peer, std::int32_t const id, auto const& headers) {
+		streams.push_back(id);
+		// the credentials from the original URL are kept for the same origin
+		auto const auth = headers.find("authorization");
+		TEST_CHECK(auth != headers.end() && auth->second == "Basic YWxpY2U6c2VjcmV0");
+		if (headers.at(":path").starts_with("/announce?"))
+			peer.respond(id, {}, 302, "/announce-moved?redirected=1");
+		else
+		{
+			TEST_EQUAL(headers.at(":path"), "/announce-moved?redirected=1");
+			peer.respond(id);
+		}
+	};
+	f.add_tracker("https://alice:secret@50.0.0.2:8080/announce");
+	f.run([&] {
+		TEST_EQUAL(f.server.accepted, 1);
+		TEST_CHECK((streams == std::vector<std::int32_t>{1, 3}));
+		TEST_EQUAL(f.replies.size(), 1);
+		TEST_CHECK(f.errors.empty());
+	});
+}
+
+TORRENT_TEST(http2_tracker_same_origin_redirect_limit)
+{
+	fixture f;
+	f.server.on_request = [&](auto& peer, std::int32_t const id, auto const&) {
+		peer.respond(id, {}, 302, "/announce-loop");
+	};
+	f.add_tracker();
+	f.run([&] {
+		// the request and five redirects
+		TEST_EQUAL(f.server.accepted, 1);
+		TEST_EQUAL(f.server.requests, 6);
+		TEST_CHECK(f.replies.empty());
+		TEST_CHECK(f.errors == std::vector<error_code>{error_code(302, http_category())});
+	});
+}
+
 #endif // TORRENT_USE_HTTP2

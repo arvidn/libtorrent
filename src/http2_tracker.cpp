@@ -12,6 +12,7 @@ see LICENSE file.
 #include "libtorrent/aux_/http_connection.hpp"
 #include "libtorrent/aux_/http_parser.hpp"
 #include "libtorrent/aux_/http_tracker_connection.hpp"
+#include "libtorrent/aux_/ip_helpers.hpp"
 #include "libtorrent/aux_/parse_url.hpp"
 #include "libtorrent/aux_/session_settings.hpp"
 
@@ -25,6 +26,8 @@ namespace {
 // Bound per-connection work even when the peer advertises unlimited streams.
 constexpr int max_tracker_streams = 32;
 constexpr std::size_t max_redirect_url_size = 4096;
+// the same limit send_request() gives http_connection
+constexpr int max_redirects = 5;
 
 }
 
@@ -62,17 +65,25 @@ bool http2_tracker::dispatch(http_tracker_connection& c, std::string& url, bool 
 	if (w == nullptr) return false;
 
 #if TORRENT_ABI_VERSION == 1
-	std::string const& auth = c.tracker_req().auth;
+	std::string auth = c.tracker_req().auth;
 #else
-	std::string const auth;
+	std::string auth;
 #endif
-	w->stream = group->m_session->async_get(url, user_agent, auth, timeout,
-		[weak_group = group->weak_from_this(), weak = std::weak_ptr<http_tracker_connection>(c.shared_from_this()), url]
-		(error_code const& ec, http2_response response) {
-			if (auto const self = weak_group.lock())
-				self->on_response(weak, url, ec, std::move(response));
-		});
+	group->submit(*w, c, request{url, user_agent, std::move(auth), timeout});
 	return true;
+}
+
+void http2_tracker::submit(worker& w, http_tracker_connection& c, request req)
+{
+	// the handler keeps a copy for a redirect
+	http2_session::handler on_done = [weak_group = weak_from_this(),
+		weak = std::weak_ptr<http_tracker_connection>(c.shared_from_this()), req](
+		error_code const& ec, http2_response response) {
+		if (auto const self = weak_group.lock())
+			self->on_response(weak, req, ec, std::move(response));
+	};
+	w.stream = m_session->async_get(req.url, req.user_agent, req.auth, req.timeout,
+		std::move(on_done));
 }
 
 void http2_tracker::start(http_tracker_connection& root, std::unique_ptr<socket_type> sock)
@@ -255,7 +266,7 @@ http2_tracker::worker* http2_tracker::find(http_tracker_connection const& c)
 }
 
 void http2_tracker::on_response(std::weak_ptr<http_tracker_connection> const& weak,
-	std::string const& url, error_code const& ec, http2_response response)
+	request const& req, error_code const& ec, http2_response response)
 {
 	auto const c = weak.lock();
 	auto* const w = c ? find(*c) : nullptr;
@@ -266,26 +277,50 @@ void http2_tracker::on_response(std::weak_ptr<http_tracker_connection> const& we
 	if (response.unprocessed)
 	{
 		// The server didn't process it (GOAWAY), so it's safe to send again.
-		fallback(*c, url);
+		fallback(*c, req.url);
 		return;
 	}
 
-	if (!ec && is_redirect(response.status))
+	// once the limit is reached, the redirect is reported as an error,
+	// like http_connection does
+	if (!ec && is_redirect(response.status) && w->redirects < max_redirects)
 	{
 		if (response.location.empty())
 		{
 			c->fail(errors::http_missing_location, operation_t::sock_read);
 			return;
 		}
-		std::string location = resolve_redirect_location(url, response.location);
+		std::string location = resolve_redirect_location(req.url, response.location);
 		if (location.size() > max_redirect_url_size)
 		{
 			c->fail(errors::invalid_redirection, operation_t::sock_read);
 			return;
 		}
+
+		// A same-origin redirect becomes another stream. Unless the tracker is
+		// local and SSRF mitigation is on: then a new connection's endpoint
+		// filter checks the new path.
+		bool const ssrf_check = c->m_man.settings().get_bool(settings_pack::ssrf_mitigation)
+			&& (c->m_tracker_ip.is_unspecified() || is_local(c->m_tracker_ip));
+		if (same_origin(req.url, location) && m_session->accepting_requests() && !ssrf_check)
+		{
+			++w->redirects;
+			request next = req;
+			next.url = std::move(location);
+			if (next.auth.empty())
+			{
+				// keep the credentials from the original URL, like HTTP/1.1
+				error_code parse_ec;
+				next.auth = std::get<1>(parse_url_components(req.url, parse_ec));
+			}
+			c->sent_bytes(int(next.url.size()) + 100);
+			submit(*w, *c, std::move(next));
+			return;
+		}
+
 #if TORRENT_ABI_VERSION == 1
 		// don't send credentials to another origin
-		if (!same_origin(url, location)) c->m_req.auth.clear();
+		if (!same_origin(req.url, location)) c->m_req.auth.clear();
 #endif
 		fallback(*c, std::move(location));
 		return;

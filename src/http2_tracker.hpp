@@ -57,6 +57,17 @@ private:
 	{
 		std::shared_ptr<http_tracker_connection> conn;
 		http2_session::request_id stream = 0;
+		// same-origin redirects followed on this connection
+		int redirects = 0;
+	};
+
+	// what's needed to send a request again, for a redirect
+	struct request
+	{
+		std::string url;
+		std::string user_agent;
+		std::string auth;
+		time_duration timeout;
 	};
 
 	static void start(http_tracker_connection& root, std::unique_ptr<socket_type>);
@@ -65,7 +76,8 @@ private:
 	bool reusable(http_tracker_connection const& root) const;
 	bool keep_idle(http_tracker_connection& root);
 	void check_idle();
-	void on_response(std::weak_ptr<http_tracker_connection> const&, std::string const& url,
+	void submit(worker&, http_tracker_connection&, request);
+	void on_response(std::weak_ptr<http_tracker_connection> const&, request const&,
 		error_code const&, http2_response);
 	worker* find(http_tracker_connection const&);
 	void fallback(http_tracker_connection&, std::string url);
