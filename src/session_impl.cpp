@@ -178,6 +178,86 @@ namespace {
 #endif
 #endif // TORRENT_USE_OPENSSL
 
+#if defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX
+namespace {
+
+	// evaluate a certificate's admin/user trust settings for the SSL policy,
+	// modeling certificate-transparency-go's x509/root_cgo_darwin.go.
+	// Returns 1 if trusted, -1 if denied, 0 if neither
+	int ssl_trust_result(SecCertificateRef cert)
+	{
+		CFArrayRef settings = nullptr;
+		// user trust settings overrule admin trust settings
+		if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainUser, &settings)
+			!= errSecSuccess || settings == nullptr)
+		{
+			if (settings != nullptr) CFRelease(settings);
+			settings = nullptr;
+			if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainAdmin, &settings)
+				!= errSecSuccess || settings == nullptr)
+			{
+				if (settings != nullptr) CFRelease(settings);
+				return 0;
+			}
+		}
+		// an empty settings array means "always trust this certificate"
+		if (CFArrayGetCount(settings) == 0)
+		{
+			CFRelease(settings);
+			return 1;
+		}
+		int result = 0;
+		CFIndex const num_settings = CFArrayGetCount(settings);
+		for (CFIndex i = 0; i < num_settings; ++i)
+		{
+			auto const dict = static_cast<CFDictionaryRef>(
+				CFArrayGetValueAtIndex(settings, i));
+			// skip settings constrained to a non-SSL policy
+			CFTypeRef policy_value = nullptr;
+			if (CFDictionaryGetValueIfPresent(dict, kSecTrustSettingsPolicy, &policy_value)
+				&& policy_value != nullptr)
+			{
+				auto const policy = static_cast<SecPolicyRef>(const_cast<void*>(policy_value));
+				CFDictionaryRef const props = SecPolicyCopyProperties(policy);
+				CFTypeRef const oid = props != nullptr
+					? CFDictionaryGetValue(props, kSecPolicyOid) : nullptr;
+				bool const is_ssl = oid != nullptr && CFEqual(oid, kSecPolicyAppleSSL);
+				if (props != nullptr) CFRelease(props);
+				if (!is_ssl) continue;
+			}
+			// skip settings restricted to a hostname
+			if (CFDictionaryContainsKey(dict, kSecTrustSettingsPolicyString))
+				continue;
+
+			// a missing result key defaults to TrustRoot; a malformed entry
+			// is skipped rather than trusted
+			int value = kSecTrustSettingsResultTrustRoot;
+			CFTypeRef const value_ref = CFDictionaryGetValue(dict, kSecTrustSettingsResult);
+			if (value_ref != nullptr)
+			{
+				if (CFGetTypeID(value_ref) != CFNumberGetTypeID()
+					|| !CFNumberGetValue(static_cast<CFNumberRef>(value_ref), kCFNumberIntType, &value))
+					continue;
+			}
+			if (value == kSecTrustSettingsResultTrustRoot
+				|| value == kSecTrustSettingsResultTrustAsRoot)
+			{
+				result = 1;
+				break;
+			}
+			if (value == kSecTrustSettingsResultDeny)
+			{
+				result = -1;
+				break;
+			}
+			// Unspecified or Invalid: keep looking
+		}
+		CFRelease(settings);
+		return result;
+	}
+}
+#endif // TORRENT_USE_OPENSSL && __APPLE__ && TARGET_OS_OSX
+
 #ifdef TORRENT_WINDOWS
 // for ERROR_SEM_TIMEOUT
 #include <winerror.h>
@@ -662,82 +742,9 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 #if defined TORRENT_USE_OPENSSL && TARGET_OS_OSX
 		// load certificates from the macOS system trust settings, mirroring
 		// the Windows system certificate store loading above. /etc/ssl/cert.pem
-		// is a static subset of the system roots and may lack recently added CAs.
-		// Trust settings are evaluated for the SSL policy, modeling
-		// certificate-transparency-go's x509/root_cgo_darwin.go
+		// is a static subset of the system roots and may lack recently added CAs
 		{
 			X509_STORE* store = SSL_CTX_get_cert_store(m_ssl_ctx.native_handle());
-
-			// evaluate a certificate's admin/user trust settings for the SSL
-			// policy. Returns 1 if trusted, -1 if denied, 0 if neither
-			auto const ssl_trust_result = [](SecCertificateRef cert) -> int
-			{
-				CFArrayRef settings = nullptr;
-				// user trust settings overrule admin trust settings
-				if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainUser, &settings)
-					!= errSecSuccess || settings == nullptr)
-				{
-					if (settings != nullptr) CFRelease(settings);
-					settings = nullptr;
-					if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainAdmin, &settings)
-						!= errSecSuccess || settings == nullptr)
-					{
-						if (settings != nullptr) CFRelease(settings);
-						return 0;
-					}
-				}
-				// an empty settings array means "always trust this certificate"
-				if (CFArrayGetCount(settings) == 0)
-				{
-					CFRelease(settings);
-					return 1;
-				}
-				int result = 0;
-				CFIndex const num_settings = CFArrayGetCount(settings);
-				for (CFIndex i = 0; i < num_settings; ++i)
-				{
-					auto const dict = static_cast<CFDictionaryRef>(
-						CFArrayGetValueAtIndex(settings, i));
-					// skip settings constrained to a non-SSL policy
-					CFTypeRef policy_value = nullptr;
-					if (CFDictionaryGetValueIfPresent(dict, kSecTrustSettingsPolicy, &policy_value)
-						&& policy_value != nullptr)
-					{
-						auto const policy = static_cast<SecPolicyRef>(const_cast<void*>(policy_value));
-						CFDictionaryRef const props = SecPolicyCopyProperties(policy);
-						CFTypeRef const oid = props != nullptr
-							? CFDictionaryGetValue(props, kSecPolicyOid) : nullptr;
-						bool const is_ssl = oid != nullptr && CFEqual(oid, kSecPolicyAppleSSL);
-						if (props != nullptr) CFRelease(props);
-						if (!is_ssl) continue;
-					}
-					// skip settings restricted to a hostname
-					if (CFDictionaryContainsKey(dict, kSecTrustSettingsPolicyString))
-						continue;
-
-					// a missing result key defaults to TrustRoot
-					int value = kSecTrustSettingsResultTrustRoot;
-					auto const num = static_cast<CFNumberRef>(
-						CFDictionaryGetValue(dict, kSecTrustSettingsResult));
-					if (num != nullptr)
-						CFNumberGetValue(num, kCFNumberIntType, &value);
-					if (value == kSecTrustSettingsResultTrustRoot
-						|| value == kSecTrustSettingsResultTrustAsRoot)
-					{
-						result = 1;
-						break;
-					}
-					if (value == kSecTrustSettingsResultDeny)
-					{
-						result = -1;
-						break;
-					}
-					// Unspecified or Invalid: keep looking
-				}
-				CFRelease(settings);
-				return result;
-			};
-
 			for (auto const domain : {kSecTrustSettingsDomainSystem
 				, kSecTrustSettingsDomainAdmin, kSecTrustSettingsDomainUser})
 			{
