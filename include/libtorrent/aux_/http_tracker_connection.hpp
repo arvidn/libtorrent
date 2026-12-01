@@ -30,6 +30,7 @@ namespace libtorrent {
 namespace libtorrent::aux {
 
 	struct http_connection;
+	struct http2_tracker;
 	class http_parser;
 	struct peer_entry;
 
@@ -58,9 +59,17 @@ namespace libtorrent::aux {
 		// are kept (close() then re-dispatches them, since they must still be
 		// announced while shutting down) and the rest dropped; otherwise all are
 		// dropped. Used by tracker_manager::abort_all_requests.
-		void prune_followers(bool keep_stopped);
+		// Returns true if a stopped request in flight still needs this socket.
+		bool prune_followers(bool keep_stopped);
 
 	private:
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		friend struct http2_tracker;
+		// set once this connection negotiated h2. Its requests are then sent
+		// as streams, each by a worker connection in m_http2_group
+		std::shared_ptr<http2_tracker> m_http2;
+		std::weak_ptr<http2_tracker> m_http2_group;
+#endif
 
 		std::shared_ptr<http_tracker_connection> shared_from_this()
 		{

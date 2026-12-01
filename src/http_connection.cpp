@@ -16,6 +16,7 @@ see LICENSE file.
 */
 
 #include "libtorrent/aux_/http_connection.hpp"
+#include "libtorrent/aux_/http2_tls.hpp"
 #include "libtorrent/aux_/escape_string.hpp"
 #include "libtorrent/aux_/instantiate_connection.hpp"
 #include "libtorrent/gzip.hpp"
@@ -499,6 +500,9 @@ void http_connection::create_socket(std::string const& hostname, error_code& ec)
 	}
 
 	setup_ssl_hostname(*m_sock, hostname, ec);
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+	if (!ec && m_http2_handler) http2_tls::offer(*m_sock, ec);
+#endif
 }
 
 void http_connection::socket_op_started()
@@ -747,6 +751,26 @@ void http_connection::on_connect(error_code const& e)
 	if (!e)
 	{
 		if (m_connect_handler) m_connect_handler(*this);
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		if (m_http2_handler && !m_abort)
+		{
+			// only the first connection offers h2
+			auto handler = std::exchange(m_http2_handler, {});
+			switch (http2_tls::negotiated(*m_sock))
+			{
+				case http2_tls::result::h2:
+					m_timer.cancel();
+					handler(std::move(m_sock));
+					return;
+				case http2_tls::result::unusable:
+					// nothing has been sent yet. Reconnect without offering h2
+					retry_fresh_connection();
+					return;
+				case http2_tls::result::http1:
+					break;
+			}
+		}
+#endif
 		ADD_OUTSTANDING_ASYNC("http_connection::on_write");
 		note_write_dispatched();
 		socket_op_started();

@@ -853,6 +853,18 @@ if(gnutls OR NOT TARGET OpenSSL::SSL)
 	endif()
 endif()
 
+target_optional_compile_definitions(torrent-rasterbar PUBLIC FEATURE NAME http2 DEFAULT OFF
+	DESCRIPTION "Enable HTTP/2 tracker connections (requires nghttp2 and a TLS backend)"
+	ENABLED TORRENT_USE_HTTP2=1 DISABLED TORRENT_USE_HTTP2=0)
+if(http2)
+	if(NOT GNUTLS_FOUND AND NOT TARGET OpenSSL::SSL)
+		message(FATAL_ERROR "http2 requires a TLS backend (OpenSSL or GnuTLS)")
+	endif()
+	find_package(NGHTTP2 1.41 REQUIRED)
+	target_link_libraries(torrent-rasterbar PRIVATE NGHTTP2::NGHTTP2)
+	target_sources(torrent-rasterbar PRIVATE src/http2_session.cpp src/http2_tls.cpp src/http2_tracker.cpp)
+endif()
+
 if (NOT GNUTLS_FOUND AND NOT TARGET OpenSSL::SSL)
 	if(TARGET OpenSSL::Crypto)
 		target_link_libraries(torrent-rasterbar PUBLIC OpenSSL::Crypto)

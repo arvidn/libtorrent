@@ -44,6 +44,7 @@ run test_transfer_full_invalid_files.cpp ;
 run test_transfer_partial_valid_files.cpp ;
 run test_http_connection.cpp ;
 run test_https.cpp ;
+run test_http2_tracker.cpp : : : <http2>off:<build>no <http2>on:<library>/torrent//nghttp2 ;
 run test_websocket_tracker.cpp ;
 run test_ssl.cpp ;
 run test_web_seed.cpp ;

@@ -76,6 +76,9 @@ namespace libtorrent::aux {
 	struct session_settings;
 	struct resolver_interface;
 	class http_tracker_connection;
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+	struct http2_tracker;
+#endif
 	class udp_tracker_connection;
 #if TORRENT_USE_RTC
 	struct websocket_tracker_connection;
@@ -150,6 +153,10 @@ namespace libtorrent::aux {
 
 #if TORRENT_USE_SSL
 		ssl::context* ssl_ctx = nullptr;
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2 && defined TORRENT_SSL_PEERS
+		// ssl_ctx belongs to the torrent, not the session
+		bool torrent_ssl_context = false;
+#endif
 #endif
 #if TORRENT_USE_I2P
 		i2p_connection* i2pconn = nullptr;
@@ -428,6 +435,11 @@ namespace libtorrent::aux {
 			, error_code& ec, aux::udp_send_flags_t flags = {});
 
 	private:
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		friend struct http2_tracker;
+		// idle HTTP/2 connections, oldest first
+		std::vector<http_tracker_connection*> m_idle_http2;
+#endif
 
 		// maps transactionid to the udp_tracker_connection
 		// These must use shared_ptr to avoid a dangling reference

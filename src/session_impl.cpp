@@ -111,6 +111,9 @@ see LICENSE file.
 #endif // TORRENT_DISABLE_DHT
 
 #include "libtorrent/aux_/http_tracker_connection.hpp"
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+#include "http2_tracker.hpp"
+#endif
 #include "libtorrent/aux_/udp_tracker_connection.hpp"
 
 #endif // TORRENT_DISABLE_LOGGING
@@ -1275,6 +1278,9 @@ namespace {
 #if TORRENT_USE_SSL
 #ifdef TORRENT_SSL_PEERS
 		bool const use_ssl = req.ssl_ctx != nullptr && req.ssl_ctx != &m_ssl_ctx;
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		req.torrent_ssl_context = use_ssl;
+#endif
 		if (!use_ssl)
 #endif
 			req.ssl_ctx = &m_ssl_ctx;
@@ -5643,6 +5649,13 @@ retry:
 	{
 		for (auto& i : m_torrents)
 			i->update_max_failcount();
+	}
+
+	void session_impl::update_http2_tracker_idle_timeout()
+	{
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		aux::http2_tracker::update_idle_timeout(m_tracker_manager);
+#endif
 	}
 
 	void session_impl::update_resolver_cache_timeout()
