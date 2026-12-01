@@ -69,6 +69,15 @@ struct announce_slot
 	aux::announce_infohash& state;
 };
 
+// -1 means unknown
+struct scrape_counts
+{
+	int complete = -1;
+	int incomplete = -1;
+	int downloaded = -1;
+	bool operator==(scrape_counts const&) const = default;
+};
+
 struct TORRENT_EXTRA_EXPORT tracker_list
 {
 	using trackers_t = boost::intrusive::list<aux::announce_entry
@@ -134,6 +143,13 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 		std::function<bool(aux::announce_entry const&)> const& supported,
 		std::function<void(announce_slot const&)> const& send);
 
+	// sets the scrape fields of ``a``, which must belong to a tracker in this
+	// list. Negative fields in ``s`` are ignored.
+	void set_scrape(aux::announce_infohash& a, scrape_counts const& s);
+
+	// the largest value of each scrape field across all slots
+	scrape_counts const& scrape_max() const { return m_scrape_max; }
+
 	// TODO: make these iterators const
 	iterator begin() { return m_trackers.begin(); }
 	iterator end() { return m_trackers.end(); }
@@ -166,6 +182,8 @@ private:
 		aux::array<protocol_state, num_protocols, protocol_version> state;
 	};
 
+	scrape_counts compute_scrape_max() const;
+
 	lane_state& find_lane(aux::listen_socket_handle const& s);
 	bool all_lanes_done(announce_flags_t flags) const;
 
@@ -180,6 +198,10 @@ private:
 
 	// the index to the last tracker that worked
 	aux::announce_entry* m_last_working_tracker = nullptr;
+
+	// maintained incrementally, since recomputing it on every tracker
+	// response is quadratic in the number of trackers per announce round
+	scrape_counts m_scrape_max;
 
 	// scratch space for select_announces(), kept to avoid an allocation per
 	// call

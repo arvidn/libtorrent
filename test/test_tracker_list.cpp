@@ -944,6 +944,85 @@ TORRENT_TEST(prioritize_udp_unparsable)
 	check_order(tl, {"http:///announce", "udp:///announce"});
 }
 
+namespace {
+bool scrape_max_is(
+	tracker_list const& tl, int const complete, int const incomplete, int const downloaded)
+{
+	return tl.scrape_max() == scrape_counts{complete, incomplete, downloaded};
+}
+}
+
+TORRENT_TEST(scrape_max_initial)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	TEST_CHECK(scrape_max_is(tl, -1, -1, -1));
+}
+
+TORRENT_TEST(scrape_max_raise)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	tl.set_scrape(slot(tl, "http://a.com/announce"), {10, 20, 30});
+	TEST_CHECK(scrape_max_is(tl, 10, 20, 30));
+	tl.set_scrape(slot(tl, "http://b.com/announce"), {5, 25, 30});
+	TEST_CHECK(scrape_max_is(tl, 10, 25, 30));
+	TEST_EQUAL(slot(tl, "http://b.com/announce").scrape_complete, 5);
+}
+
+TORRENT_TEST(scrape_max_unknown_fields_ignored)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	auto& a = slot(tl, "http://a.com/announce");
+	tl.set_scrape(a, {10, 20, 30});
+	tl.set_scrape(a, {-1, 5, -1});
+	TEST_EQUAL(a.scrape_complete, 10);
+	TEST_EQUAL(a.scrape_downloaded, 30);
+	TEST_CHECK(scrape_max_is(tl, 10, 5, 30));
+}
+
+TORRENT_TEST(scrape_max_holder_decreases)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	tl.set_scrape(slot(tl, "http://a.com/announce"), {10, 20, 30});
+	tl.set_scrape(slot(tl, "http://c.com/announce"), {7, 3, 1});
+	tl.set_scrape(slot(tl, "http://a.com/announce"), {2, 1, 0});
+	TEST_CHECK(scrape_max_is(tl, 7, 3, 1));
+}
+
+TORRENT_TEST(scrape_max_tie)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	tl.set_scrape(slot(tl, "http://a.com/announce"), {10, 10, 10});
+	tl.set_scrape(slot(tl, "http://b.com/announce"), {10, 10, 10});
+	tl.set_scrape(slot(tl, "http://a.com/announce"), {1, 1, 1});
+	TEST_CHECK(scrape_max_is(tl, 10, 10, 10));
+}
+
+TORRENT_TEST(scrape_max_replace)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	tl.set_scrape(slot(tl, "http://a.com/announce"), {10, 20, 30});
+	tl.replace({lt::announce_entry("http://a.com/announce")});
+	TEST_CHECK(scrape_max_is(tl, -1, -1, -1));
+}
+
+TORRENT_TEST(scrape_max_endpoint_removed)
+{
+	tracker_list tl;
+	four_trackers(tl);
+	tl.set_scrape(slot(tl, "http://a.com/announce"), {10, 20, 30});
+	std::vector<listen_socket_handle> const sockets(1);
+	tl.refresh_endpoints(2, sockets, false);
+	TEST_CHECK(scrape_max_is(tl, 10, 20, 30));
+	tl.refresh_endpoints(3, {}, false);
+	TEST_CHECK(scrape_max_is(tl, -1, -1, -1));
+}
+
 // TODO: reset
 // TODO: completed
 // TODO: dont_try_again

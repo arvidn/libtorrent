@@ -3760,9 +3760,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			if (aep)
 			{
 				local_endpoint = aep->local_endpoint;
-				if (incomplete >= 0) aep->info_hashes[hash_version].scrape_incomplete = incomplete;
-				if (complete >= 0) aep->info_hashes[hash_version].scrape_complete = complete;
-				if (downloaded >= 0) aep->info_hashes[hash_version].scrape_downloaded = downloaded;
+				m_trackers.set_scrape(aep->info_hashes[hash_version],
+					{.complete = complete, .incomplete = incomplete, .downloaded = downloaded});
 
 				update_scrape_state();
 			}
@@ -3781,24 +3780,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 	void torrent::update_scrape_state()
 	{
-		// loop over all trackers and find the largest numbers for each scrape field
-		// then update the torrent-wide understanding of number of downloaders and seeds
-		int complete = -1;
-		int incomplete = -1;
-		int downloaded = -1;
-		for (auto const& t : m_trackers)
-		{
-			for (auto const& aep : t.endpoints)
-			{
-				for (protocol_version const ih : all_versions)
-				{
-					auto const& a = aep.info_hashes[ih];
-					complete = std::max(a.scrape_complete, complete);
-					incomplete = std::max(a.scrape_incomplete, incomplete);
-					downloaded = std::max(a.scrape_downloaded, downloaded);
-				}
-			}
-		}
+		auto const [complete, incomplete, downloaded] = m_trackers.scrape_max();
 
 		// a field no tracker knows about must not clobber a known value, such
 		// as one restored from resume data
@@ -3865,9 +3847,10 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				auto& a = aep->info_hashes[v];
 
 				local_endpoint = aep->local_endpoint;
-				if (resp.incomplete >= 0) a.scrape_incomplete = resp.incomplete;
-				if (resp.complete >= 0) a.scrape_complete = resp.complete;
-				if (resp.downloaded >= 0) a.scrape_downloaded = resp.downloaded;
+				m_trackers.set_scrape(a,
+					{.complete = resp.complete,
+						.incomplete = resp.incomplete,
+						.downloaded = resp.downloaded});
 				if (!a.start_sent && r.event == event_t::started)
 					a.start_sent = true;
 				if (!a.complete_sent && r.event == event_t::completed)

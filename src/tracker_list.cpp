@@ -239,17 +239,19 @@ void tracker_list::replace(std::vector<lt::announce_entry> const& aes)
 
 	m_last_working_tracker = nullptr;
 	m_listen_socket_version = 0;
+	m_scrape_max = {};
 }
 
 namespace {
 
-void refresh_tracker_endpoints(std::uint32_t const ver,
+// returns true if any endpoint was removed
+bool refresh_tracker_endpoints(std::uint32_t const ver,
 	span<aux::listen_socket_handle const> const sockets,
 	bool const complete_sent,
 	aux::announce_entry& ae)
 {
 	if (ver == ae.listen_socket_version)
-		return;
+		return false;
 	ae.listen_socket_version = ver;
 
 	// endpoints that failed may be reachable with the new set of listen
@@ -261,10 +263,13 @@ void refresh_tracker_endpoints(std::uint32_t const ver,
 	if (ae.i2p)
 	{
 		if (ae.endpoints.size() > 1)
+		{
 			ae.endpoints.erase(ae.endpoints.begin() + 1, ae.endpoints.end());
-		else if (ae.endpoints.empty())
+			return true;
+		}
+		if (ae.endpoints.empty())
 			ae.endpoints.emplace_back(aux::listen_socket_handle(), complete_sent);
-		return;
+		return false;
 	}
 #endif
 
@@ -295,7 +300,10 @@ void refresh_tracker_endpoints(std::uint32_t const ver,
 #endif
 
 	TORRENT_ASSERT(valid_endpoints <= ae.endpoints.size());
+	if (valid_endpoints == ae.endpoints.size())
+		return false;
 	ae.endpoints.erase(ae.endpoints.begin() + std::ptrdiff_t(valid_endpoints), ae.endpoints.end());
+	return true;
 }
 
 }
@@ -306,9 +314,53 @@ void tracker_list::refresh_endpoints(std::uint32_t const listen_socket_version,
 {
 	if (listen_socket_version == m_listen_socket_version)
 		return;
+	bool removed = false;
 	for (auto& ae : m_trackers)
-		refresh_tracker_endpoints(listen_socket_version, sockets, complete_sent, ae);
+		removed |= refresh_tracker_endpoints(listen_socket_version, sockets, complete_sent, ae);
 	m_listen_socket_version = listen_socket_version;
+	if (removed)
+		m_scrape_max = compute_scrape_max();
+}
+
+void tracker_list::set_scrape(aux::announce_infohash& a, scrape_counts const& s)
+{
+	INVARIANT_CHECK;
+
+	// a lower value can only lower the maximum if this slot held it
+	bool rescan = false;
+	auto const update = [&](int& field, int& max, int const value) {
+		if (value < 0)
+			return;
+		if (value >= max)
+			max = value;
+		else if (field == max)
+			rescan = true;
+		field = value;
+	};
+	update(a.scrape_complete, m_scrape_max.complete, s.complete);
+	update(a.scrape_incomplete, m_scrape_max.incomplete, s.incomplete);
+	update(a.scrape_downloaded, m_scrape_max.downloaded, s.downloaded);
+
+	if (rescan)
+		m_scrape_max = compute_scrape_max();
+}
+
+scrape_counts tracker_list::compute_scrape_max() const
+{
+	scrape_counts ret;
+	for (auto const& t : m_trackers)
+	{
+		for (auto const& aep : t.endpoints)
+		{
+			for (auto const& a : aep.info_hashes)
+			{
+				ret.complete = std::max(ret.complete, a.scrape_complete);
+				ret.incomplete = std::max(ret.incomplete, a.scrape_incomplete);
+				ret.downloaded = std::max(ret.downloaded, a.scrape_downloaded);
+			}
+		}
+	}
+	return ret;
 }
 
 tracker_list::lane_state& tracker_list::find_lane(aux::listen_socket_handle const& s)
@@ -510,6 +562,7 @@ void tracker_list::check_invariant() const
 		}));
 
 	TORRENT_ASSERT(m_url_index.size() == m_trackers.size());
+	TORRENT_ASSERT(m_scrape_max == compute_scrape_max());
 	TORRENT_ASSERT(m_last_working_tracker == nullptr || m_storage.is_from(m_last_working_tracker));
 }
 #endif
