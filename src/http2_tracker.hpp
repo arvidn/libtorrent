@@ -57,8 +57,6 @@ private:
 	{
 		std::shared_ptr<http_tracker_connection> conn;
 		http2_session::request_id stream = 0;
-		// if set, the next dispatch sends this URL over HTTP/1.1
-		std::string fallback_url;
 	};
 
 	static void start(http_tracker_connection& root, std::unique_ptr<socket_type>);
@@ -70,6 +68,7 @@ private:
 	void on_response(std::weak_ptr<http_tracker_connection> const&, std::string const& url,
 		error_code const&, http2_response);
 	worker* find(http_tracker_connection const&);
+	void fallback(http_tracker_connection&, std::string url);
 
 	std::weak_ptr<http_tracker_connection> m_root;
 	std::shared_ptr<http2_session> m_session;

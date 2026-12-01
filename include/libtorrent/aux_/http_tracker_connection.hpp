@@ -69,6 +69,8 @@ namespace libtorrent::aux {
 		// as streams, each by a worker connection in m_http2_group
 		std::shared_ptr<http2_tracker> m_http2;
 		std::weak_ptr<http2_tracker> m_http2_group;
+		// if set, the next dispatch sends this URL over HTTP/1.1
+		std::string m_http2_fallback;
 #endif
 
 		std::shared_ptr<http_tracker_connection> shared_from_this()

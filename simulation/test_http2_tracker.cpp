@@ -624,9 +624,9 @@ TORRENT_TEST(http2_tracker_redirect_strips_cross_origin_auth)
 	sim::timer finish_sibling(f.sim, seconds(2), [&](error_code const&) {
 		TEST_EQUAL(f.server.requests, 2);
 		TEST_EQUAL(f.server.accepted, 1);
-		// the first redirect doesn't wait for the sibling's stream
-		TEST_EQUAL(target.accepted, 1);
-		TEST_CHECK(f.replies == std::vector<sha1_hash>{redirected});
+		// the redirect waits for the connection slot the sibling's stream holds
+		TEST_EQUAL(target.accepted, 0);
+		TEST_CHECK(f.replies.empty());
 		if (origin && f.server.requests == 2 && f.server.accepted == 1)
 		{
 			origin->respond(3, {}, 302, "https://50.0.0.2:8082/announce-other");
@@ -639,6 +639,40 @@ TORRENT_TEST(http2_tracker_redirect_strips_cross_origin_auth)
 		TEST_EQUAL(target.requests, 1);
 		TEST_EQUAL(sibling_target.requests, 1);
 		TEST_CHECK((f.replies == std::vector<sha1_hash>{redirected, sibling}));
+		TEST_CHECK(f.errors.empty());
+	});
+}
+
+TORRENT_TEST(http2_tracker_redirects_wait_for_connection_slot)
+{
+	auto pack = tracker_settings();
+	pack.set_int(settings_pack::max_concurrent_http_announces, 1);
+	fixture f(pack);
+	tracker_server target(f.tracker, 8081);
+	f.server.on_request = [](auto& peer, std::int32_t const id, auto const&) {
+		peer.respond(id, {}, 302, "https://50.0.0.2:8081/announce");
+	};
+	int open = 0;
+	int max_open = 0;
+	std::vector<std::unique_ptr<sim::timer>> replies;
+	target.on_request = [&](auto& peer, std::int32_t const id, auto const&) {
+		TEST_EQUAL(id, 0);
+		max_open = std::max(max_open, ++open);
+		replies.push_back(std::make_unique<sim::timer>(f.sim, milliseconds(500),
+			[&, connection = peer.shared_from_this(), id](error_code const&) {
+				--open;
+				connection->respond(id);
+			}));
+	};
+	f.add_tracker("https://50.0.0.2:8080/announce", 1);
+	f.add_tracker("https://50.0.0.2:8080/announce", 2);
+	f.run([&] {
+		// both streams share one connection, then each redirect waits for the slot
+		TEST_EQUAL(f.server.accepted, 1);
+		TEST_EQUAL(f.server.requests, 2);
+		TEST_EQUAL(target.requests, 2);
+		TEST_EQUAL(max_open, 1);
+		TEST_EQUAL(f.replies.size(), 2);
 		TEST_CHECK(f.errors.empty());
 	});
 }

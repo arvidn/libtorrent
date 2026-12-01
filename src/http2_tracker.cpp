@@ -37,6 +37,12 @@ http2_tracker::http2_tracker(http_tracker_connection& root)
 bool http2_tracker::dispatch(http_tracker_connection& c, std::string& url, bool const offer_h2,
 	time_duration const timeout, std::string const& user_agent)
 {
+	if (!c.m_http2_fallback.empty())
+	{
+		url = std::exchange(c.m_http2_fallback, {});
+		return false;
+	}
+
 	auto const group = c.m_http2_group.lock();
 	if (!group)
 	{
@@ -54,11 +60,6 @@ bool http2_tracker::dispatch(http_tracker_connection& c, std::string& url, bool 
 	auto* const w = group->find(c);
 	TORRENT_ASSERT(w != nullptr);
 	if (w == nullptr) return false;
-	if (!w->fallback_url.empty())
-	{
-		url = std::exchange(w->fallback_url, {});
-		return false;
-	}
 
 #if TORRENT_ABI_VERSION == 1
 	std::string const& auth = c.tracker_req().auth;
@@ -146,7 +147,7 @@ void http2_tracker::pump()
 			man.dec_queued_requests();
 			conn->m_http2_group = weak_from_this();
 			conn->m_tracker_ip = root->m_tracker_ip;
-			m_workers.push_back(worker{conn, 0, {}});
+			m_workers.push_back(worker{conn, 0});
 			started.push_back(std::move(conn));
 			++root->m_requests_sent;
 			--room;
@@ -265,8 +266,7 @@ void http2_tracker::on_response(std::weak_ptr<http_tracker_connection> const& we
 	if (response.unprocessed)
 	{
 		// The server didn't process it (GOAWAY), so it's safe to send again.
-		w->fallback_url = url;
-		c->send_request();
+		fallback(*c, url);
 		return;
 	}
 
@@ -287,8 +287,7 @@ void http2_tracker::on_response(std::weak_ptr<http_tracker_connection> const& we
 		// don't send credentials to another origin
 		if (!same_origin(url, location)) c->m_req.auth.clear();
 #endif
-		w->fallback_url = std::move(location);
-		c->send_request();
+		fallback(*c, std::move(location));
 		return;
 	}
 
@@ -309,6 +308,28 @@ void http2_tracker::on_response(std::weak_ptr<http_tracker_connection> const& we
 	parser.incoming(buffer, error);
 	c->on_response(error ? error_code(errors::http_parse_error) : error_code(), parser,
 		span<char const>(buffer).subspan(std::ptrdiff_t(header.size())));
+}
+
+void http2_tracker::fallback(http_tracker_connection& c, std::string url)
+{
+	// Leave the group, so the root can finish while this waits, and queue
+	// for a connection slot like any other HTTP tracker connection. It's
+	// already in progress, so it goes ahead of connections not yet started,
+	// behind other waiting fallbacks.
+	auto& man = c.m_man;
+	auto& queue = man.m_http_conns.get<0>();
+	auto const pos = std::find_if(queue.begin(), queue.end(), [](auto const& e) {
+		return !e.started && e.conn->m_http2_fallback.empty();
+	});
+	c.m_http2_fallback = std::move(url);
+	complete_worker(c);
+	c.m_http2_group.reset();
+	tracker_manager::http_pool_key key;
+	key.no_coalesce = ++man.m_http_unique;
+	queue.insert(pos,
+		tracker_manager::http_pool_entry{c.shared_from_this(), std::move(key), false});
+	man.inc_queued_requests();
+	man.start_next_queued();
 }
 
 void http2_tracker::complete_worker(http_tracker_connection const& c)
