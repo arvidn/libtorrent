@@ -24,8 +24,13 @@ see LICENSE file.
 #include "libtorrent/io_context.hpp"
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/aux_/deadline_timer.hpp"
+#include "libtorrent/ip_filter.hpp"
+#include "libtorrent/peer_info.hpp"
 
+#include <algorithm>
 #include <memory>
+#include <numeric>
+#include <random>
 
 using namespace lt;
 
@@ -148,4 +153,100 @@ TORRENT_TEST(optimistic_unchoke)
 		printf("%" PRId64 " ms\n", unchoke_duration);
 		TEST_CHECK(std::abs(unchoke_duration - average_unchoke_time) < 1500);
 	}
+}
+
+namespace {
+
+// returns the number of peers that rank within the regular unchoke slots, but
+// are choked anyway
+int choked_top_peers(std::uint32_t const seed)
+{
+	int const num_nodes = 20;
+	int const unchoke_slots = 8;
+	// one of the slots is used for the optimistic unchoke
+	int const regular_slots = unchoke_slots - 1;
+
+	// give every peer its own upload priority, in an order unrelated to the
+	// order they connect in
+	std::vector<int> priority(num_nodes);
+	std::iota(priority.begin(), priority.end(), 2);
+	std::shuffle(priority.begin(), priority.end(), std::mt19937(seed));
+
+	dsl_config network_cfg;
+	sim::simulation sim{network_cfg};
+
+	io_context ios(sim, addr("50.1.0.0"));
+
+	lt::add_torrent_params atp = ::create_torrent(0);
+	atp.flags &= ~torrent_flags::auto_managed;
+	atp.flags &= ~torrent_flags::paused;
+
+	lt::settings_pack pack = settings();
+	pack.set_int(settings_pack::unchoke_slots_limit, unchoke_slots);
+	pack.set_int(settings_pack::num_optimistic_unchoke_slots, 1);
+
+	session_proxy proxy;
+
+	auto ses = std::make_shared<lt::session>(pack, ios);
+	ses->async_add_torrent(atp);
+
+	std::vector<std::shared_ptr<sim::asio::io_context>> io_context;
+	std::vector<std::shared_ptr<peer_conn>> peers;
+	int ret = 0;
+
+	sim::timer t(sim, lt::milliseconds(1), [&](boost::system::error_code const&) {
+		ip_filter f;
+		for (int i = 0; i < num_nodes; ++i)
+		{
+			char ep[30];
+			std::snprintf(ep, sizeof(ep), "50.0.0.%d", i + 1);
+
+			peer_class_t const pc = ses->create_peer_class(ep);
+			peer_class_info pci = ses->get_peer_class(pc);
+			pci.upload_priority = priority[std::size_t(i)];
+			ses->set_peer_class(pc, pci);
+			f.add_rule(addr(ep), addr(ep), 1 << static_cast<std::uint32_t>(pc));
+
+			io_context.push_back(std::make_shared<sim::asio::io_context>(sim, addr(ep)));
+			peers.push_back(std::make_shared<peer_conn>(
+				*io_context.back(),
+				[](int, char const*, int) {},
+				*atp.ti,
+				tcp::endpoint(addr("50.1.0.0"), 6881),
+				peer_conn::peer_mode_t::idle));
+		}
+		ses->set_peer_class_filter(f);
+	});
+
+	// check after a few unchoke rounds, but before the idle peers time out
+	sim::timer t2(sim, lt::seconds(50), [&](boost::system::error_code const&) {
+		std::vector<peer_info> pi;
+		ses->get_torrents()[0].get_peer_info(pi);
+		TEST_EQUAL(int(pi.size()), num_nodes);
+		for (auto const& p : pi)
+		{
+			int const i = p.remote_endpoint().address().to_v4().to_bytes()[3] - 1;
+			if (priority[std::size_t(i)] >= num_nodes + 2 - regular_slots
+				&& (p.flags & peer_info::choked))
+				++ret;
+		}
+
+		for (auto& p : peers)
+			p->abort();
+		proxy = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+	return ret;
+}
+
+} // anonymous namespace
+
+// the regular unchoke slots must go to the highest ranked peers, not just to
+// any of the top unchoke_slots_limit peers
+TORRENT_TEST(regular_unchoke_ranking)
+{
+	for (std::uint32_t seed = 0; seed < 20; ++seed)
+		TEST_EQUAL(choked_top_peers(seed), 0);
 }
