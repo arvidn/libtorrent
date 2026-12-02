@@ -1,7 +1,6 @@
 2.0.17 not released
 
-	* on macOS, load trusted root certificates from the system trust settings,
-	  fixing HTTPS tracker announces when the CA is missing from /etc/ssl/cert.pem
+	* on macOS, load trusted root certificates from the system keychain
 	* fix use-after-free in http_connection
 	* improve detection of existing files
 	* fix piece picker bug when losing a partially downloaded piece

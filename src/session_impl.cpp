@@ -181,10 +181,11 @@ namespace {
 #if defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX
 namespace {
 
+	enum class trust_result { trusted, denied, unspecified };
+
 	// evaluate a certificate's admin/user trust settings for the SSL policy,
-	// modeling certificate-transparency-go's x509/root_cgo_darwin.go.
-	// Returns 1 if trusted, -1 if denied, 0 if neither
-	int ssl_trust_result(SecCertificateRef cert)
+	// modeling certificate-transparency-go's x509/root_cgo_darwin.go
+	trust_result ssl_trust_result(SecCertificateRef cert)
 	{
 		CFArrayRef settings = nullptr;
 		// user trust settings overrule admin trust settings
@@ -197,16 +198,16 @@ namespace {
 				!= errSecSuccess || settings == nullptr)
 			{
 				if (settings != nullptr) CFRelease(settings);
-				return 0;
+				return trust_result::unspecified;
 			}
 		}
+		auto const release_settings = libtorrent::aux::scope_end([&] { CFRelease(settings); });
+
 		// an empty settings array means "always trust this certificate"
 		if (CFArrayGetCount(settings) == 0)
-		{
-			CFRelease(settings);
-			return 1;
-		}
-		int result = 0;
+			return trust_result::trusted;
+
+		trust_result result = trust_result::unspecified;
 		CFIndex const num_settings = CFArrayGetCount(settings);
 		for (CFIndex i = 0; i < num_settings; ++i)
 		{
@@ -219,11 +220,10 @@ namespace {
 			{
 				auto const policy = static_cast<SecPolicyRef>(const_cast<void*>(policy_value));
 				CFDictionaryRef const props = SecPolicyCopyProperties(policy);
+				auto const release_props = libtorrent::aux::scope_end([&] { if (props != nullptr) CFRelease(props); });
 				CFTypeRef const oid = props != nullptr
 					? CFDictionaryGetValue(props, kSecPolicyOid) : nullptr;
-				bool const is_ssl = oid != nullptr && CFEqual(oid, kSecPolicyAppleSSL);
-				if (props != nullptr) CFRelease(props);
-				if (!is_ssl) continue;
+				if (oid == nullptr || !CFEqual(oid, kSecPolicyAppleSSL)) continue;
 			}
 			// skip settings restricted to a hostname
 			if (CFDictionaryContainsKey(dict, kSecTrustSettingsPolicyString))
@@ -242,17 +242,16 @@ namespace {
 			if (value == kSecTrustSettingsResultTrustRoot
 				|| value == kSecTrustSettingsResultTrustAsRoot)
 			{
-				result = 1;
+				result = trust_result::trusted;
 				break;
 			}
 			if (value == kSecTrustSettingsResultDeny)
 			{
-				result = -1;
+				result = trust_result::denied;
 				break;
 			}
 			// Unspecified or Invalid: keep looking
 		}
-		CFRelease(settings);
 		return result;
 	}
 }
@@ -753,6 +752,7 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 				if (SecTrustSettingsCopyCertificates(domain, &certs) != errSecSuccess
 					|| certs == nullptr)
 					continue;
+				auto const release_certs = aux::scope_end([&] { CFRelease(certs); });
 				CFIndex const num_certs = CFArrayGetCount(certs);
 				for (CFIndex i = 0; i < num_certs; ++i)
 				{
@@ -762,23 +762,23 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 
 					// system anchors are trusted unless overruled by admin/user
 					// settings; other domains require a positive trust decision
-					int const trust = ssl_trust_result(cert);
+					trust_result const trust = ssl_trust_result(cert);
 					bool const trusted = domain == kSecTrustSettingsDomainSystem
-						? trust >= 0 : trust > 0;
+						? trust != trust_result::denied
+						: trust == trust_result::trusted;
 					if (!trusted) continue;
 
 					CFDataRef const der = SecCertificateCopyData(cert);
 					if (der == nullptr) continue;
+					auto const release_der = aux::scope_end([&] { CFRelease(der); });
 					unsigned char const* cert_ptr = CFDataGetBytePtr(der);
-					X509* x509 = d2i_X509(nullptr, &cert_ptr
-						, static_cast<long>(CFDataGetLength(der)));
-					CFRelease(der);
+					std::unique_ptr<X509, decltype(&X509_free)> x509(
+						d2i_X509(nullptr, &cert_ptr, static_cast<long>(CFDataGetLength(der)))
+						, &X509_free);
 					// this is best effort
-					if (x509 == nullptr) continue;
-					X509_STORE_add_cert(store, x509);
-					X509_free(x509);
+					if (!x509) continue;
+					X509_STORE_add_cert(store, x509.get());
 				}
-				CFRelease(certs);
 			}
 			// duplicates against /etc/ssl/cert.pem are expected; don't leave
 			// stale errors in the OpenSSL error queue
