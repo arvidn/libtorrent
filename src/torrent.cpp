@@ -1886,7 +1886,7 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		// create the SSL context for this torrent. We need to
 		// inject the root certificate, and no other, to
 		// verify other peers against
-		std::unique_ptr<ssl::context> ctx(std::make_unique<ssl::context>(ssl::context::tls));
+		auto ctx = std::make_shared<ssl::context>(ssl::context::tls);
 
 		ctx->set_options(ssl::context::default_workarounds | ssl::context::single_dh_use
 			| ssl::no_legacy_tls_versions);
@@ -3508,7 +3508,7 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 #ifdef TORRENT_SSL_PEERS
 		// if this torrent contains an SSL certificate, make sure
 		// any SSL tracker presents a certificate signed by it
-		req.ssl_ctx = m_ssl_ctx.get();
+		req.ssl_ctx = m_ssl_ctx;
 #endif
 
 		req.redundant = m_total_redundant_bytes;
@@ -3613,7 +3613,7 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 				m_abort
 #ifdef TORRENT_SSL_PEERS
 				,
-				static_cast<void*>(req.ssl_ctx)
+				static_cast<void*>(m_ssl_ctx.get())
 #else
 				,
 				static_cast<void*>(nullptr)
@@ -6715,6 +6715,10 @@ bool trigger_announce(aux::session_interface& ses,
 	{
 		if (!aux::webrtc_allowed(settings()))
 			return false;
+		// peers of SSL torrents must authenticate with the torrent's
+		// certificate, which WebRTC data channels can't
+		if (is_ssl_torrent())
+			return false;
 #if TORRENT_USE_I2P
 		if (is_i2p() && !settings().get_bool(settings_pack::allow_i2p_mixed))
 			return false;
@@ -6744,6 +6748,10 @@ bool trigger_announce(aux::session_interface& ses,
 
 	void torrent::on_rtc_stream(aux::rtc_stream_init stream_init)
 	{
+		// the torrent may have become an SSL torrent while the data channel
+		// was negotiated
+		if (!rtc_allowed())
+			return;
 		if (m_abort)
 			return;
 		aux::socket_type s(aux::rtc_stream(m_ses.get_context(), stream_init));

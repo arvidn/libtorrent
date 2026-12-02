@@ -60,17 +60,18 @@ struct TORRENT_EXTRA_EXPORT http_connection
 	: std::enable_shared_from_this<http_connection>
 {
 
-	http_connection(io_context& ios
-		, aux::resolver_interface& resolver
-		, http_handler handler
-		, int max_bottled_buffer_size
-		, http_connect_handler ch
-		, http_filter_handler fh
-		, hostname_filter_handler hfh
+	http_connection(io_context& ios,
+		aux::resolver_interface& resolver,
+		http_handler handler,
+		int max_bottled_buffer_size,
+		http_connect_handler ch,
+		http_filter_handler fh,
+		hostname_filter_handler hfh
 #if TORRENT_USE_SSL
-		, ssl::context* ssl_ctx
+		,
+		std::weak_ptr<ssl::context> ssl_ctx
 #endif
-		);
+	);
 
 	// non-copyable
 	http_connection(http_connection const&) = delete;
@@ -146,7 +147,9 @@ private:
 	std::unique_ptr<aux::socket_type> m_sock;
 
 #if TORRENT_USE_SSL
-	ssl::context* m_ssl_ctx;
+	// locked for each new socket, since redirects and failover create new
+	// sockets after the context's owner may be gone
+	std::weak_ptr<ssl::context> m_ssl_ctx;
 #endif
 
 #if TORRENT_USE_I2P

@@ -37,6 +37,21 @@ using namespace sim;
 using chrono::duration_cast;
 
 namespace {
+
+#if TORRENT_USE_SSL
+// the connections returned by test_request() outlive its scope
+std::shared_ptr<aux::ssl::context> client_ssl_ctx()
+{
+	static auto const ctx = [] {
+		auto c = std::make_shared<aux::ssl::context>(aux::ssl::context::tls_client);
+		c->set_verify_mode(aux::ssl::context::verify_none);
+		c->set_options(aux::ssl::no_legacy_tls_versions);
+		return c;
+	}();
+	return ctx;
+}
+#endif
+
 struct sim_config : sim::default_config
 {
 	// counts how many times each hostname was looked up via the regular
@@ -119,17 +134,13 @@ std::shared_ptr<lt::aux::http_connection> test_request(io_context& ios
 {
 	std::printf(" ===== TESTING: %s =====\n", url.c_str());
 
-#if TORRENT_USE_SSL
-	aux::ssl::context ssl_ctx(aux::ssl::context::tls_client);
-	ssl_ctx.set_verify_mode(aux::ssl::context::verify_none);
-	ssl_ctx.set_options(aux::ssl::no_legacy_tls_versions);
-#endif
-
-	auto h = std::make_shared<lt::aux::http_connection>(ios
-		, res
-		, [=](error_code const& ec, lt::aux::http_parser const& parser
-			, span<char const> data, lt::aux::http_connection&)
-		{
+	auto h = std::make_shared<lt::aux::http_connection>(
+		ios,
+		res,
+		[=](error_code const& ec,
+			lt::aux::http_parser const& parser,
+			span<char const> data,
+			lt::aux::http_connection&) {
 			std::printf("RESPONSE: %s\n", url.c_str());
 			++*handler_called;
 
@@ -164,20 +175,20 @@ std::shared_ptr<lt::aux::http_connection> test_request(io_context& ios
 					&& int(data.size()) == expected_size
 					&& memcmp(expected_data, data.data(), data.size()) == 0);
 			}
-		}
-		, 1024 * 1024
-		, [=](lt::aux::http_connection& c)
-		{
+		},
+		1024 * 1024,
+		[=](lt::aux::http_connection& c) {
 			++*connect_handler_called;
 			TEST_CHECK(c.socket().is_open());
 			std::printf("CONNECTED: %s\n", url.c_str());
-		}
-		, lt::aux::http_filter_handler()
-		, lt::aux::hostname_filter_handler()
+		},
+		lt::aux::http_filter_handler(),
+		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
-		, &ssl_ctx
+			,
+		client_ssl_ctx()
 #endif
-		);
+	);
 
 	h->get(url, seconds(1), &ps, 5, "test/user-agent", std::nullopt
 		, lt::aux::resolver_flags{}, auth);
@@ -654,27 +665,25 @@ void test_connection_ssl_proxy(ssl_proxy_flags_t const flags)
 			return sim::send_response(403, "Not supported", 1337);
 		});
 
-#if TORRENT_USE_SSL
-	aux::ssl::context ssl_ctx(aux::ssl::context::tls_client);
-	ssl_ctx.set_verify_mode(aux::ssl::context::verify_none);
-	ssl_ctx.set_options(aux::ssl::no_legacy_tls_versions);
-#endif
-
-	auto h = std::make_shared<lt::aux::http_connection>(client_ios
-		, res
-		, [&client_counter](error_code const& ec, lt::aux::http_parser const&
-			, span<char const>, lt::aux::http_connection&)
-		{
+	auto h = std::make_shared<lt::aux::http_connection>(
+		client_ios,
+		res,
+		[&client_counter](error_code const& ec,
+			lt::aux::http_parser const&,
+			span<char const>,
+			lt::aux::http_connection&) {
 			client_counter++;
 			TEST_EQUAL(ec, boost::asio::error::operation_not_supported);
-		}
-		, 1024 * 1024, lt::aux::http_connect_handler()
-		, lt::aux::http_filter_handler()
-		, lt::aux::hostname_filter_handler()
+		},
+		1024 * 1024,
+		lt::aux::http_connect_handler(),
+		lt::aux::http_filter_handler(),
+		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
-		, &ssl_ctx
+			,
+		client_ssl_ctx()
 #endif
-		);
+	);
 
 	h->start("test-hostname.com", 8080, seconds(1), &ps, true /*ssl*/);
 
