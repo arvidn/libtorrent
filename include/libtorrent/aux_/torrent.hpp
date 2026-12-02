@@ -1041,6 +1041,7 @@ namespace libtorrent::aux {
 		peer_request to_req(piece_block const& p, int piece_size) const;
 
 		void disconnect_all(error_code const& ec, operation_t op);
+
 		int disconnect_peers(int num, error_code const& ec);
 
 		// every write to the have_all flag must go through here: is_seed()
