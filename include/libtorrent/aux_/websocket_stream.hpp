@@ -79,10 +79,8 @@ struct TORRENT_EXTRA_EXPORT websocket_stream
 	using read_handler = std::function<void(error_code const&, std::size_t)>;
 	using write_handler = std::function<void(error_code const&, std::size_t)>;
 
-	websocket_stream(io_context& ios
-		, resolver_interface& resolver
-		, ssl::context* ssl_ctx
-	);
+	websocket_stream(
+		io_context& ios, resolver_interface& resolver, std::shared_ptr<ssl::context> ssl_ctx);
 
 	~websocket_stream() = default;
 	websocket_stream& operator=(websocket_stream const&) = delete;
@@ -184,7 +182,9 @@ private:
 
 	io_context& m_io_service;
 	resolver_interface& m_resolver;
-	ssl::context* m_ssl_context;
+	// owned, since the SSL stream is created after resolve, and pending
+	// handlers can keep this stream alive past whoever created it
+	std::shared_ptr<ssl::context> m_ssl_context;
 
 	using stream_type = websocket::stream<tcp::socket>;
 	using ssl_stream_type = websocket::stream<ssl::stream<tcp::socket>>;

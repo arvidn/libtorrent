@@ -927,7 +927,7 @@ namespace aux {
 
 #if TORRENT_USE_SSL
 			// this is a generic SSL context used when talking to HTTPS servers
-			ssl::context m_ssl_ctx;
+			std::shared_ptr<ssl::context> m_ssl_ctx;
 #endif
 
 #ifdef TORRENT_SSL_PEERS
@@ -1078,7 +1078,7 @@ namespace aux {
 #endif
 
 #if TORRENT_USE_SSL
-			ssl::context* ssl_ctx() override { return &m_ssl_ctx; }
+			ssl::context* ssl_ctx() override { return m_ssl_ctx.get(); }
 #endif
 #ifdef TORRENT_SSL_PEERS
 			void on_incoming_utp_ssl(socket_type s);

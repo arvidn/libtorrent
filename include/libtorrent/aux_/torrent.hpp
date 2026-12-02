@@ -1501,7 +1501,7 @@ namespace libtorrent::aux {
 		storage_holder m_storage;
 
 #ifdef TORRENT_SSL_PEERS
-		std::unique_ptr<ssl::context> m_ssl_ctx;
+		std::shared_ptr<ssl::context> m_ssl_ctx;
 
 		bool verify_peer_cert(bool const preverified, ssl::verify_context& ctx);
 

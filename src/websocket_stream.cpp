@@ -38,13 +38,11 @@ namespace http = boost::beast::http;
 namespace error = boost::asio::error;
 using namespace std::placeholders;
 
-websocket_stream::websocket_stream(io_context& ios
-		, resolver_interface& resolver
-		, ssl::context* ssl_ctx
-		)
+websocket_stream::websocket_stream(
+	io_context& ios, resolver_interface& resolver, std::shared_ptr<ssl::context> ssl_ctx)
 	: m_io_service(ios)
 	, m_resolver(resolver)
-	, m_ssl_context(ssl_ctx)
+	, m_ssl_context(std::move(ssl_ctx))
 	, m_stream(std::in_place_type_t<stream_type>{}, ios)
 	, m_open(false)
 	, m_keepalive_timer(ios)
