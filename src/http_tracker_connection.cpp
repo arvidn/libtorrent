@@ -84,11 +84,10 @@ namespace libtorrent::aux {
 		}
 	}
 
-	http_tracker_connection::http_tracker_connection(
-		io_context& ios
-		, tracker_manager& man
-		, tracker_request req
-		, std::weak_ptr<request_callback> c)
+	http_tracker_connection::http_tracker_connection(io_context& ios,
+		tracker_manager& man,
+		tracker_request req,
+		std::weak_ptr<request_callback> c)
 		: tracker_connection(man, std::move(req), ios, std::move(c))
 		, m_ioc(ios)
 		, m_idle_timer(ios)
