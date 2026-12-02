@@ -31,9 +31,12 @@ see LICENSE file.
 #include "libtorrent/aux_/string_util.hpp" // for string_ends_with
 #include "libtorrent/aux_/escape_string.hpp" // for base64encode_i2p
 #include "libtorrent/flags.hpp"
+#include "libtorrent/bencode.hpp"
 
 #include <boost/optional.hpp>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 
 using namespace lt;
 using namespace sim;
@@ -1075,6 +1078,96 @@ TORRENT_TEST(https_tracker_validate_disabled_accepts_invalid_cert)
 {
 	test_https_tracker_cert_validation(false);
 }
+
+#ifdef TORRENT_SSL_PEERS
+namespace {
+struct hostname_cert_config : sim::default_config
+{
+	chrono::high_resolution_clock::duration hostname_lookup(asio::ip::address const&,
+		std::string hostname,
+		std::vector<asio::ip::address>& result,
+		boost::system::error_code& ec) override
+	{
+		// the name in test/ssl/hostname_cert.pem
+		if (hostname == "test-hostname.com")
+		{
+			result.push_back(make_address_v4("10.0.0.2"));
+			return chrono::milliseconds(100);
+		}
+		return default_config::hostname_lookup({}, hostname, result, ec);
+	}
+};
+} // anonymous namespace
+
+// a magnet link doesn't reveal that the torrent is an SSL torrent. Once the
+// metadata arrives, HTTPS trackers must be announced to with the SSL listen
+// port and the torrent's SSL context. The tracker's self-signed certificate
+// is the torrent's root certificate, so only the torrent's context trusts it.
+TORRENT_TEST(https_tracker_magnet_becomes_ssl_torrent)
+{
+	hostname_cert_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context ios0{sim, make_address_v4("10.0.0.1")};
+	sim::asio::io_context web_server{sim, make_address_v4("10.0.0.2")};
+	sim::http_server http(
+		web_server, 8080, sim::http_server::https, "hostname_cert.pem", "hostname_key.pem");
+
+	std::vector<std::string> announces;
+	http.register_handler(
+		"/announce", [&](std::string, std::string req, std::map<std::string, std::string>&) {
+			announces.push_back(req);
+			std::string const body = "d8:intervali1800e5:peers0:e";
+			return sim::send_response(200, "OK", int(body.size())) + body;
+		});
+
+	std::ifstream f(ssl_fixture_path("hostname_cert.pem"));
+	std::string const root_cert{std::istreambuf_iterator<char>(f), {}};
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("test-torrent/file.txt", 16 * 1024);
+	lt::create_torrent ct(std::move(fs), 16 * 1024, lt::create_torrent::v1_only);
+	ct.set_hash(lt::piece_index_t{0}, lt::sha1_hash("aaaaaaaaaaaaaaaaaaaa"));
+	ct.set_root_cert(root_cert);
+	std::vector<char> buf;
+	lt::bencode(std::back_inserter(buf), ct.generate());
+	auto const ti = lt::load_torrent_buffer(buf).ti;
+
+	lt::settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "10.0.0.1:6881,10.0.0.1:6882s");
+	auto ses = std::make_shared<lt::session>(pack, ios0);
+	print_alerts(*ses);
+
+	lt::add_torrent_params params;
+	params.info_hashes = ti->info_hashes();
+	params.save_path = ".";
+	params.flags &= ~lt::torrent_flags::auto_managed;
+	params.flags &= ~lt::torrent_flags::paused;
+	params.trackers.push_back("https://test-hostname.com:8080/announce");
+	ses->async_add_torrent(std::move(params));
+
+	lt::session_proxy zombie;
+	sim::timer t1(sim, lt::seconds(5), [&](boost::system::error_code const&) {
+		// the session's context doesn't trust the tracker's certificate
+		TEST_CHECK(announces.empty());
+		auto const torrents = ses->get_torrents();
+		TEST_EQUAL(torrents.size(), 1);
+		TEST_CHECK(torrents.front().set_metadata(ti->info_section()));
+	});
+
+	sim::timer t2(sim, lt::seconds(10), [&](boost::system::error_code const&) {
+		TEST_EQUAL(announces.size(), 1);
+		for (auto const& a : announces)
+		{
+			std::printf("announce: %s\n", a.c_str());
+			TEST_CHECK(a.find("&port=6882") != std::string::npos);
+			TEST_CHECK(a.find("&event=started") != std::string::npos);
+		}
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+}
+#endif // TORRENT_SSL_PEERS
 #endif // TORRENT_USE_SSL
 
 namespace {

@@ -2004,7 +2004,8 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		std::string_view cert = !m_add_torrent_params->root_certificate.empty()
 			? m_add_torrent_params->root_certificate
 			: m_torrent_file->ssl_cert();
-		if (!is_ssl_torrent() && !cert.empty())
+		bool const became_ssl = !is_ssl_torrent() && !cert.empty();
+		if (became_ssl)
 		{
 			m_flags |= torrent_internal_flags::ssl_torrent;
 #ifndef TORRENT_DISABLE_MUTABLE_TORRENTS
@@ -2013,6 +2014,16 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 #ifdef TORRENT_SSL_PEERS
 			init_ssl(cert);
 #endif
+			// every existing peer is unauthenticated. Outgoing connections
+			// were made without an SSL context, and the SNI callback rejects
+			// incoming SSL handshakes for torrents not yet flagged as SSL
+			disconnect_all(errors::requires_ssl_connection, operation_t::bittorrent);
+
+			// tracker endpoints are bound to plaintext listen sockets. 0 is
+			// never a valid listen socket version, which forces them to be
+			// rebuilt against the SSL listen sockets
+			for (auto& ae : m_trackers)
+				ae.listen_socket_version = 0;
 		}
 #ifdef TORRENT_SSL_PEERS
 		// covers both a certificate that just failed to verify above, and
@@ -2023,6 +2034,11 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		if (is_ssl_torrent() && !m_ssl_ctx)
 			return;
 #endif
+
+		// let trackers learn our SSL listen port now, rather than at the next
+		// announce interval
+		if (became_ssl)
+			announce_with_tracker();
 
 		if (m_torrent_file->num_pieces() > piece_picker::max_pieces)
 		{
@@ -6738,6 +6754,9 @@ bool trigger_announce(aux::session_interface& ses,
 
 	bool torrent::rtc_allowed() const
 	{
+		// WebRTC peers can't be authenticated against the SSL root certificate
+		if (is_ssl_torrent())
+			return false;
 		if (!aux::webrtc_allowed(settings()))
 			return false;
 #if TORRENT_USE_I2P
@@ -6765,6 +6784,11 @@ bool trigger_announce(aux::session_interface& ses,
 
 	void torrent::on_rtc_stream(aux::rtc_stream_init stream_init)
 	{
+		// WebRTC may have been disallowed while the negotiation was in flight,
+		// e.g. this turned out to be an SSL torrent or a proxy was enabled
+		if (!rtc_allowed())
+			return;
+
 		aux::socket_type s(aux::rtc_stream(m_ses.get_context(), stream_init));
 
 		error_code ec;

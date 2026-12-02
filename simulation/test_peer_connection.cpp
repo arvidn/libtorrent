@@ -8,9 +8,12 @@ see LICENSE file.
 */
 
 #include <array>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "libtorrent/session.hpp"
@@ -29,6 +32,7 @@ see LICENSE file.
 #include "libtorrent/bencode.hpp"
 #include "settings.hpp"
 #include "fake_peer.hpp"
+#include "http_server.hpp" // for ssl_fixture_path
 #include "utils.hpp"
 #include "test_utils.hpp"
 #include "setup_transfer.hpp"
@@ -363,11 +367,13 @@ struct built_torrent
 };
 
 // a single-file, single-piece torrent, either v1-only or genuinely hybrid
-built_torrent build_torrent(bool const hybrid)
+built_torrent build_torrent(bool const hybrid, std::string_view const root_cert = {})
 {
 	std::vector<lt::create_file_entry> fs;
 	fs.emplace_back("test-torrent/file.txt", 16 * 1024);
 	lt::create_torrent t(std::move(fs), 16 * 1024);
+	if (!root_cert.empty())
+		t.set_root_cert(root_cert);
 
 	for (lt::piece_index_t i : t.piece_range())
 		t.set_hash(i, dummy_sha1());
@@ -402,6 +408,23 @@ std::array<char, 8> const v2_claim_reserved{0, 0, 0, 0, 0, 0x10, 0, 0x10};
 // reserved bytes advertising only BEP 10 (extended protocol)
 std::array<char, 8> const no_v2_claim_reserved{0, 0, 0, 0, 0, 0x10, 0, 0};
 
+// sends the BEP 10 extended handshake and the whole info-dict as a single
+// unsolicited BEP 9 piece. The peer must advertise BEP 10 in its reserved
+// bits.
+void send_metadata(fake_peer& p, std::vector<char> const& metadata)
+{
+	// d1:md11:ut_metadatai2ee13:metadata_sizei<N>ee
+	std::string const extended_handshake =
+		"d1:md11:ut_metadatai2ee13:metadata_sizei" + std::to_string(metadata.size()) + "ee";
+	p.send_extended(0, extended_handshake);
+
+	// d8:msg_typei1e5:piecei0e10:total_sizei<N>ee<metadata>
+	std::string metadata_piece =
+		"d8:msg_typei1e5:piecei0e10:total_sizei" + std::to_string(metadata.size()) + "ee";
+	metadata_piece.insert(metadata_piece.end(), metadata.begin(), metadata.end());
+	p.send_extended(2, metadata_piece);
+}
+
 // runs one edge case: what torrent the peer connects to, what it claims and
 // sends, and what libtorrent is expected to do about it. New cases can be
 // added here without adding new plumbing.
@@ -422,17 +445,7 @@ void run_metadata_edge_case(bool const hybrid_torrent,
 		bt.hashes,
 		[&](fake_peer& p) {
 			p.set_reserved_bits(reserved);
-
-			// d1:md11:ut_metadatai2ee13:metadata_sizei<N>ee
-			std::string const extended_handshake = "d1:md11:ut_metadatai2ee13:metadata_sizei"
-				+ std::to_string(bt.metadata.size()) + "ee";
-			p.send_extended(0, extended_handshake);
-
-			// d8:msg_typei1e5:piecei0e10:total_sizei<N>ee<metadata>
-			std::string metadata_piece = "d8:msg_typei1e5:piecei0e10:total_sizei"
-				+ std::to_string(bt.metadata.size()) + "ee";
-			metadata_piece.insert(metadata_piece.end(), bt.metadata.begin(), bt.metadata.end());
-			p.send_extended(2, metadata_piece);
+			send_metadata(p, bt.metadata);
 
 			if (follow_up_msg >= 0)
 				p.send_message(std::uint8_t(follow_up_msg), hash_msg_payload());
@@ -587,3 +600,33 @@ TORRENT_TEST(download_queue_time)
 	sim.run();
 	TEST_CHECK(checked);
 }
+
+#if TORRENT_USE_SSL
+// a magnet link doesn't reveal that the torrent is an SSL torrent, so a
+// plaintext peer may connect and serve the metadata. Once it does, that peer
+// was never authenticated against the root certificate and must be
+// disconnected.
+TORRENT_TEST(ssl_torrent_magnet_disconnects_plaintext_peer)
+{
+	std::ifstream f(sim::ssl_fixture_path("root_ca_cert.pem"));
+	std::string const root_cert{std::istreambuf_iterator<char>(f), {}};
+	built_torrent const bt = build_torrent(false, root_cert);
+
+	peer_disconnects d;
+	bool metadata_received = false;
+	test_peer_magnet(
+		bt.hashes,
+		[&](fake_peer& p) {
+			p.set_reserved_bits(no_v2_claim_reserved);
+			send_metadata(p, bt.metadata);
+		},
+		[&](lt::alert const* a) {
+			if (lt::alert_cast<lt::metadata_received_alert>(a))
+				metadata_received = true;
+			d(a);
+		});
+
+	TEST_CHECK(metadata_received);
+	TEST_CHECK(d.alerts == vec{lt::errors::requires_ssl_connection});
+}
+#endif
