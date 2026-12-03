@@ -871,7 +871,9 @@ private:
 	std::int32_t m_read_buffer_size = 0;
 
 	// max number of bytes to allocate for receive buffer
-	std::int32_t m_receive_buffer_capacity = 1024 * 1024;
+	// Linux's default UDP receive buffer (net.core.rmem_default). All uTP sockets share the one UDP
+	// socket, so a larger window lets a sender put more in flight than the kernel queues
+	std::int32_t m_receive_buffer_capacity = 212992;
 
 	// this holds the 3 last delay measurements,
 	// these are the actual corrected delay measurements.
