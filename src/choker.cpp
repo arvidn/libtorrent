@@ -276,7 +276,7 @@ namespace {
 		{
 			int const pieces = sett.get_int(settings_pack::seeding_piece_quota);
 
-			std::nth_element(peers.begin(), peers.begin()
+			std::partial_sort(peers.begin(), peers.begin()
 				+ slots, peers.end()
 				, [pieces](peer_connection const* lhs, peer_connection const* rhs)
 				{ return unchoke_compare_rr(lhs, rhs, pieces); });
@@ -284,7 +284,7 @@ namespace {
 		else if (sett.get_int(settings_pack::seed_choking_algorithm)
 			== settings_pack::fastest_upload)
 		{
-			std::nth_element(peers.begin(), peers.begin()
+			std::partial_sort(peers.begin(), peers.begin()
 				+ slots, peers.end()
 				, [](peer_connection const* lhs, peer_connection const* rhs)
 				{ return unchoke_compare_fastest_upload(lhs, rhs); });
@@ -292,7 +292,7 @@ namespace {
 		else if (sett.get_int(settings_pack::seed_choking_algorithm)
 			== settings_pack::anti_leech)
 		{
-			std::nth_element(peers.begin(), peers.begin()
+			std::partial_sort(peers.begin(), peers.begin()
 				+ slots, peers.end()
 				, [](peer_connection const* lhs, peer_connection const* rhs)
 				{ return unchoke_compare_anti_leech(lhs, rhs); });
@@ -300,7 +300,7 @@ namespace {
 		else
 		{
 			int const pieces = sett.get_int(settings_pack::seeding_piece_quota);
-			std::nth_element(peers.begin(), peers.begin()
+			std::partial_sort(peers.begin(), peers.begin()
 				+ slots, peers.end()
 				, [pieces](peer_connection const* lhs, peer_connection const* rhs)
 				{ return unchoke_compare_rr(lhs, rhs, pieces); } );
