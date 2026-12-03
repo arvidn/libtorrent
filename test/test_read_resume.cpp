@@ -695,6 +695,44 @@ TORRENT_TEST(unfinished_bitmask_overflow)
 	TEST_EQUAL(ec, error_code(errors::too_many_pieces_in_torrent));
 }
 
+TORRENT_TEST(read_resume_tracker_control_characters)
+{
+	entry rd;
+	rd["file-format"] = "libtorrent resume file";
+	rd["file-version"] = 1;
+	rd["info-hash"] = "abcdefghijklmnopqrst";
+	entry::list_type tier;
+	// a tracker URL ends up in the request line verbatim, so a CR LF in it
+	// appends a second request of the attacker's choosing
+	tier.emplace_back(
+		"http://127.0.0.1:8080/announce\r\n\r\nGET /admin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+	tier.emplace_back("http://valid.com/announce");
+	rd["trackers"].list().emplace_back(tier);
+
+	add_torrent_params const atp = read_resume_data(bencode(rd));
+
+	TEST_EQUAL(atp.trackers.size(), 1);
+	TEST_EQUAL(atp.trackers[0], "http://valid.com/announce");
+	TEST_EQUAL(atp.tracker_tiers.size(), 1);
+}
+
+TORRENT_TEST(read_resume_url_seed_control_characters)
+{
+	entry rd;
+	rd["file-format"] = "libtorrent resume file";
+	rd["file-version"] = 1;
+	rd["info-hash"] = "abcdefghijklmnopqrst";
+	auto& url_list = rd["url-list"].list();
+	url_list.emplace_back("http://foo.com/bar\r\nX-Evil: 1");
+	url_list.emplace_back("http://foo.com/baz");
+
+	add_torrent_params const atp = read_resume_data(bencode(rd));
+
+	TEST_EQUAL(atp.url_seeds.size(), 2);
+	TEST_EQUAL(atp.url_seeds[0], "http://foo.com/bar%0d%0aX-Evil%3a%201");
+	TEST_EQUAL(atp.url_seeds[1], "http://foo.com/baz");
+}
+
 TORRENT_TEST(read_resume_banned_peers)
 {
 	add_torrent_params atp;

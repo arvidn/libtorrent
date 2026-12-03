@@ -256,6 +256,18 @@ TORRENT_TEST(parse_web_seeds)
 	TEST_EQUAL(p.url_seeds[1], "http://bar.com/foo");
 }
 
+TORRENT_TEST(parse_web_seed_control_characters)
+{
+	// the "ws" value is percent-decoded, so it can carry characters that are
+	// not valid in a URL. web_peer_connection writes the path into the request
+	// line as-is, so a CR LF would inject headers
+	add_torrent_params p =
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+						 "&ws=http%3A%2F%2Ffoo.com%2Fbar%0D%0AX-Evil%3A%201");
+	TEST_EQUAL(p.url_seeds.size(), 1);
+	TEST_EQUAL(p.url_seeds[0], "http://foo.com/bar%0d%0aX-Evil%3a%201");
+}
+
 TORRENT_TEST(parse_missing_hash2)
 {
 	error_code ec;
