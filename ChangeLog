@@ -4,6 +4,7 @@
 	* add allow_i2p_peers and allow_clearnet_peers torrent flags, to control peer networks per torrent
 	* enable i2p_pex on any torrent that allows i2p peers, not just i2p torrents
 	* fix SSL torrents shutdown edge case
+	* raise UDP socket receive buffer and cap uTP receive window to it
 
 2.1.3 released
 
