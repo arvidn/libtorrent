@@ -263,6 +263,7 @@ jobs:
           install: >-
             ${{ matrix.msys2_pkg }}-gcc
             ${{ matrix.msys2_pkg }}-openssl
+            ${{ matrix.msys2_pkg }}-python
 
       - name: build
         shell: msys2 {0}
@@ -271,7 +272,9 @@ jobs:
           export PATH="$BOOST_ROOT:$PATH"
           export PYTHON_INTERPRETER=python
           cd test
-          b2 toolset=gcc crypto=openssl-shared link=static asserts=on release target-os=windows -l400 warnings=all warnings-as-errors=on ${{ matrix.config }} cxxflags=-Wno-error=array-bounds cxxflags=-Wno-error=stringop-overflow cxxflags=-Wno-error=clobbered testing.execute=off --hash
+          # test_time_critical is timing sensitive and flaky at address-model=32,
+          # so keep that leg compile-only.
+          b2 toolset=gcc crypto=openssl-shared link=static asserts=on release target-os=windows -l400 warnings=all warnings-as-errors=on ${{ matrix.config }} cxxflags=-Wno-error=array-bounds cxxflags=-Wno-error=stringop-overflow cxxflags=-Wno-error=clobbered ${{ matrix.msystem == 'MINGW32' && 'testing.execute=off' || '' }} --hash
 
    cmake:
       name: cmake
