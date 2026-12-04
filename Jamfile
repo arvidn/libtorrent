@@ -633,6 +633,10 @@ feature webtorrent : on off : composite propagated ;
 feature.compose <webtorrent>on : <define>TORRENT_USE_RTC=1 ;
 feature.compose <webtorrent>off : <define>TORRENT_USE_RTC=0 ;
 
+# HTTP/2 tracker connections. Requires nghttp2 and a TLS backend
+feature http2 : off on : composite propagated link-incompatible ;
+feature.compose <http2>on : <define>TORRENT_USE_HTTP2=1 ;
+
 feature asserts : off on production system : composite propagated ;
 feature.compose <asserts>on : <define>TORRENT_USE_ASSERTS=1 ;
 feature.compose <asserts>production : <define>TORRENT_USE_ASSERTS=1 <define>TORRENT_PRODUCTION_ASSERTS=1 ;
@@ -832,6 +836,7 @@ lib gcc : : <name>gcc <link>static ;
 
 # gcrypt on linux/bsd etc.
 lib gcrypt : : <name>gcrypt <link>shared <search>/opt/local/lib ;
+lib nghttp2 : : <name>nghttp2 <link>shared ;
 lib dl : : <link>shared <name>dl ;
 
 lib libsocket : : <use>libnsl <name>socket <link>shared <search>/usr/sfw/lib <link>shared ;
@@ -1081,6 +1086,10 @@ lib torrent
 
 	<dht>on:<source>src/kademlia/$(KADEMLIA_SOURCES).cpp
 	<dht>on:<source>src/ed25519/$(ED25519_SOURCES).cpp
+	<http2>on:<source>src/http2_session.cpp
+	<http2>on:<source>src/http2_tls.cpp
+	<http2>on:<source>src/http2_tracker.cpp
+	<http2>on:<library>nghttp2
 
 	<conditional>@building
 	<conditional>@warnings

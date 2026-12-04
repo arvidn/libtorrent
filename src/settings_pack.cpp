@@ -424,7 +424,8 @@ namespace {
 		SET(webtorrent_connection_timeout, 2 * 60, nullptr),
 		SET(max_webtorrent_offers, 10, nullptr),
 		SET(max_tracker_connection_requests, 1000, nullptr),
-		SET(dht_block_bytelimit, 8192, nullptr)
+		SET(dht_block_bytelimit, 8192, nullptr),
+		SET(http2_tracker_idle_timeout, 60, &session_impl::update_http2_tracker_idle_timeout)
 	}});
 	// clang-format on
 

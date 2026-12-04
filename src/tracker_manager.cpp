@@ -18,6 +18,9 @@ see LICENSE file.
 #include "libtorrent/aux_/session_interface.hpp"
 #include "libtorrent/aux_/session_settings.hpp"
 #include "libtorrent/aux_/http_tracker_connection.hpp"
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+#include "http2_tracker.hpp"
+#endif
 #include "libtorrent/performance_counters.hpp"
 #include "libtorrent/aux_/socket_io.hpp"
 #include "libtorrent/aux_/ssl.hpp"
@@ -466,6 +469,9 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 				else
 					seq.push_back(http_pool_entry{con, std::move(key), false});
 				inc_queued_requests();
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+				http2_tracker::evict_idle(*this);
+#endif
 			}
 			return;
 		}
@@ -714,10 +720,10 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 			// followers; a partial abort keeps only stop-requests. Without this, a
 			// connection kept for its stop in-flight request would still issue its
 			// non-stop followers during shutdown.
-			e.conn->prune_followers(!all);
+			bool const keep = e.conn->prune_followers(!all);
 
 			tracker_request const& req = e.conn->tracker_req();
-			if (req.event == event_t::stopped && !all)
+			if (keep)
 				continue;
 
 			(e.started ? close_http_started : close_http_queued).push_back(e.conn);

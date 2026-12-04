@@ -2274,6 +2274,13 @@ namespace aux {
 			// vector against a spoofed source address.
 			dht_block_bytelimit,
 
+			// how long to keep an idle HTTP/2 tracker connection for reuse, in
+			// seconds. 0 closes the connection as soon as its last request
+			// completes. Idle connections may close sooner to make room for
+			// waiting tracker connections. Changes apply to connections that
+			// are already idle.
+			http2_tracker_idle_timeout,
+
 			max_int_setting_internal
 		};
 

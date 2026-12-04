@@ -102,6 +102,14 @@ struct TORRENT_EXTRA_EXPORT http_connection
 	// caller then writes the next request or closes the connection).
 	void set_write_handler(http_connect_handler h) { m_write_handler = std::move(h); }
 
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+	// Offer h2 via ALPN on the next TLS connection. If the server selects it,
+	// the connected socket is passed to the handler instead of sending the
+	// HTTP/1.1 request, and this connection does nothing more.
+	using http2_handler = std::function<void(std::unique_ptr<aux::socket_type>)>;
+	void set_http2_handler(http2_handler h) { m_http2_handler = std::move(h); }
+#endif
+
 	void start(std::string const& hostname, int port
 		, time_duration timeout, aux::proxy_settings const* ps = nullptr
 		, bool ssl = false, int handle_redirect = 5
@@ -201,6 +209,9 @@ private:
 	// invoked on write completion in write_only mode, instead of reading a
 	// response (see set_write_handler / get()'s write_only).
 	http_connect_handler m_write_handler;
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+	http2_handler m_http2_handler;
+#endif
 	deadline_timer m_timer;
 
 	time_duration m_completion_timeout;

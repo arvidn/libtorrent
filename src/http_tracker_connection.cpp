@@ -29,6 +29,9 @@ see LICENSE file.
 
 #include "libtorrent/aux_/http_tracker_connection.hpp"
 #include "libtorrent/aux_/http_connection.hpp"
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+#include "http2_tracker.hpp"
+#endif
 #include "libtorrent/aux_/escape_string.hpp"
 #include "libtorrent/aux_/io_bytes.hpp"
 #include "libtorrent/socket.hpp"
@@ -372,6 +375,11 @@ namespace libtorrent::aux {
 		bool const keep_alive = !reuse_disabled && (!write_only || !m_followers.empty());
 
 		aux::proxy_settings ps(settings);
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		if (!http2_tracker::dispatch(*this, url
+			, is_first_dispatch && !reuse_disabled && !i2p && !write_only
+			, seconds(timeout), user_agent))
+#endif
 		m_tracker_connection->get(url,
 			seconds(timeout),
 			ps.proxy_tracker_connections ? &ps : nullptr,
@@ -422,6 +430,9 @@ namespace libtorrent::aux {
 		else
 			m_followers.emplace_back(std::move(req), std::move(c));
 		m_man.inc_queued_requests();
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		if (m_http2) m_http2->schedule();
+#endif
 	}
 
 	void http_tracker_connection::on_write_complete(aux::http_connection&)
@@ -489,8 +500,13 @@ namespace libtorrent::aux {
 		send_request();
 	}
 
-	void http_tracker_connection::prune_followers(bool const keep_stopped)
+	bool http_tracker_connection::prune_followers(bool const keep_stopped)
 	{
+		bool keep_connection = keep_stopped && tracker_req().event == event_t::stopped;
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		// the streams in flight, not this connection's first request
+		if (m_http2) keep_connection = m_http2->prune(keep_stopped);
+#endif
 		// each dropped follower is reported to its requester as a skipped
 		// announce, which resets announce_infohash::updating so the torrent
 		// can announce to this tracker again later.
@@ -514,7 +530,7 @@ namespace libtorrent::aux {
 			for (auto& f : m_followers)
 				drop(f);
 			m_followers.clear();
-			return;
+			return false;
 		}
 		// keep only stop-requests; close() re-dispatches them so they are still
 		// announced while shutting down. Everything else is dropped.
@@ -529,10 +545,14 @@ namespace libtorrent::aux {
 					return f.first.event != event_t::stopped;
 				}),
 			m_followers.end());
+		return keep_connection;
 	}
 
 	void http_tracker_connection::close()
 	{
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		if (auto const h2 = std::exchange(m_http2, {})) h2->close(*this);
+#endif
 		// m_req itself (as opposed to m_followers, handled below) is only
 		// ever torn down here without its outcome having been reported when
 		// this connection is closed directly by the manager (e.g. aborting a
@@ -561,6 +581,10 @@ namespace libtorrent::aux {
 			m_tracker_connection.reset();
 		}
 		cancel();
+#if defined TORRENT_USE_HTTP2 && TORRENT_USE_HTTP2
+		if (auto const group = std::exchange(m_http2_group, {}).lock())
+			group->complete_worker(*this);
+#endif
 
 		// re-dispatch any followers that have not been served yet (e.g. the
 		// in-flight request failed). They go back through the manager and are
