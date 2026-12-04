@@ -1003,6 +1003,8 @@ local usage-requirements =
 	<variant>release:<define>NDEBUG
 # enable cancel support in asio
 	<define>BOOST_ASIO_ENABLE_CANCELIO
+	# MinGW: pin asio's thread backend, see CMakeLists.txt
+	<toolset>gcc,<target-os>windows:<define>BOOST_ASIO_HAS_PTHREADS=1
 # make sure asio uses std::chrono
 	<define>BOOST_ASIO_HAS_STD_CHRONO
 	<define>BOOST_ASIO_NO_DEPRECATED
