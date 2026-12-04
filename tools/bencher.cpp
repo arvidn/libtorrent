@@ -27,6 +27,7 @@ see LICENSE file.
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -38,7 +39,10 @@ see LICENSE file.
 
 #include <valgrind/callgrind.h>
 
+#include "libtorrent/announce_entry.hpp"
+#include "libtorrent/aux_/announce_entry.hpp"
 #include "libtorrent/aux_/io_bytes.hpp"
+#include "libtorrent/aux_/listen_socket_handle.hpp"
 #include "libtorrent/aux_/merkle.hpp"
 #include "libtorrent/aux_/pe_crypto.hpp"
 #include "libtorrent/aux_/peer_list.hpp"
@@ -47,6 +51,7 @@ see LICENSE file.
 #include "libtorrent/aux_/stat.hpp"
 #include "libtorrent/aux_/torrent_peer.hpp"
 #include "libtorrent/aux_/torrent_peer_allocator.hpp"
+#include "libtorrent/aux_/tracker_list.hpp"
 #include "libtorrent/bitfield.hpp"
 #include "libtorrent/hasher.hpp"
 #include "libtorrent/ip_filter.hpp"
@@ -56,6 +61,7 @@ see LICENSE file.
 #include "libtorrent/performance_counters.hpp"
 #include "libtorrent/sha1_hash.hpp"
 #include "libtorrent/span.hpp"
+#include "libtorrent/time.hpp"
 
 namespace fs = std::filesystem;
 
@@ -934,6 +940,200 @@ namespace merkle_bench {
 
 } // namespace merkle_bench
 
+// tracker_list benchmarks, over a torrent with a large tracker list. The operations that run on every tracker response or announce must
+// not scale with the number of trackers more than necessary, since a full
+// announce round makes one request per tracker.
+namespace tl_bench {
+
+using lt::aux::announce_flags_t;
+using lt::aux::announce_slot;
+using lt::aux::tracker_list;
+namespace announce_flags = lt::aux::announce_flags;
+
+constexpr int num_trackers = 300;
+
+lt::time_point32 const now(lt::seconds32(1000000));
+
+std::vector<lt::announce_entry> make_entries(
+	int const count, int const num_tiers, bool const mix_udp)
+{
+	std::vector<lt::announce_entry> ret;
+	ret.reserve(std::size_t(count));
+	for (int i = 0; i < count; ++i)
+	{
+		std::array<char, 80> url;
+		std::snprintf(url.data(),
+			url.size(),
+			"%s://tracker%d.example.com:6969/announce",
+			(mix_udp && (i & 1)) ? "udp" : "http",
+			i);
+		ret.emplace_back(url.data());
+		ret.back().tier = std::uint8_t(i % num_tiers);
+	}
+	return ret;
+}
+
+void populate(tracker_list& tl, std::vector<lt::announce_entry> const& entries)
+{
+	tl.replace(entries);
+	std::vector<lt::aux::listen_socket_handle> const sockets(1);
+	tl.refresh_endpoints(1, sockets, false);
+}
+
+// no slot is due, so a dry run sends nothing. Failing slots don't count as
+// working, so selection doesn't stop at the first one
+void set_state(tracker_list& tl, int const fails)
+{
+	for (auto& ae : tl)
+	{
+		for (auto& aep : ae.endpoints)
+		{
+			for (auto& a : aep.info_hashes)
+			{
+				a.fails = std::uint8_t(fails);
+				a.next_announce = now + lt::minutes32(30);
+				a.min_announce = now + lt::minutes32(1);
+			}
+		}
+	}
+}
+
+// the dry run that re-arms the tracker timer
+lt::time_point32 dry_run(tracker_list& tl, announce_flags_t const flags)
+{
+	return tl.select_announces(
+		now,
+		flags | announce_flags::v1,
+		[](lt::aux::announce_entry const&) { return true; },
+		[](announce_slot const&) {});
+}
+
+lt::aux::announce_infohash& first_slot(lt::aux::announce_entry& ae)
+{
+	return ae.endpoints.front().info_hashes[lt::protocol_version::V1];
+}
+
+void run(std::vector<std::pair<char const*, measurement>>& results)
+{
+	std::vector<lt::announce_entry> const one_tier = make_entries(num_trackers, 1, false);
+	std::vector<lt::announce_entry> const many_tiers = make_entries(num_trackers, 30, false);
+
+	{
+		tracker_list tl;
+		populate(tl, one_tier);
+		std::vector<std::string> urls;
+		for (auto const& ae : tl)
+		{
+			if (urls.size() == 100)
+				break;
+			urls.push_back(ae.url);
+		}
+		results.emplace_back("tracker_list: find_tracker, 100 lookups", analyze([&] {
+			for (std::string const& u : urls)
+			{
+				auto const* ae = tl.find_tracker(u);
+				do_not_optimize(ae);
+			}
+		}));
+	}
+
+	struct select_case
+	{
+		char const* name;
+		std::vector<lt::announce_entry> const& entries;
+		int fails;
+		announce_flags_t flags;
+		int calls;
+	};
+	std::array<select_case, 3> const select_cases{{
+		// the common case, selection stops at the first working tracker
+		{"tracker_list: select_announces, 300 trackers, first working, 100 calls",
+			one_tier,
+			0,
+			{},
+			100},
+		// no working tracker, every tier is walked
+		{"tracker_list: select_announces, 300 trackers in 30 tiers, all failing",
+			many_tiers,
+			1,
+			{},
+			1},
+		{"tracker_list: select_announces, 300 trackers in 30 tiers, all tiers and trackers",
+			many_tiers,
+			0,
+			announce_flags::all_tiers | announce_flags::all_trackers,
+			1},
+	}};
+	for (auto const& c : select_cases)
+	{
+		tracker_list tl;
+		populate(tl, c.entries);
+		set_state(tl, c.fails);
+		if (dry_run(tl, c.flags) != now + lt::minutes32(30))
+			throw std::runtime_error(std::string(c.name) + ": unexpected deadline");
+		results.emplace_back(c.name, analyze([&] {
+			for (int i = 0; i < c.calls; ++i)
+			{
+				auto const deadline = dry_run(tl, c.flags);
+				do_not_optimize(deadline);
+			}
+		}));
+	}
+
+	{
+		tracker_list tl;
+		populate(tl, one_tier);
+		tl.set_scrape(
+			first_slot(*tl.begin()), {.complete = 1000, .incomplete = 1000, .downloaded = 1000});
+		std::vector<lt::aux::announce_infohash*> slots;
+		for (auto& ae : tl)
+			slots.push_back(&first_slot(ae));
+		// responses from trackers that don't hold the maximum
+		results.emplace_back("tracker_list: set_scrape, 299 updates below max", analyze([&] {
+			for (int i = 1; i < num_trackers; ++i)
+			{
+				tl.set_scrape(*slots[std::size_t(i)],
+					{.complete = i % 100, .incomplete = i % 50, .downloaded = i});
+			}
+			do_not_optimize(tl.scrape_max());
+		}));
+
+		// the tracker holding the maximum reports a lower value, which
+		// requires a rescan
+		results.emplace_back("tracker_list: set_scrape, max holder drops", analyze([&] {
+			tl.set_scrape(*slots[0], {.complete = 2000, .incomplete = 2000, .downloaded = 2000});
+			tl.set_scrape(*slots[0], {.complete = 1000, .incomplete = 1000, .downloaded = 1000});
+			do_not_optimize(tl.scrape_max());
+		}));
+	}
+
+	{
+		tracker_list tl;
+		populate(tl, one_tier);
+		results.emplace_back(
+			"tracker_list: deprioritize_tracker, 300 trackers in a tier, 20 calls", analyze([&] {
+				for (int i = 0; i < 20; ++i)
+					tl.deprioritize_tracker(&*tl.begin());
+				do_not_optimize(tl.size());
+			}));
+	}
+
+	{
+		// no UDP tracker shares a hostname with an HTTP tracker, so the order
+		// never changes, and every UDP tracker is compared against every
+		// tracker before it in the tier
+		tracker_list tl;
+		populate(tl, make_entries(64, 1, true));
+		results.emplace_back(
+			"tracker_list: prioritize_udp_trackers, 64 trackers in a tier", analyze([&] {
+				tl.prioritize_udp_trackers();
+				do_not_optimize(tl.size());
+			}));
+	}
+}
+
+} // namespace tl_bench
+
 int main()
 try
 {
@@ -1004,6 +1204,7 @@ try
 	pl_bench::run(results);
 	ipf_bench::run(results);
 	merkle_bench::run(results);
+	tl_bench::run(results);
 
 	print_manifest(results);
 }
