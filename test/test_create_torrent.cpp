@@ -993,3 +993,38 @@ TORRENT_TEST(v2_only_file_sorting)
 		"12:piece layersde"
 		"e");
 }
+
+TORRENT_TEST(tracker_tiers)
+{
+	char const test_torrent[] = "d4:infod4:name6:foobar6:lengthi12345e"
+		"12:piece lengthi65536e6:pieces20:ababababababababababee";
+
+	lt::torrent_info info(test_torrent, lt::from_span);
+	lt::create_torrent t(info);
+	t.add_tracker("http://c.com/announce", 1);
+	t.add_tracker("http://b.com/announce", 0);
+	t.add_tracker("http://e.com/announce", 1);
+	t.add_tracker("http://a.com/announce", 0);
+	t.add_tracker("http://d.com/announce", 1);
+	// duplicates are ignored, even if they specify a different tier
+	t.add_tracker("http://c.com/announce", 0);
+	t.add_tracker("http://b.com/announce", 0);
+	t.add_tracker("", 0);
+
+	lt::entry const e = t.generate();
+	TEST_EQUAL(e["announce"].string(), "http://b.com/announce");
+
+	// torrent_info shuffles each tier, so inspect the generated entry
+	std::vector<std::vector<std::string>> const expected = {
+		{"http://b.com/announce", "http://a.com/announce"},
+		{"http://c.com/announce", "http://e.com/announce", "http://d.com/announce"},
+	};
+	auto const& tiers = e["announce-list"].list();
+	TEST_EQUAL(tiers.size(), expected.size());
+	for (std::size_t i = 0; i < std::min(tiers.size(), expected.size()); ++i)
+	{
+		std::vector<std::string> urls;
+		for (auto const& u : tiers[i].list()) urls.push_back(u.string());
+		TEST_CHECK(urls == expected[i]);
+	}
+}
