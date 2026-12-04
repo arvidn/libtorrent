@@ -54,6 +54,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 #include <functional>
 #include <memory>
+#include <set>
 
 using namespace std::placeholders;
 
@@ -666,7 +667,18 @@ namespace {
 
 		entry dict;
 
-		if (!m_urls.empty()) dict["announce"] = m_urls.front().first;
+		// the first instance of a URL wins, regardless of tier
+		std::vector<std::pair<std::string, int> const*> urls;
+		urls.reserve(m_urls.size());
+		{
+			std::set<string_view> seen;
+			for (auto const& u : m_urls)
+				if (seen.insert(u.first).second) urls.push_back(&u);
+		}
+		std::stable_sort(urls.begin(), urls.end()
+			, [](auto const* lhs, auto const* rhs) { return lhs->second < rhs->second; });
+
+		if (!urls.empty()) dict["announce"] = urls.front()->first;
 
 		if (!m_nodes.empty())
 		{
@@ -681,20 +693,20 @@ namespace {
 			}
 		}
 
-		if (m_urls.size() > 1)
+		if (urls.size() > 1)
 		{
 			entry::list_type trackers;
 			entry::list_type tier;
-			int current_tier = m_urls.front().second;
-			for (auto const& url : m_urls)
+			int current_tier = urls.front()->second;
+			for (auto const* url : urls)
 			{
-				if (url.second != current_tier)
+				if (url->second != current_tier)
 				{
-					current_tier = url.second;
+					current_tier = url->second;
 					trackers.emplace_back(std::move(tier));
 					tier.clear();
 				}
-				tier.emplace_back(url.first);
+				tier.emplace_back(url->first);
 			}
 			trackers.emplace_back(std::move(tier));
 			dict["announce-list"] = std::move(trackers);
@@ -939,15 +951,8 @@ namespace {
 	void create_torrent::add_tracker(string_view url, int const tier)
 	{
 		if (url.empty()) return;
-		using announce_entry = std::pair<std::string, int>;
-		auto const i = std::find_if(m_urls.begin(), m_urls.end()
-			, [&url](announce_entry const& ae) { return ae.first == url; });
-		if (i != m_urls.end()) return;
+		// deduplicating and ordering by tier is deferred to generate()
 		m_urls.emplace_back(url.to_string(), tier);
-
-		std::sort(m_urls.begin(), m_urls.end()
-			, [](announce_entry const& lhs, announce_entry const& rhs)
-			{ return lhs.second < rhs.second; });
 	}
 
 	void create_torrent::set_root_cert(string_view cert)
