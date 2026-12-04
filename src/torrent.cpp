@@ -2393,15 +2393,14 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		bool should_start_full_check = has_error_status;
 
-		// if we got a partial pieces bitfield, it means we were in the middle of
-		// checking this torrent. pick it up where we left off
+		// a partial pieces bitfield means we were in the middle of checking
+		// this torrent. hash jobs complete out of order, so a cleared bit may
+		// be a piece that was never checked
 		if (!has_error_status
 			&& m_add_torrent_params
 			&& !m_add_torrent_params->have_pieces.empty()
 			&& m_add_torrent_params->have_pieces.size() < m_torrent_file->num_pieces())
 		{
-			m_checking_piece = m_num_checked_pieces
-				= m_add_torrent_params->have_pieces.end_index();
 			should_start_full_check = true;
 		}
 
@@ -7861,15 +7860,13 @@ bool trigger_announce(aux::session_interface& ses,
 		// bit 1: set if we have verified the piece (in seed mode)
 		bool const is_checking = state() == torrent_status::checking_files;
 
-		// if we are checking, only save the have_pieces bitfield up to the piece
-		// we have actually checked. This allows us to resume the checking when we
-		// load this torrent up again. If we have not completed checking nor is
-		// currently checking, don't save any pieces from the have_pieces
-		// bitfield.
-		piece_index_t const max_piece
-			= is_checking ? m_num_checked_pieces
+		// while checking, keep the bitfield shorter than the torrent so
+		// loading it resumes the check. resume files pack the bitfield into
+		// whole bytes, so cut it at a byte boundary
+		piece_index_t const max_piece = is_checking
+			? piece_index_t((m_torrent_file->num_pieces() - 1) & ~7)
 			: m_files_checked ? m_torrent_file->end_piece()
-			: piece_index_t(0);
+							  : piece_index_t(0);
 
 		TORRENT_ASSERT(ret.have_pieces.empty());
 		if (max_piece > piece_index_t(0))

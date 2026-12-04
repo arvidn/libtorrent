@@ -1827,6 +1827,58 @@ TORRENT_TEST(unfinished_pieces_all_finished)
 	});
 }
 
+TORRENT_TEST(resume_interrupted_check)
+{
+	// save resume data from a paused, never-started check to avoid racing
+	// the hash thread
+	std::shared_ptr<torrent_info> ti;
+	std::vector<char> buf;
+	{
+		add_torrent_params p = generate_torrent(true, true);
+		ti = p.ti;
+		TEST_EQUAL(ti->num_pieces(), 10);
+		p.save_path = ".";
+		p.flags &= ~torrent_flags::auto_managed;
+		p.have_pieces.resize(9, true);
+		p.have_pieces.clear_bit(0_piece);
+
+		lt::session ses(settings());
+		torrent_handle h = ses.add_torrent(p);
+
+		torrent_status s = h.status();
+		for (int i = 0; i < 30 && s.state != torrent_status::checking_files; ++i)
+		{
+			std::this_thread::sleep_for(lt::milliseconds(100));
+			print_alerts(ses, "ses");
+			s = h.status();
+		}
+		TEST_EQUAL(s.state, torrent_status::checking_files);
+
+		h.save_resume_data();
+		auto const* ra = alert_cast<save_resume_data_alert>(
+			wait_for_alert(ses, save_resume_data_alert::alert_type));
+		TEST_CHECK(ra != nullptr);
+		if (!ra)
+			return;
+
+		buf = write_resume_data_buf(ra->params);
+	}
+
+	add_torrent_params atp = read_resume_data(buf);
+	TEST_EQUAL(atp.have_pieces.size(), 8);
+	TEST_EQUAL(atp.have_pieces.count(), 7);
+	TEST_CHECK(!atp.have_pieces[0_piece]);
+
+	atp.ti = ti;
+	atp.save_path = ".";
+	atp.flags &= ~torrent_flags::paused;
+
+	lt::session ses(settings());
+	torrent_handle h = ses.add_torrent(atp);
+	wait_for_seeding(ses, "ses");
+	TEST_EQUAL(h.status().state, torrent_status::seeding);
+}
+
 #if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
 // this test relies on (and tests) the disk I/O being asynchronous. Since the
 // posix_disk_io isn't, this test won't pass
