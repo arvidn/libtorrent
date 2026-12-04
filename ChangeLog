@@ -98,6 +98,7 @@
 
 2.0.17 not released
 
+	* fix use-after-free in http_connection
 	* improve detection of existing files
 	* fix piece picker bug when losing a partially downloaded piece
 	* fix edge cases with creating empty files when changing priority

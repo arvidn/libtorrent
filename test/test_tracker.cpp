@@ -558,6 +558,40 @@ TORRENT_TEST(udp_tracker_v6)
 	}
 }
 
+namespace {
+
+void test_udp_tracker_bad_port(char const* const url)
+{
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, test_listen_interface());
+	lt::session s(pack);
+
+	add_torrent_params addp = ::create_torrent(nullptr, "temporary", 16 * 1024, 13, false);
+	addp.trackers.push_back(url);
+	addp.flags &= ~torrent_flags::paused;
+	addp.flags &= ~torrent_flags::auto_managed;
+	addp.save_path = ".";
+	s.add_torrent(addp);
+
+	alert const* a = wait_for_alert(s, tracker_error_alert::alert_type, "s");
+	TEST_CHECK(a != nullptr);
+	if (auto const* te = alert_cast<tracker_error_alert>(a))
+		TEST_EQUAL(te->error, error_code(errors::invalid_port));
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(udp_tracker_missing_port) { test_udp_tracker_bad_port("udp://127.0.0.1/announce"); }
+
+TORRENT_TEST(udp_tracker_empty_port) { test_udp_tracker_bad_port("udp://127.0.0.1:/announce"); }
+
+TORRENT_TEST(udp_tracker_port_zero) { test_udp_tracker_bad_port("udp://127.0.0.1:0/announce"); }
+
+TORRENT_TEST(udp_tracker_port_out_of_range)
+{
+	test_udp_tracker_bad_port("udp://127.0.0.1:65536/announce");
+}
+
 TORRENT_TEST(http_peers)
 {
 	int const http_port = start_web_server();
