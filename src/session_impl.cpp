@@ -1635,6 +1635,49 @@ namespace {
 		}
 	}
 
+	namespace {
+
+	// all uTP streams share one UDP socket (along with DHT and UDP trackers)
+	// so the OS default receive buffer is easily overrun by a single fast
+	// peer. Below roughly this size, the window cap derived from it would
+	// drop below the 1 MiB uTP streams otherwise advertise.
+	constexpr int min_udp_recv_buffer_size = 1536 * 1024;
+
+	void set_udp_socket_buffer_size(
+		listen_socket_t& ls, aux::session_settings const& sett, error_code& ec)
+	{
+		auto& sock = ls.udp_sock->sock;
+		set_socket_buffer_size(sock, sett, ec);
+
+		error_code ignore;
+		udp::socket::receive_buffer_size current;
+		// recv_socket_buffer_size is sized for a single TCP peer, so for the
+		// shared UDP socket it may only raise the buffer. Best effort, Linux
+		// silently caps this at net.core.rmem_max
+		sock.get_option(current, ignore);
+		if (!ignore && current.value() < min_udp_recv_buffer_size)
+			sock.set_option(udp::socket::receive_buffer_size(min_udp_recv_buffer_size), ignore);
+
+		ignore.clear();
+		sock.get_option(current, ignore);
+		if (ignore || current.value() <= 0)
+		{
+			ls.max_utp_receive_window = std::numeric_limits<int>::max();
+			return;
+		}
+
+		// leave some headroom for DHT and tracker traffic. Linux reports twice
+		// the requested size. With stock limits this yields 212992 bytes, which
+		// has been measured not to cause drops even with the network thread
+		// sharing a core with the sender.
+#if defined __linux__
+		ls.max_utp_receive_window = current.value() / 2;
+#else
+		ls.max_utp_receive_window = current.value() / 4 * 3;
+#endif
+	}
+	} // anonymous namespace
+
 	std::shared_ptr<listen_socket_t> session_impl::setup_listener(
 		listen_endpoint_t const& lep, error_code& ec)
 	{
@@ -1984,7 +2027,7 @@ retry:
 		ret->device = lep.device;
 
 		error_code err;
-		set_socket_buffer_size(ret->udp_sock->sock, m_settings, err);
+		set_udp_socket_buffer_size(*ret, m_settings, err);
 		if (err)
 		{
 			if (m_alerts.should_post<udp_error_alert>())
@@ -6859,7 +6902,7 @@ retry:
 		for (auto const& l : m_listen_sockets)
 		{
 			error_code ec;
-			set_socket_buffer_size(l->udp_sock->sock, m_settings, ec);
+			set_udp_socket_buffer_size(*l, m_settings, ec);
 #ifndef TORRENT_DISABLE_LOGGING
 			if (ec && should_log())
 			{

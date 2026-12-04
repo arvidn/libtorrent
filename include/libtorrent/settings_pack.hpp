@@ -1526,7 +1526,9 @@ namespace aux {
 			// Note that uTP peers share a single UDP socket buffer for each of the
 			// ``listen_interfaces``, along with DHT and UDP tracker traffic.
 			// If the buffer size is too small for the combined traffic through the
-			// socket, packets may be dropped.
+			// socket, packets may be dropped. The UDP socket's receive buffer is
+			// never set lower than 1.5 MiB (subject to OS limits). The receive window advertised to uTP peers
+			// is capped based on the UDP socket's actual receive buffer size.
 			recv_socket_buffer_size,
 			send_socket_buffer_size,
 
