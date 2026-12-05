@@ -7,6 +7,7 @@
 
 2.1.3 released
 
+	* lower the default uTP receive window to the default UDP socket buffer size
 	* fix signed overflow on a web seed Retry-After header larger than a week
 	* apply the IP filter to WebRTC peers
 	* fix pread_disk_io use-after-free when a cached piece is evicted while another thread flushes it
