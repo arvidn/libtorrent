@@ -23,9 +23,6 @@ namespace aux {
 
 // expects the range to be in big-endian byte order
 TORRENT_EXTRA_EXPORT int count_leading_zeros(span<std::uint32_t const> buf);
-
-// expects the range to be in big-endian byte order
-TORRENT_EXTRA_EXPORT int count_trailing_ones(span<std::uint32_t const> buf);
 }}
 
 #endif // TORRENT_FFS_HPP_INCLUDE
