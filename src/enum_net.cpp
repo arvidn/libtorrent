@@ -181,7 +181,7 @@ namespace {
 	{
 		if (sin->sa_family == AF_INET || assume_family == AF_INET)
 			return inaddr_to_address(&reinterpret_cast<sockaddr_in const*>(sin)->sin_addr
-				, sockaddr_len(sin) - int(offsetof(sockaddr, sa_data)));
+				, sockaddr_len(sin) - int(offsetof(sockaddr_in, sin_addr)));
 		else if (sin->sa_family == AF_INET6 || assume_family == AF_INET6)
 		{
 			auto saddr = reinterpret_cast<sockaddr_in6 const*>(sin);
@@ -498,12 +498,14 @@ namespace {
 #endif // TORRENT_USE_NETLINK
 #endif // !BUILD_SIMULATOR
 
+} // anonymous namespace
+
 #if TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
 #ifdef TORRENT_OS2
 int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 #endif
 
-	bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
+	bool parse_sysctl_route(rt_msghdr* rtm, ip_route& route)
 	{
 		sockaddr* rti_info[RTAX_MAX];
 		auto* sa = reinterpret_cast<sockaddr*>(rtm + 1);
@@ -516,30 +518,46 @@ int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldl
 			}
 			rti_info[i] = sa;
 
-#define ROUNDUP(a) \
-	((a) > 0 ? (1 + (((a) - 1) | (sizeof(long) - 1))) : sizeof(long))
-
-			sa = reinterpret_cast<sockaddr*>(reinterpret_cast<char*>(sa) + ROUNDUP(sa->sa_len));
-
-#undef ROUNDUP
+#ifdef __APPLE__
+			// Darwin routing messages align sockaddrs to 32 bits, including on LP64.
+			constexpr int alignment = 4;
+#else
+			constexpr int alignment = sizeof(long);
+#endif
+			int const size = sa->sa_len ? (sa->sa_len + alignment - 1) & ~(alignment - 1) : alignment;
+			sa = reinterpret_cast<sockaddr*>(reinterpret_cast<char*>(sa) + size);
 		}
 
 		sa = rti_info[RTAX_GATEWAY];
 		if (sa == nullptr
 			|| rti_info[RTAX_DST] == nullptr
-			|| rti_info[RTAX_NETMASK] == nullptr
-			|| !valid_addr_family(sa->sa_family))
+			|| rti_info[RTAX_NETMASK] == nullptr)
 			return false;
 
-		rt_info->gateway = sockaddr_to_address(rti_info[RTAX_GATEWAY]);
-		rt_info->destination = sockaddr_to_address(rti_info[RTAX_DST]);
-		rt_info->netmask = sockaddr_to_address(rti_info[RTAX_NETMASK]
-			, rt_info->destination.is_v4() ? AF_INET : AF_INET6);
-		if_indextoname(rtm->rtm_index, rt_info->name);
-		if (rti_info[RTAX_IFA]) rt_info->source_hint = sockaddr_to_address(rti_info[RTAX_IFA]);
+		if (!valid_addr_family(sa->sa_family))
+		{
+#ifdef __APPLE__
+			// IPv4 interface routes have a link-layer gateway and no next-hop IP.
+			// Exclude scoped defaults, host/neighbor entries and unusable routes.
+			constexpr int route_flags = RTF_UP | RTF_HOST | RTF_REJECT | RTF_BLACKHOLE | RTF_IFSCOPE;
+			if (sa->sa_family != AF_LINK || rti_info[RTAX_DST]->sa_family != AF_INET
+				|| (rtm->rtm_flags & route_flags) != RTF_UP)
+#endif
+				return false;
+		}
+
+		route.gateway = sockaddr_to_address(rti_info[RTAX_GATEWAY]);
+		route.destination = sockaddr_to_address(rti_info[RTAX_DST]);
+		route.netmask = sockaddr_to_address(rti_info[RTAX_NETMASK]
+			, route.destination.is_v4() ? AF_INET : AF_INET6);
+		if_indextoname(rtm->rtm_index, route.name);
+		if (rti_info[RTAX_IFA]) route.source_hint = sockaddr_to_address(rti_info[RTAX_IFA]);
 		return true;
 	}
+
 #endif
+
+namespace {
 
 #if TORRENT_USE_IFADDRS && !defined TORRENT_BUILD_SIMULATOR
 	bool iface_from_ifaddrs(ifaddrs *ifa, ip_interface &rv)
@@ -1232,7 +1250,7 @@ int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldl
 		}
 
 		ip_route r;
-		if (parse_route(s, rtm, &r)) ret.push_back(r);
+		if (parse_sysctl_route(rtm, r)) ret.push_back(r);
 	}
 #elif TORRENT_USE_GETIPFORWARDTABLE
 /*
