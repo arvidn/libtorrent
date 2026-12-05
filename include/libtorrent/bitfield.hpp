@@ -155,9 +155,6 @@ namespace libtorrent {
 		// returns the index of the first set bit in the bitfield, i.e. 1 bit.
 		int find_first_set() const noexcept;
 
-		// returns the index to the last cleared bit in the bitfield, i.e. 0 bit.
-		int find_last_clear() const noexcept;
-
 		bool operator==(lt::bitfield const& rhs) const;
 
 		// internal
