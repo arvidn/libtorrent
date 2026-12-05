@@ -652,7 +652,7 @@ if (ANDROID)
 endif()
 
 if (APPLE)
-	# for ip_notifier
+	# for ip_notifier and the system trust settings
 	target_link_libraries(torrent-rasterbar PRIVATE "-framework CoreFoundation" "-framework SystemConfiguration" "-framework Security")
 endif()
 
