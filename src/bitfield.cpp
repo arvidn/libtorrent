@@ -211,12 +211,24 @@ namespace libtorrent {
 		int const num = num_words();
 		if (num == 0) return - 1;
 		int const size = this->size();
-		std::uint32_t const mask = 0xffffffff << (32 - (size & 31));
+		// how many bits of the bitfield live in the last word. This is 32 when
+		// the size is an even multiple of the word size
+		int const last_word_bits = size - (num - 1) * 32;
+		// a set bit in this mask marks a bit that's part of the bitfield. The
+		// bits past the end are always clear (see clear_trailing_bits())
+		std::uint32_t const mask =
+			last_word_bits == 32 ? 0xffffffff : 0xffffffff << (32 - last_word_bits);
+		// a set bit in "last" is a clear bit of the bitfield
 		std::uint32_t const last = m_buf[num] ^ aux::host_to_network(mask);
-		int const ext = aux::count_trailing_ones(~last) - (31 - (size % 32));
-		return last != 0
-			? (num - 1) * 32 + ext
-			: size - (aux::count_trailing_ones({&m_buf[1], num - 1}) + ext);
+		if (last != 0)
+		{
+			// bits are stored most significant first, so the least significant
+			// set bit in "last" is the highest index clear bit of the last word
+			return (num - 1) * 32 + 31 - aux::count_trailing_ones(~last);
+		}
+		// the last word is all set, so keep counting set bits backwards through
+		// the preceding words. This is -1 when every bit is set
+		return size - last_word_bits - 1 - aux::count_trailing_ones({&m_buf[1], num - 1});
 	}
 
 	static_assert(std::is_nothrow_move_constructible<bitfield>::value

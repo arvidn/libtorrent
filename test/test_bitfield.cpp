@@ -361,6 +361,38 @@ TORRENT_TEST(find_last_clear_misc)
 	TEST_EQUAL(test4.find_last_clear(), 91);
 }
 
+TORRENT_TEST(find_last_clear_single_bit)
+{
+	// with a single clear bit, that bit is the last clear one, wherever it is.
+	// This includes every position of the last (possibly partial) word, and
+	// sizes that are an even multiple of the word size
+	for (int const num_bits : {32, 64, 100, 123, 128, 1000})
+	{
+		for (int i = 0; i < num_bits; ++i)
+		{
+			bitfield test1(num_bits, true);
+			test1.clear_bit(i);
+			TEST_EQUAL(test1.find_last_clear(), i);
+		}
+
+		bitfield test2(num_bits, true);
+		TEST_EQUAL(test2.find_last_clear(), -1);
+	}
+}
+
+TORRENT_TEST(find_last_clear_word_boundary)
+{
+	bitfield test1(64, true);
+	test1.clear_bit(31);
+	test1.clear_bit(32);
+	TEST_EQUAL(test1.find_last_clear(), 32);
+
+	bitfield test2(96, true);
+	test2.clear_bit(64);
+	test2.clear_bit(95);
+	TEST_EQUAL(test2.find_last_clear(), 95);
+}
+
 TORRENT_TEST(not_initialized)
 {
 	// check a not initialized empty bitfield
