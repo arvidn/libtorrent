@@ -156,7 +156,7 @@ rule linking ( properties * )
 		|| <target-os>iphone in $(properties)
 	{
 		# for ip_notifier
-		result += <framework>CoreFoundation <framework>SystemConfiguration ;
+		result += <framework>CoreFoundation <framework>SystemConfiguration <framework>Security ;
 	}
 
 	if <target-os>iphone in $(properties)
