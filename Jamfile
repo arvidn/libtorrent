@@ -155,8 +155,8 @@ rule linking ( properties * )
 	if <target-os>darwin in $(properties)
 		|| <target-os>iphone in $(properties)
 	{
-		# for ip_notifier
-		result += <framework>CoreFoundation <framework>SystemConfiguration ;
+		# for ip_notifier and the system trust settings
+		result += <framework>CoreFoundation <framework>SystemConfiguration <framework>Security ;
 	}
 
 	if <target-os>iphone in $(properties)
