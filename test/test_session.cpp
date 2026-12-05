@@ -434,6 +434,9 @@ auto const count_dht_inits = [](session& ses)
 				std::string const msg = a->message();
 				if (msg.find("starting DHT, running: ") != std::string::npos)
 					count++;
+				// the number of system trust anchors varies by machine
+				if (msg.find("SSL trust anchor") != std::string::npos)
+					continue;
 			}
 			num--;
 		}
@@ -553,6 +556,9 @@ TORRENT_TEST(reopen_network_sockets)
 				// natpmp
 				if (msg.find("add-mapping: proto:") != std::string::npos)
 					count_portmap++;
+				// the number of system trust anchors varies by machine
+				if (msg.find("SSL trust anchor") != std::string::npos)
+					continue;
 				num--;
 			}
 			if (num <= 0)

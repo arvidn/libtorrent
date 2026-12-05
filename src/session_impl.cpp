@@ -167,7 +167,100 @@ namespace {
 #ifdef TORRENT_WINDOWS
 #include <wincrypt.h>
 #endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <Security/SecTrustSettings.h>
+#include <Security/SecCertificate.h>
+#include <Security/SecPolicy.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/x509v3.h>
+#endif
+#endif
 #endif // TORRENT_USE_OPENSSL
+
+#if defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX
+namespace {
+
+	enum class trust_result { trusted, denied, unspecified };
+
+	// evaluate a certificate's admin/user trust settings for the SSL policy,
+	// modeling certificate-transparency-go's x509/root_cgo_darwin.go
+	trust_result ssl_trust_result(SecCertificateRef cert)
+	{
+		CFArrayRef settings = nullptr;
+		// user trust settings overrule admin trust settings
+		if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainUser, &settings)
+			!= errSecSuccess || settings == nullptr)
+		{
+			if (settings != nullptr) CFRelease(settings);
+			settings = nullptr;
+			if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainAdmin, &settings)
+				!= errSecSuccess || settings == nullptr)
+			{
+				if (settings != nullptr) CFRelease(settings);
+				return trust_result::unspecified;
+			}
+		}
+		auto const release_settings = libtorrent::aux::scope_end([&] { CFRelease(settings); });
+
+		// an empty settings array means "always trust this certificate"
+		if (CFArrayGetCount(settings) == 0)
+			return trust_result::trusted;
+
+		trust_result result = trust_result::unspecified;
+		CFIndex const num_settings = CFArrayGetCount(settings);
+		for (CFIndex i = 0; i < num_settings; ++i)
+		{
+			CFTypeRef const entry = CFArrayGetValueAtIndex(settings, i);
+			if (entry == nullptr || CFGetTypeID(entry) != CFDictionaryGetTypeID())
+				continue;
+			auto const dict = static_cast<CFDictionaryRef>(entry);
+			// skip settings constrained to a non-SSL policy
+			CFTypeRef policy_value = nullptr;
+			if (CFDictionaryGetValueIfPresent(dict, kSecTrustSettingsPolicy, &policy_value)
+				&& policy_value != nullptr)
+			{
+				if (CFGetTypeID(policy_value) != SecPolicyGetTypeID()) continue;
+				auto const policy = static_cast<SecPolicyRef>(const_cast<void*>(policy_value));
+				CFDictionaryRef const props = SecPolicyCopyProperties(policy);
+				auto const release_props = libtorrent::aux::scope_end([&] { if (props != nullptr) CFRelease(props); });
+				CFTypeRef const oid = props != nullptr
+					? CFDictionaryGetValue(props, kSecPolicyOid) : nullptr;
+				if (oid == nullptr || !CFEqual(oid, kSecPolicyAppleSSL)) continue;
+			}
+			// skip settings restricted to a hostname
+			if (CFDictionaryContainsKey(dict, kSecTrustSettingsPolicyString))
+				continue;
+
+			// a missing result key defaults to TrustRoot; a malformed entry
+			// is skipped rather than trusted
+			int value = kSecTrustSettingsResultTrustRoot;
+			CFTypeRef const value_ref = CFDictionaryGetValue(dict, kSecTrustSettingsResult);
+			if (value_ref != nullptr)
+			{
+				if (CFGetTypeID(value_ref) != CFNumberGetTypeID()
+					|| !CFNumberGetValue(static_cast<CFNumberRef>(value_ref), kCFNumberIntType, &value))
+					continue;
+			}
+			if (value == kSecTrustSettingsResultTrustRoot
+				|| value == kSecTrustSettingsResultTrustAsRoot)
+			{
+				result = trust_result::trusted;
+				break;
+			}
+			if (value == kSecTrustSettingsResultDeny)
+			{
+				result = trust_result::denied;
+				break;
+			}
+			// Unspecified or Invalid: keep looking
+		}
+		return result;
+	}
+}
+#endif // TORRENT_USE_OPENSSL && __APPLE__ && TARGET_OS_OSX
 
 #ifdef TORRENT_WINDOWS
 // for ERROR_SEM_TIMEOUT
@@ -606,6 +699,8 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 
 #if TORRENT_USE_SSL
 		error_code ec;
+		// on macOS, these paths may re-add roots that were distrusted in the
+		// system trust settings. Kept for SSL_CERT_FILE/SSL_CERT_DIR support
 		m_ssl_ctx.set_default_verify_paths(ec);
 #ifndef TORRENT_DISABLE_LOGGING
 		if (ec) session_log("SSL set_default verify_paths failed: %s", ec.message().c_str());
@@ -640,16 +735,102 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 		SSL_CTX_set_cert_store(ssl_ctx, store);
 #endif
 #ifdef __APPLE__
-		m_ssl_ctx.load_verify_file("/etc/ssl/cert.pem", ec);
+		bool load_cert_bundle = true;
+#if defined TORRENT_USE_OPENSSL && TARGET_OS_OSX
+		// load certificates from the macOS system trust settings, mirroring
+		// the Windows system certificate store loading above. /etc/ssl/cert.pem
+		// is a static subset of the system roots and may lack recently added CAs
+		{
+			X509_STORE* const store = SSL_CTX_get_cert_store(m_ssl_ctx.native_handle());
+			int num_added = 0;
+			for (auto const domain : {kSecTrustSettingsDomainSystem
+				, kSecTrustSettingsDomainAdmin, kSecTrustSettingsDomainUser})
+			{
+				CFArrayRef certs = nullptr;
+				// this is best effort
+				if (SecTrustSettingsCopyCertificates(domain, &certs) != errSecSuccess
+					|| certs == nullptr)
+					continue;
+				auto const release_certs = aux::scope_end([&] { CFRelease(certs); });
+				CFIndex const num_certs = CFArrayGetCount(certs);
+				// /etc/ssl/cert.pem is a stale copy of the system roots, and would
+				// re-add ones distrusted in the admin or user trust settings
+				if (domain == kSecTrustSettingsDomainSystem && num_certs > 0)
+					load_cert_bundle = false;
+				for (CFIndex i = 0; i < num_certs; ++i)
+				{
+					auto const cert = static_cast<SecCertificateRef>(
+						const_cast<void*>(CFArrayGetValueAtIndex(certs, i)));
+					if (cert == nullptr) continue;
+
+					// system anchors are trusted unless overruled by admin/user
+					// settings; other domains require a positive trust decision
+					trust_result const trust = ssl_trust_result(cert);
+					bool const trusted = domain == kSecTrustSettingsDomainSystem
+						? trust != trust_result::denied
+						: trust == trust_result::trusted;
+					if (!trusted) continue;
+
+					CFDataRef const der = SecCertificateCopyData(cert);
+					if (der == nullptr) continue;
+					auto const release_der = aux::scope_end([&] { CFRelease(der); });
+					unsigned char const* cert_ptr = CFDataGetBytePtr(der);
+					std::unique_ptr<X509, decltype(&X509_free)> const x509(
+						d2i_X509(nullptr, &cert_ptr, static_cast<long>(CFDataGetLength(der)))
+						, &X509_free);
+					// this is best effort
+					if (!x509) continue;
+					// OpenSSL only accepts self-signed certificates as roots, since we
+					// don't set X509_V_FLAG_PARTIAL_CHAIN
+					if (!(X509_get_extension_flags(x509.get()) & EXFLAG_SS)) continue;
+					if (X509_STORE_add_cert(store, x509.get()) != 1) continue;
+					++num_added;
 #ifndef TORRENT_DISABLE_LOGGING
-		if (ec) session_log("SSL load_verify_file failed: %s", ec.message().c_str());
+					// to verify, compare against the (SHA-1) trustList keys of
+					// `security trust-settings-export -s|-d <file>` for the system
+					// and admin domains, or with neither flag for the user domain
+					if (!should_log()) continue;
+					std::array<unsigned char, EVP_MAX_MD_SIZE> md{};
+					unsigned int md_len = 0;
+					std::array<char, 256> subject{};
+					if (X509_digest(x509.get(), EVP_sha1(), md.data(), &md_len) != 1
+						|| X509_NAME_oneline(X509_get_subject_name(x509.get())
+							, subject.data(), int(subject.size())) == nullptr)
+						continue;
+					char const* const domain_name
+						= domain == kSecTrustSettingsDomainSystem ? "system"
+						: domain == kSecTrustSettingsDomainAdmin ? "admin"
+						: "user";
+					session_log("SSL trust anchor [%s] %s %s", domain_name
+						, aux::to_hex({reinterpret_cast<char const*>(md.data())
+							, int(md_len)}).c_str()
+						, subject.data());
 #endif
-		ec.clear();
-		m_ssl_ctx.add_verify_path("/etc/ssl/certs", ec);
+				}
+			}
+			// the same certificate may appear in more than one domain; don't
+			// leave stale errors in the OpenSSL error queue
+			ERR_clear_error();
 #ifndef TORRENT_DISABLE_LOGGING
-		if (ec) session_log("SSL add_verify_path failed: %s", ec.message().c_str());
+			session_log("SSL loaded %d certificates from system trust settings", num_added);
+#else
+			TORRENT_UNUSED(num_added);
 #endif
-		ec.clear();
+		}
+#endif // TORRENT_USE_OPENSSL && TARGET_OS_OSX
+		if (load_cert_bundle)
+		{
+			m_ssl_ctx.load_verify_file("/etc/ssl/cert.pem", ec);
+#ifndef TORRENT_DISABLE_LOGGING
+			if (ec) session_log("SSL load_verify_file failed: %s", ec.message().c_str());
+#endif
+			ec.clear();
+			m_ssl_ctx.add_verify_path("/etc/ssl/certs", ec);
+#ifndef TORRENT_DISABLE_LOGGING
+			if (ec) session_log("SSL add_verify_path failed: %s", ec.message().c_str());
+#endif
+			ec.clear();
+		}
 #endif // __APPLE__
 #ifdef __linux__
 		// Debian, Ubuntu, Alpine, openSUSE
