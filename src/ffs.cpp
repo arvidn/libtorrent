@@ -36,23 +36,4 @@ int count_leading_zeros(span<std::uint32_t const> buf)
 
 	return num * 32;
 }
-
-int count_trailing_ones(span<std::uint32_t const> buf)
-{
-	auto const num = int(buf.size());
-	std::uint32_t const* ptr = buf.data();
-
-	TORRENT_ASSERT(num >= 0);
-	TORRENT_ASSERT(ptr != nullptr);
-
-	for (int i = num - 1; i >= 0; i--)
-	{
-		std::uint32_t const v = aux::network_to_host(ptr[i]);
-		if (v == 0xffffffff)
-			continue;
-		return (num - i - 1) * 32 + std::countr_one(v);
-	}
-
-	return num * 32;
-}
 }}
