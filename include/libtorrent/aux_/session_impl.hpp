@@ -861,6 +861,7 @@ namespace aux {
 			void update_privileged_ports();
 			void update_auto_sequential();
 			void update_max_failcount();
+			void update_http2_tracker_idle_timeout();
 			void update_resolver_cache_timeout();
 
 			void update_ip_notifier();

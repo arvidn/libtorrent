@@ -173,6 +173,13 @@ ED25519_SOURCE = \
   hasher512.cpp \
 
 EXTRA_DIST = \
+  cmake/Modules/FindNGHTTP2.cmake \
+  src/http2_session.cpp src/http2_tls.cpp src/http2_tracker.cpp \
+  src/http2_tracker.hpp src/nghttp2_compat.hpp \
+  include/libtorrent/aux_/http2_session.hpp \
+  include/libtorrent/aux_/http2_tls.hpp \
+  simulation/http2_tracker_server.hpp \
+  simulation/test_http2_tracker.cpp \
   Jamfile \
   Jamroot.jam \
   project-config.jam \
