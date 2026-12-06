@@ -46,6 +46,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/aux_/win_util.hpp"
 #endif
 
+#include <algorithm>
 #include <functional>
 #include <cstdlib> // for wcstombscstombs
 #include <cerrno>
@@ -505,6 +506,22 @@ namespace {
 int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 #endif
 
+	// sockaddrs in routing messages are padded to a kernel-defined boundary,
+	// unrelated to the C alignment of sockaddr. A zero sa_len still occupies
+	// one padding unit
+#if defined __APPLE__
+	constexpr std::size_t rt_sa_align = 4;
+#elif defined __NetBSD__
+	constexpr std::size_t rt_sa_align = 8;
+#else
+	constexpr std::size_t rt_sa_align = sizeof(long);
+#endif
+
+	constexpr std::size_t rt_sa_size(std::size_t const len)
+	{
+		return (std::max(len, std::size_t{1}) + rt_sa_align - 1) & ~(rt_sa_align - 1);
+	}
+
 	bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 	{
 		sockaddr* rti_info[RTAX_MAX];
@@ -517,13 +534,7 @@ int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldl
 				continue;
 			}
 			rti_info[i] = sa;
-
-#define ROUNDUP(a) \
-	((a) > 0 ? (1 + (((a) - 1) | (sizeof(long) - 1))) : sizeof(long))
-
-			sa = reinterpret_cast<sockaddr*>(reinterpret_cast<char*>(sa) + ROUNDUP(sa->sa_len));
-
-#undef ROUNDUP
+			sa = reinterpret_cast<sockaddr*>(reinterpret_cast<char*>(sa) + rt_sa_size(sa->sa_len));
 		}
 
 		sa = rti_info[RTAX_GATEWAY];
