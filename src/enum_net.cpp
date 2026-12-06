@@ -192,26 +192,34 @@ namespace {
 	}
 
 #if !TORRENT_USE_NETLINK
-	int sockaddr_len(sockaddr const* sin)
+	int sockaddr_len(sockaddr const* sin, int const family)
 	{
 #if TORRENT_HAS_SALEN
+		TORRENT_UNUSED(family);
 		return sin->sa_len;
 #else
-		return sin->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+		TORRENT_UNUSED(sin);
+		return family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
 #endif
 	}
 
 	address sockaddr_to_address(sockaddr const* sin, int assume_family = -1)
 	{
-		if (sin->sa_family == AF_INET || assume_family == AF_INET)
+		// netmasks in routing messages may have a truncated sa_len, covering
+		// only the non-zero bytes of the mask. Their sa_family is not reliable
+		// either, so the caller's family takes precedence
+		int const family = assume_family != -1 ? assume_family : sin->sa_family;
+		if (family == AF_INET)
 			return inaddr_to_address(&reinterpret_cast<sockaddr_in const*>(sin)->sin_addr
-				, sockaddr_len(sin) - int(offsetof(sockaddr, sa_data)));
-		else if (sin->sa_family == AF_INET6 || assume_family == AF_INET6)
+				, sockaddr_len(sin, family) - int(offsetof(sockaddr_in, sin_addr)));
+		else if (family == AF_INET6)
 		{
-			auto saddr = reinterpret_cast<sockaddr_in6 const*>(sin);
+			auto const* saddr = reinterpret_cast<sockaddr_in6 const*>(sin);
+			int const len = sockaddr_len(sin, family);
 			auto ret = inaddr6_to_address(&saddr->sin6_addr
-				, sockaddr_len(sin) - int(offsetof(sockaddr, sa_data)));
-			ret.scope_id(saddr->sin6_scope_id);
+				, len - int(offsetof(sockaddr_in6, sin6_addr)));
+			if (len >= int(offsetof(sockaddr_in6, sin6_scope_id) + sizeof(saddr->sin6_scope_id)))
+				ret.scope_id(saddr->sin6_scope_id);
 			return ret;
 		}
 		return address();
@@ -521,6 +529,10 @@ int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldl
 	{
 		return (std::max(len, std::size_t{1}) + rt_sa_align - 1) & ~(rt_sa_align - 1);
 	}
+
+	static_assert(rt_sa_size(0) == rt_sa_align, "zero-length sockaddr must occupy one unit");
+	static_assert(rt_sa_size(sizeof(sockaddr_in)) == sizeof(sockaddr_in), "sockaddr_in needs no padding");
+	static_assert(rt_sa_size(28) == (rt_sa_align == 4 ? 28 : 32), "sockaddr_in6 padding");
 
 	bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 	{
