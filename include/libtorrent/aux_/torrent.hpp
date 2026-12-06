@@ -1703,6 +1703,11 @@ namespace libtorrent::aux {
 		// the number of pieces we completed the check of
 		piece_index_t m_num_checked_pieces{0};
 
+		// pieces with an outstanding hash job while checking. Jobs may complete
+		// out of order, so pieces below m_checking_piece aren't necessarily
+		// checked
+		typed_bitfield<piece_index_t> m_hashing_pieces;
+
 		// bumped every time the picker is reset for a fresh check
 		// (force_recheck(), handle_inconsistent_hashes()). in-flight disk
 		// job completions capture this at dispatch time; a mismatch at

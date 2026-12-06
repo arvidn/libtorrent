@@ -27,6 +27,10 @@ see LICENSE file.
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/aux_/open_mode.hpp"
 #include "libtorrent/load_torrent.hpp"
+#include "libtorrent/read_resume_data.hpp"
+#include "libtorrent/write_resume_data.hpp"
+
+#include <thread>
 
 namespace {
 
@@ -510,6 +514,84 @@ TORRENT_TEST(recreated_picker_pad_bytes)
 	TEST_EQUAL(st.total_wanted, 3000);
 	TEST_EQUAL(st.total_wanted_done, 3000);
 	TEST_CHECK(st.is_finished);
+
+	remove_all(test_dir, ec);
+}
+
+// resume data saved while checking stores the have-bitfield as a byte string.
+// If its bit count isn't a multiple of 8 it grows when read back, and the pad
+// bits claim unchecked pieces are missing
+TORRENT_TEST_DISK_IO(resume_partial_check)
+{
+	using namespace lt;
+	using namespace std::chrono_literals;
+
+	static char const* const test_dir = "test_torrent_dir_partial_check";
+	int const piece_size = 0x4000;
+	int const num_pieces = 20;
+	static std::array<int const, 1> const file_sizes{{num_pieces * piece_size}};
+
+	auto fs = create_random_files(test_dir, file_sizes);
+
+	error_code ec;
+	lt::create_torrent ct(std::move(fs), piece_size);
+	set_piece_hashes(ct, ".", ec);
+	TEST_CHECK(!ec);
+
+	std::vector<char> buf;
+	bencode(std::back_inserter(buf), ct.generate());
+	add_torrent_params p = load_torrent_buffer(buf);
+	TEST_EQUAL(p.ti->num_pieces(), num_pieces);
+	p.save_path = ".";
+
+	std::vector<char> resume_buf;
+	{
+		lt::session_params sp(settings());
+		sp.disk_io_constructor = disk_io;
+		session ses(sp);
+		add_torrent_params atp = p;
+		// paused, to stop the check at exactly 13 pieces
+		atp.have_pieces.resize(13, true);
+		atp.flags |= torrent_flags::paused;
+		atp.flags &= ~torrent_flags::auto_managed;
+		torrent_handle h = ses.add_torrent(atp, ec);
+		TEST_CHECK(!ec);
+
+		for (int i = 0; i < 100; ++i)
+		{
+			if (h.status({}).state == torrent_status::checking_files)
+				break;
+			std::this_thread::sleep_for(50ms);
+		}
+		TEST_EQUAL(h.status({}).state, torrent_status::checking_files);
+
+		h.save_resume_data(torrent_handle::save_info_dict);
+		alert const* a = wait_for_alert(
+			ses, save_resume_data_alert::alert_type, "save resume", pop_alerts::pop_all, 10s);
+		TEST_CHECK(a);
+		if (a == nullptr)
+			return;
+		auto const& rd = alert_cast<save_resume_data_alert>(a)->params;
+		TEST_EQUAL(rd.have_pieces.size(), 8);
+		resume_buf = write_resume_data_buf(rd);
+	}
+
+	add_torrent_params atp = read_resume_data(resume_buf, ec);
+	TEST_CHECK(!ec);
+	TEST_EQUAL(atp.have_pieces.size(), 8);
+	atp.save_path = ".";
+	atp.flags &= ~torrent_flags::paused;
+
+	{
+		lt::session_params sp(settings());
+		sp.disk_io_constructor = disk_io;
+		session ses(sp);
+		torrent_handle h = ses.add_torrent(atp, ec);
+		TEST_CHECK(!ec);
+		TEST_CHECK(wait_for_alert(
+			ses, torrent_checked_alert::alert_type, "check", pop_alerts::pop_all, 30s));
+		TEST_CHECK(h.status({}).is_seeding);
+	}
 
 	remove_all(test_dir, ec);
 }

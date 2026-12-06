@@ -2630,6 +2630,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			m_progress_ppm = 0;
 			m_checking_piece = piece_index_t(0);
 			m_num_checked_pieces = piece_index_t(0);
+			m_hashing_pieces.clear();
 
 #ifndef TORRENT_DISABLE_LOGGING
 			debug_log("on_force_recheck: starting from 0");
@@ -2673,6 +2674,9 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		std::uint8_t const gen = m_picker_generation;
 
+		if (m_hashing_pieces.size() != m_torrent_file->num_pieces())
+			m_hashing_pieces.resize(m_torrent_file->num_pieces(), false);
+
 		for (int i = 0; i < num_outstanding; ++i)
 		{
 			if (has_picker())
@@ -2700,6 +2704,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			// completion handler inline, before this call even returns.
 			piece_index_t const piece = m_checking_piece;
 			++m_checking_piece;
+			m_hashing_pieces.set_bit(piece);
 
 			span<sha256_hash> v2_span(hashes);
 			m_ses.disk_thread().async_hash(m_storage,
@@ -2743,6 +2748,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		state_updated();
 
+		if (piece < m_hashing_pieces.end_index())
+			m_hashing_pieces.clear_bit(piece);
 		++m_num_checked_pieces;
 
 		if (error)
@@ -2912,6 +2919,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			// completion handler inline, before this call even returns.
 			piece_index_t const next_piece = m_checking_piece;
 			++m_checking_piece;
+			m_hashing_pieces.set_bit(next_piece);
 
 			span<sha256_hash> v2_span(block_hashes);
 			m_ses.disk_thread().async_hash(m_storage,
@@ -2959,6 +2967,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// reset the checking state
 		m_checking_piece = piece_index_t(0);
 		m_num_checked_pieces = piece_index_t(0);
+		m_hashing_pieces.clear();
 	}
 	catch (...) { handle_exception(); }
 
@@ -7865,11 +7874,16 @@ bool trigger_announce(aux::session_interface& ses,
 		// we have actually checked. This allows us to resume the checking when we
 		// load this torrent up again. If we have not completed checking nor is
 		// currently checking, don't save any pieces from the have_pieces
-		// bitfield.
-		piece_index_t const max_piece
-			= is_checking ? m_num_checked_pieces
-			: m_files_checked ? m_torrent_file->end_piece()
-			: piece_index_t(0);
+		// bitfield. The checked count is rounded down to whole bytes, since the
+		// bitfield is saved as a byte string and pad bits would read back as
+		// checked pieces we don't have.
+		int const first_hashing = m_hashing_pieces.find_first_set();
+		int const num_checked = first_hashing < 0
+			? static_cast<int>(m_checking_piece)
+			: std::min(first_hashing, static_cast<int>(m_checking_piece));
+		piece_index_t const max_piece = is_checking ? piece_index_t(num_checked - num_checked % 8)
+			: m_files_checked						? m_torrent_file->end_piece()
+													: piece_index_t(0);
 
 		TORRENT_ASSERT(ret.have_pieces.empty());
 		if (max_piece > piece_index_t(0))
