@@ -1249,6 +1249,10 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		m_picker.reset();
 		m_hash_picker.reset();
 		m_file_progress.clear();
+		// the picker held the result of the check so far
+		m_checking_piece = piece_index_t(0);
+		m_num_checked_pieces = piece_index_t(0);
+		m_hashing_pieces.clear();
 		set_have_all(false);
 		update_gauge();
 		pause();
@@ -2630,6 +2634,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			m_progress_ppm = 0;
 			m_checking_piece = piece_index_t(0);
 			m_num_checked_pieces = piece_index_t(0);
+			m_hashing_pieces.clear();
 
 #ifndef TORRENT_DISABLE_LOGGING
 			debug_log("on_force_recheck: starting from 0");
@@ -2672,6 +2677,10 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		}
 
 		std::uint8_t const gen = m_picker_generation;
+		std::uint8_t const checking_gen = m_checking_generation;
+
+		if (m_hashing_pieces.size() != m_torrent_file->num_pieces())
+			m_hashing_pieces.resize(m_torrent_file->num_pieces(), false);
 
 		for (int i = 0; i < num_outstanding; ++i)
 		{
@@ -2700,15 +2709,16 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			// completion handler inline, before this call even returns.
 			piece_index_t const piece = m_checking_piece;
 			++m_checking_piece;
+			m_hashing_pieces.set_bit(piece);
 
 			span<sha256_hash> v2_span(hashes);
 			m_ses.disk_thread().async_hash(m_storage,
 				piece,
 				v2_span,
 				flags,
-				[self = shared_from_this(), hashes1 = std::move(hashes), gen](
+				[self = shared_from_this(), hashes1 = std::move(hashes), gen, checking_gen](
 					piece_index_t p, sha1_hash const& h, storage_error const& error) mutable {
-					self->on_piece_hashed(std::move(hashes1), p, h, error, gen);
+					self->on_piece_hashed(std::move(hashes1), p, h, error, gen, checking_gen);
 				});
 			if (m_checking_piece >= m_torrent_file->end_piece()) break;
 		}
@@ -2726,7 +2736,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		piece_index_t const piece,
 		sha1_hash const& piece_hash,
 		storage_error const& error,
-		std::uint8_t const picker_gen)
+		std::uint8_t const picker_gen,
+		std::uint8_t const checking_gen)
 	try
 	{
 		TORRENT_ASSERT(is_single_thread());
@@ -2735,14 +2746,17 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		if (m_abort) return;
 		if (m_deleted) return;
 
-		// a force_recheck() started a new checking pass after this job was
-		// dispatched; m_checking_piece / m_num_checked_pieces now belong to
-		// that new pass and must not be advanced by this stale completion.
-		if (picker_gen != m_picker_generation)
+		// a force_recheck() or fatal disk error started a new checking pass
+		// after this job was dispatched; m_checking_piece / m_num_checked_pieces
+		// now belong to that new pass and must not be advanced by this stale
+		// completion.
+		if (picker_gen != m_picker_generation || checking_gen != m_checking_generation)
 			return;
 
 		state_updated();
 
+		if (piece < m_hashing_pieces.end_index())
+			m_hashing_pieces.clear_bit(piece);
 		++m_num_checked_pieces;
 
 		if (error)
@@ -2770,8 +2784,10 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			}
 			else
 			{
+				++m_checking_generation;
 				m_checking_piece = piece_index_t{0};
 				m_num_checked_pieces = piece_index_t{0};
+				m_hashing_pieces.clear();
 				if (m_ses.alerts().should_post<file_error_alert>())
 					m_ses.alerts().emplace_alert<file_error_alert>(error.ec,
 						resolve_filename(error.file()), error.operation, get_handle());
@@ -2912,15 +2928,18 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			// completion handler inline, before this call even returns.
 			piece_index_t const next_piece = m_checking_piece;
 			++m_checking_piece;
+			m_hashing_pieces.set_bit(next_piece);
 
 			span<sha256_hash> v2_span(block_hashes);
 			m_ses.disk_thread().async_hash(m_storage,
 				next_piece,
 				v2_span,
 				flags,
-				[self = shared_from_this(), hashes = std::move(block_hashes), picker_gen](
-					piece_index_t p, sha1_hash const& h, storage_error const& e) {
-					self->on_piece_hashed(std::move(hashes), p, h, e, picker_gen);
+				[self = shared_from_this(),
+					hashes = std::move(block_hashes),
+					picker_gen,
+					checking_gen](piece_index_t p, sha1_hash const& h, storage_error const& e) {
+					self->on_piece_hashed(std::move(hashes), p, h, e, picker_gen, checking_gen);
 				});
 			m_ses.deferred_submit_jobs();
 #ifndef TORRENT_DISABLE_LOGGING
@@ -2959,6 +2978,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// reset the checking state
 		m_checking_piece = piece_index_t(0);
 		m_num_checked_pieces = piece_index_t(0);
+		m_hashing_pieces.clear();
 	}
 	catch (...) { handle_exception(); }
 
@@ -7865,11 +7885,16 @@ bool trigger_announce(aux::session_interface& ses,
 		// we have actually checked. This allows us to resume the checking when we
 		// load this torrent up again. If we have not completed checking nor is
 		// currently checking, don't save any pieces from the have_pieces
-		// bitfield.
-		piece_index_t const max_piece
-			= is_checking ? m_num_checked_pieces
-			: m_files_checked ? m_torrent_file->end_piece()
-			: piece_index_t(0);
+		// bitfield. The checked count is rounded down to whole bytes, since the
+		// bitfield is saved as a byte string and pad bits would read back as
+		// checked pieces we don't have.
+		int const first_hashing = m_hashing_pieces.find_first_set();
+		int const num_checked = first_hashing < 0
+			? static_cast<int>(m_checking_piece)
+			: std::min(first_hashing, static_cast<int>(m_checking_piece));
+		piece_index_t const max_piece = is_checking ? piece_index_t(num_checked - num_checked % 8)
+			: m_files_checked						? m_torrent_file->end_piece()
+													: piece_index_t(0);
 
 		TORRENT_ASSERT(ret.have_pieces.empty());
 		if (max_piece > piece_index_t(0))
