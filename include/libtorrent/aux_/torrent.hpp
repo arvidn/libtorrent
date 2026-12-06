@@ -498,7 +498,8 @@ namespace libtorrent::aux {
 			piece_index_t piece,
 			sha1_hash const& piece_hash,
 			storage_error const& error,
-			std::uint8_t picker_gen);
+			std::uint8_t picker_gen,
+			std::uint8_t checking_gen);
 		void files_checked();
 		void start_checking();
 
@@ -1715,6 +1716,10 @@ namespace libtorrent::aux {
 		// exists. force_recheck() does not happen at a frequency anywhere
 		// near wrapping an 8 bit counter.
 		std::uint8_t m_picker_generation = 0;
+
+		// bumped when a fatal disk error restarts the check, since hash jobs from
+		// the previous pass may still be in flight
+		std::uint8_t m_checking_generation = 0;
 
 		// if the error occurred on a file, this is the index of that file
 		// there are a few special cases, when this is negative. See

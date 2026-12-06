@@ -26,6 +26,7 @@ see LICENSE file.
 #include "libtorrent/hex.hpp" // to_hex
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/aux_/open_mode.hpp"
+#include "libtorrent/aux_/scope_end.hpp"
 #include "libtorrent/load_torrent.hpp"
 #include "libtorrent/read_resume_data.hpp"
 #include "libtorrent/write_resume_data.hpp"
@@ -532,6 +533,10 @@ TORRENT_TEST_DISK_IO(resume_partial_check)
 	static std::array<int const, 1> const file_sizes{{num_pieces * piece_size}};
 
 	auto fs = create_random_files(test_dir, file_sizes);
+	auto const cleanup = aux::scope_end([] {
+		error_code ignore;
+		remove_all(test_dir, ignore);
+	});
 
 	error_code ec;
 	lt::create_torrent ct(std::move(fs), piece_size);
@@ -554,7 +559,7 @@ TORRENT_TEST_DISK_IO(resume_partial_check)
 		atp.have_pieces.resize(13, true);
 		atp.flags |= torrent_flags::paused;
 		atp.flags &= ~torrent_flags::auto_managed;
-		torrent_handle h = ses.add_torrent(atp, ec);
+		torrent_handle const h = ses.add_torrent(atp, ec);
 		TEST_CHECK(!ec);
 
 		for (int i = 0; i < 100; ++i)
@@ -586,14 +591,12 @@ TORRENT_TEST_DISK_IO(resume_partial_check)
 		lt::session_params sp(settings());
 		sp.disk_io_constructor = disk_io;
 		session ses(sp);
-		torrent_handle h = ses.add_torrent(atp, ec);
+		torrent_handle const h = ses.add_torrent(atp, ec);
 		TEST_CHECK(!ec);
 		TEST_CHECK(wait_for_alert(
 			ses, torrent_checked_alert::alert_type, "check", pop_alerts::pop_all, 30s));
 		TEST_CHECK(h.status({}).is_seeding);
 	}
-
-	remove_all(test_dir, ec);
 }
 
 // A full check must read the files, not answer from hashes the disk cache
