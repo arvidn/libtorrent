@@ -3731,6 +3731,56 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		update_tracker_timer(now);
 	}
 
+	void torrent::announce_stopped_after(tracker_request const& r)
+	{
+		TORRENT_ASSERT(is_single_thread());
+		TORRENT_ASSERT(!(r.kind & tracker_request::scrape_request));
+
+		if (m_abort || m_deleted || m_announcing || r.event == event_t::stopped)
+			return;
+		if (settings().get_int(settings_pack::stop_tracker_timeout) <= 0)
+			return;
+
+		aux::announce_entry* ae = m_trackers.find_tracker(r.url);
+		if (ae == nullptr || !tracker_supported(*ae))
+			return;
+
+		// the listen socket r was sent from may have been closed since
+		refresh_endpoint_list(
+			m_ses, m_ses.listen_socket_version(), is_ssl_torrent(), bool(m_complete_sent), *ae);
+		aux::announce_endpoint* aep = ae->find_endpoint(r.outgoing_socket);
+		if (aep == nullptr || !aep->enabled)
+			return;
+
+		protocol_version const v = m_info_hash.has_v1() && r.info_hash == m_info_hash.v1
+			? protocol_version::V1
+			: protocol_version::V2;
+		TORRENT_ASSERT(v == protocol_version::V1 ? m_info_hash.has_v1() : m_info_hash.has_v2());
+		aux::announce_infohash& a = aep->info_hashes[v];
+
+		if (a.updating)
+			return;
+
+		// a tracker that answered 410, or failed fail_limit times, is not
+		// contacted again
+		if (ae->fail_limit != 0 && a.fails >= ae->fail_limit)
+			return;
+
+		// if the tracker never acknowledged an event=started, there's no
+		// point in sending an event=stopped
+		if (!a.start_sent)
+			return;
+
+		tracker_request req = build_tracker_request(event_t::stopped);
+		req.trackerid = ae->trackerid.empty() ? m_trackerid : ae->trackerid;
+		req.url = ae->url;
+#if TORRENT_USE_I2P
+		if (ae->i2p)
+			req.kind |= tracker_request::i2p;
+#endif
+		send_tracker_request(req, *aep, a, v, event_t::stopped, false, aux::time_now32());
+	}
+
 	void torrent::scrape_tracker(int idx, bool const user_triggered)
 	{
 		TORRENT_ASSERT(is_single_thread());
@@ -4164,6 +4214,10 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		do_connect_boost();
 
 		state_updated();
+
+		// after the reply alert, so a client sees the stopped announce follow
+		// the reply to the announce it answers
+		announce_stopped_after(r);
 	}
 
 	void torrent::update_auto_sequential()
@@ -13241,6 +13295,7 @@ namespace {
 				m_ses.alerts().emplace_alert<tracker_error_alert>(get_handle()
 					, local_endpoint, fails, hash_version, r.url, op, ec, msg);
 			}
+			announce_stopped_after(r);
 		}
 		else
 		{
