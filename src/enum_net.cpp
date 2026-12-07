@@ -25,6 +25,7 @@ see LICENSE file.
 #include "libtorrent/aux_/win_util.hpp"
 #endif
 
+#include <algorithm>
 #include <functional>
 #include <cstdlib> // for wcstombscstombs
 #include <optional>
@@ -168,26 +169,34 @@ namespace {
 	}
 
 #if !TORRENT_USE_NETLINK
-	int sockaddr_len(sockaddr const* sin)
+	int sockaddr_len(sockaddr const* sin, int const family)
 	{
 #if TORRENT_HAS_SALEN
+		TORRENT_UNUSED(family);
 		return sin->sa_len;
 #else
-		return sin->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+		TORRENT_UNUSED(sin);
+		return family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
 #endif
 	}
 
 	address sockaddr_to_address(sockaddr const* sin, int assume_family = -1)
 	{
-		if (sin->sa_family == AF_INET || assume_family == AF_INET)
-			return inaddr_to_address(&reinterpret_cast<sockaddr_in const*>(sin)->sin_addr
-				, sockaddr_len(sin) - int(offsetof(sockaddr, sa_data)));
-		else if (sin->sa_family == AF_INET6 || assume_family == AF_INET6)
+		// netmasks in routing messages may have a truncated sa_len, covering
+		// only the non-zero bytes of the mask. Their sa_family is not reliable
+		// either, so the caller's family takes precedence
+		int const family = assume_family != -1 ? assume_family : sin->sa_family;
+		if (family == AF_INET)
+			return inaddr_to_address(&reinterpret_cast<sockaddr_in const*>(sin)->sin_addr,
+				sockaddr_len(sin, family) - int(offsetof(sockaddr_in, sin_addr)));
+		else if (family == AF_INET6)
 		{
-			auto saddr = reinterpret_cast<sockaddr_in6 const*>(sin);
-			auto ret = inaddr6_to_address(&saddr->sin6_addr
-				, sockaddr_len(sin) - int(offsetof(sockaddr, sa_data)));
-			ret.scope_id(saddr->sin6_scope_id);
+			auto const* saddr = reinterpret_cast<sockaddr_in6 const*>(sin);
+			int const len = sockaddr_len(sin, family);
+			auto ret =
+				inaddr6_to_address(&saddr->sin6_addr, len - int(offsetof(sockaddr_in6, sin6_addr)));
+			if (len >= int(offsetof(sockaddr_in6, sin6_scope_id) + sizeof(saddr->sin6_scope_id)))
+				ret.scope_id(saddr->sin6_scope_id);
 			return ret;
 		}
 		return address();
@@ -503,42 +512,56 @@ namespace {
 int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 #endif
 
-	bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
+// sockaddrs in routing messages are padded to a kernel-defined boundary,
+// unrelated to the C alignment of sockaddr. A zero sa_len still occupies
+// one padding unit
+#if defined __APPLE__
+constexpr std::size_t rt_sa_align = 4;
+#elif defined __NetBSD__
+	constexpr std::size_t rt_sa_align = 8;
+#else
+	constexpr std::size_t rt_sa_align = sizeof(long);
+#endif
+
+constexpr std::size_t rt_sa_size(std::size_t const len)
+{
+	return (std::max(len, std::size_t{1}) + rt_sa_align - 1) & ~(rt_sa_align - 1);
+}
+
+static_assert(rt_sa_size(0) == rt_sa_align, "zero-length sockaddr must occupy one unit");
+static_assert(
+	rt_sa_size(sizeof(sockaddr_in)) == sizeof(sockaddr_in), "sockaddr_in needs no padding");
+static_assert(rt_sa_size(28) == (rt_sa_align == 4 ? 28 : 32), "sockaddr_in6 padding");
+
+bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
+{
+	sockaddr* rti_info[RTAX_MAX];
+	auto* sa = reinterpret_cast<sockaddr*>(rtm + 1);
+	for (int i = 0; i < RTAX_MAX; ++i)
 	{
-		sockaddr* rti_info[RTAX_MAX];
-		auto* sa = reinterpret_cast<sockaddr*>(rtm + 1);
-		for (int i = 0; i < RTAX_MAX; ++i)
+		if ((rtm->rtm_addrs & (1 << i)) == 0)
 		{
-			if ((rtm->rtm_addrs & (1 << i)) == 0)
-			{
-				rti_info[i] = nullptr;
-				continue;
-			}
-			rti_info[i] = sa;
-
-#define ROUNDUP(a) \
-	((a) > 0 ? (1 + (((a) - 1) | (sizeof(long) - 1))) : sizeof(long))
-
-			sa = reinterpret_cast<sockaddr*>(reinterpret_cast<char*>(sa) + ROUNDUP(sa->sa_len));
-
-#undef ROUNDUP
+			rti_info[i] = nullptr;
+			continue;
 		}
-
-		sa = rti_info[RTAX_GATEWAY];
-		if (sa == nullptr
-			|| rti_info[RTAX_DST] == nullptr
-			|| rti_info[RTAX_NETMASK] == nullptr
-			|| !valid_addr_family(sa->sa_family))
-			return false;
-
-		rt_info->gateway = sockaddr_to_address(rti_info[RTAX_GATEWAY]);
-		rt_info->destination = sockaddr_to_address(rti_info[RTAX_DST]);
-		rt_info->netmask = sockaddr_to_address(rti_info[RTAX_NETMASK]
-			, rt_info->destination.is_v4() ? AF_INET : AF_INET6);
-		if_indextoname(rtm->rtm_index, rt_info->name);
-		if (rti_info[RTAX_IFA]) rt_info->source_hint = sockaddr_to_address(rti_info[RTAX_IFA]);
-		return true;
+		rti_info[i] = sa;
+		sa = reinterpret_cast<sockaddr*>(reinterpret_cast<char*>(sa) + rt_sa_size(sa->sa_len));
 	}
+
+	sa = rti_info[RTAX_GATEWAY];
+	if (sa == nullptr || rti_info[RTAX_DST] == nullptr || rti_info[RTAX_NETMASK] == nullptr
+		|| !valid_addr_family(sa->sa_family))
+		return false;
+
+	rt_info->gateway = sockaddr_to_address(rti_info[RTAX_GATEWAY]);
+	rt_info->destination = sockaddr_to_address(rti_info[RTAX_DST]);
+	rt_info->netmask = sockaddr_to_address(
+		rti_info[RTAX_NETMASK], rt_info->destination.is_v4() ? AF_INET : AF_INET6);
+	if_indextoname(rtm->rtm_index, rt_info->name);
+	if (rti_info[RTAX_IFA])
+		rt_info->source_hint = sockaddr_to_address(rti_info[RTAX_IFA]);
+	return true;
+}
 #endif
 
 #if TORRENT_USE_IFADDRS && !defined TORRENT_BUILD_SIMULATOR
