@@ -9,6 +9,11 @@ concurrency:
    group: ${{ github.ref }}-${{ github.workflow }}-${{ github.event_name }}
    cancel-in-progress: true
 
+env:
+   WOLFSSL_VERSION: v5.8.4-stable
+   # part of the wolfSSL cache key, which may not contain commas
+   WOLFSSL_CONFIGURE: --enable-asio --enable-sni --enable-nginx --enable-des3 --disable-examples --disable-crypttests
+
 jobs:
 
    pre-commit:
@@ -252,6 +257,7 @@ jobs:
                # which would make this job noisy/flaky for reasons outside our control
                - config: webtorrent=off thread-sanitizer=norecover crypto=openssl release debug-symbols=on cxxflags=-Wno-tsan
                - config: crypto=gnutls invariant-checks=full
+               - config: webtorrent=off crypto=wolfssl invariant-checks=full
                - config: deprecated-functions=off invariant-checks=full
 
       steps:
@@ -280,6 +286,31 @@ jobs:
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libgnutls28-dev
 
+      - name: cache wolfSSL
+        if: ${{ contains(matrix.config, 'crypto=wolfssl') }}
+        id: cache-wolfssl
+        uses: actions/cache@v4
+        with:
+          path: ~/wolfssl
+          key: wolfssl-${{ env.WOLFSSL_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ env.WOLFSSL_CONFIGURE }}
+
+      - name: build wolfSSL
+        if: ${{ contains(matrix.config, 'crypto=wolfssl') && steps.cache-wolfssl.outputs.cache-hit != 'true' }}
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y autoconf automake libtool
+          git clone --depth 1 --branch "$WOLFSSL_VERSION" https://github.com/wolfSSL/wolfssl.git wolfssl-src
+          cd wolfssl-src
+          ./autogen.sh
+          ./configure --prefix="$HOME/wolfssl" $WOLFSSL_CONFIGURE
+          make -j"$(nproc)"
+          make install
+
+      - name: configure wolfSSL
+        if: ${{ contains(matrix.config, 'crypto=wolfssl') }}
+        run: |
+          echo "WOLFSSL_ARGS=wolfssl-include=$HOME/wolfssl/include wolfssl-lib=$HOME/wolfssl/lib" >>"$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/wolfssl/lib" >>"$GITHUB_ENV"
+
       - name: install boost.json
         if: ${{ !contains(matrix.config, 'webtorrent=off') }}
         run: |
@@ -307,10 +338,10 @@ jobs:
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/.asan.suppressions
         run: |
           cd test
-          b2 ${{ matrix.config }} -l500 warnings-as-errors=on debug-iterators=on asserts=on deterministic-tests
-          b2 ${{ matrix.config }} -l500 testing.execute=off warnings-as-errors=on debug-iterators=on asserts=on test_lsd test_hasher test_hasher512 test_natpmp enum_if
-          b2 ${{ matrix.config }} -l500 warnings-as-errors=on debug-iterators=on asserts=on simulate-slow=hash test_slow_hash
-          b2 ${{ matrix.config }} -l500 warnings-as-errors=on debug-iterators=on asserts=on simulate-slow=write test_disk_io
+          b2 ${{ matrix.config }} $WOLFSSL_ARGS -l500 warnings-as-errors=on debug-iterators=on asserts=on deterministic-tests
+          b2 ${{ matrix.config }} $WOLFSSL_ARGS -l500 testing.execute=off warnings-as-errors=on debug-iterators=on asserts=on test_lsd test_hasher test_hasher512 test_natpmp enum_if
+          b2 ${{ matrix.config }} $WOLFSSL_ARGS -l500 warnings-as-errors=on debug-iterators=on asserts=on simulate-slow=hash test_slow_hash
+          b2 ${{ matrix.config }} $WOLFSSL_ARGS -l500 warnings-as-errors=on debug-iterators=on asserts=on simulate-slow=write test_disk_io
 
       - name: run tests (flaky)
         env:
@@ -320,7 +351,7 @@ jobs:
           timeout_minutes: 90
           retry_wait_seconds: 4
           max_attempts: 3
-          command: (cd test; b2 ${{ matrix.config }} -l1800 warnings-as-errors=on debug-iterators=on asserts=on)
+          command: (cd test; b2 ${{ matrix.config }} $WOLFSSL_ARGS -l1800 warnings-as-errors=on debug-iterators=on asserts=on)
 
 
 

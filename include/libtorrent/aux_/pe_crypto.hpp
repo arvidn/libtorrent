@@ -17,7 +17,7 @@ see LICENSE file.
 #include "libtorrent/config.hpp"
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
-#if defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_WOLFSSL
+#if defined TORRENT_USE_LIBCRYPTO
 extern "C"
 {
 #include <openssl/bn.h>
@@ -43,8 +43,8 @@ extern "C"
 
 namespace libtorrent::aux {
 
-#if !defined TORRENT_USE_LIBCRYPTO || defined TORRENT_USE_WOLFSSL
-	namespace mp = boost::multiprecision;
+#if !defined TORRENT_USE_LIBCRYPTO
+namespace mp = boost::multiprecision;
 #endif
 
 	// RC4 state from libtomcrypt. buf holds a permutation of 0-255, stored
@@ -88,7 +88,7 @@ namespace libtorrent::aux {
 		sha1_hash const& get_hash_xor_mask() const { return m_xor_mask; }
 
 	private:
-#if defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_WOLFSSL
+#if defined TORRENT_USE_LIBCRYPTO
 		// Move-only RAII wrapper around a libcrypto BIGNUM. Used internally
 		// for the DH modular exponentiation. Throws system_error
 		// (error_code errors::no_memory) if the underlying BIGNUM
@@ -133,9 +133,6 @@ namespace libtorrent::aux {
 		static ::BN_CTX* ctx();
 		static ::BN_MONT_CTX* mont();
 #else
-		// also used for TORRENT_USE_WOLFSSL builds: wolfSSL's OpenSSL
-		// compatibility layer does not reliably provide the same BN_*
-		// function names/semantics as real libcrypto.
 		using key_t =
 			mp::number<mp::cpp_int_backend<768, 768, mp::unsigned_magnitude, mp::unchecked, void>>;
 #endif

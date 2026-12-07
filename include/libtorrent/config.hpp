@@ -108,7 +108,7 @@ see LICENSE file.
 
 #if MAC_OS_X_VERSION_MIN_REQUIRED >= 1070
 // on OSX, use the built-in common crypto for built-in
-# if !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT
+#if !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT && !defined TORRENT_USE_WOLFSSL
 #  define TORRENT_USE_COMMONCRYPTO 1
 # endif
 #endif // MAC_OS_X_VERSION_MIN_REQUIRED
@@ -265,7 +265,7 @@ see LICENSE file.
 // mingw doesn't implement random_device.
 #define TORRENT_BROKEN_RANDOM_DEVICE 1
 
-# if !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT
+#if !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT && !defined TORRENT_USE_WOLFSSL
 
 #ifdef NTDDI_VERSION
 # if (NTDDI_VERSION >= NTDDI_VISTA)
@@ -293,7 +293,7 @@ see LICENSE file.
 # endif
 #endif
 
-#endif // !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT
+#endif // !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT && !defined TORRENT_USE_WOLFSSL
 
 #endif
 // ==== WINDOWS ===
@@ -311,7 +311,7 @@ see LICENSE file.
 #define TORRENT_HAVE_MAP_VIEW_OF_FILE 1
 #endif
 
-# if !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT
+#if !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT && !defined TORRENT_USE_WOLFSSL
 
 #ifdef NTDDI_VERSION
 # if (NTDDI_VERSION >= NTDDI_VISTA)
@@ -339,7 +339,7 @@ see LICENSE file.
 # endif
 #endif
 
-#endif // !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT
+#endif // !defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_LIBGCRYPT && !defined TORRENT_USE_WOLFSSL
 
 #endif
 

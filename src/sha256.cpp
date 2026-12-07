@@ -1,11 +1,9 @@
 // SHA-256. Adapted from LibTomCrypt. This code is Public Domain
 #include "libtorrent/aux_/sha256.hpp"
 
-#if !defined TORRENT_USE_LIBGCRYPT \
-	&& !TORRENT_USE_COMMONCRYPTO \
-	&& !TORRENT_USE_CNG \
-	&& !TORRENT_USE_CRYPTOAPI_SHA_512 \
-	&& !defined TORRENT_USE_LIBCRYPTO
+#if !defined TORRENT_USE_LIBGCRYPT && !TORRENT_USE_COMMONCRYPTO && !TORRENT_USE_CNG \
+	&& !TORRENT_USE_CRYPTOAPI_SHA_512 && !defined TORRENT_USE_LIBCRYPTO \
+	&& !defined TORRENT_USE_WOLFSSL
 
 #include <cstring>
 
