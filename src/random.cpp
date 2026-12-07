@@ -29,7 +29,7 @@ see LICENSE file.
 #elif TORRENT_USE_CRYPTOAPI
 #include "libtorrent/aux_/win_crypto_provider.hpp"
 
-#elif defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_WOLFSSL
+#elif defined TORRENT_USE_LIBCRYPTO
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 extern "C" {
@@ -109,13 +109,7 @@ namespace libtorrent::aux {
 #elif TORRENT_USE_CRYPTOAPI
 			// windows
 			aux::crypt_gen_random(buffer);
-#elif defined TORRENT_USE_LIBCRYPTO && !defined TORRENT_USE_WOLFSSL
-// wolfSSL uses wc_RNG_GenerateBlock as the internal function for the
-// openssl compatibility layer. This function API does not support
-// an arbitrary buffer size (openssl does), it is limited by the
-// constant RNG_MAX_BLOCK_LEN.
-// TODO: improve calling RAND_bytes multiple times, using fallback for now
-
+#elif defined TORRENT_USE_LIBCRYPTO
 			// openssl
 			int r = RAND_bytes(reinterpret_cast<unsigned char*>(buffer.data())
 				, int(buffer.size()));
@@ -139,7 +133,8 @@ namespace libtorrent::aux {
 #ifdef TORRENT_I_WANT_INSECURE_RANDOM_NUMBERS
 			std::generate(buffer.begin(), buffer.end(), [] { return char(random(0xff)); });
 #else
-#error "no secure entropy source available. If you really want insecure random numbers, define TORRENT_I_WANT_INSECURE_RANDOM_NUMBERS"
+#error \
+			"no secure entropy source available. If you really want insecure random numbers, define TORRENT_I_WANT_INSECURE_RANDOM_NUMBERS"
 #endif
 #endif
 

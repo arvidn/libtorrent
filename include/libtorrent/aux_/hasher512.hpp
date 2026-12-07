@@ -32,6 +32,12 @@ see LICENSE file.
 #elif TORRENT_USE_CRYPTOAPI_SHA_512
 #include "libtorrent/aux_/win_crypto_provider.hpp"
 
+#elif defined TORRENT_USE_WOLFSSL
+#include <memory>
+// wolfSSL's hash state layout depends on how it was configured, keep it
+// out of libtorrent's ABI
+struct wc_Sha512;
+
 #elif defined TORRENT_USE_LIBCRYPTO
 
 extern "C" {
@@ -101,6 +107,8 @@ namespace aux {
 		aux::cng_hash<aux::cng_sha512_algorithm> m_context;
 #elif TORRENT_USE_CRYPTOAPI_SHA_512
 		aux::crypt_hash<CALG_SHA_512, PROV_RSA_AES> m_context;
+#elif defined TORRENT_USE_WOLFSSL
+		std::unique_ptr<::wc_Sha512> m_context;
 #elif defined TORRENT_USE_LIBCRYPTO
 		EVP_MD_CTX *m_context = nullptr;
 #else

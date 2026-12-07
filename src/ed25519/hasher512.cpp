@@ -33,7 +33,9 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/aux_/hasher512.hpp"
 #include "libtorrent/assert.hpp"
 
-#if defined TORRENT_USE_LIBCRYPTO
+#if defined TORRENT_USE_WOLFSSL
+#include <wolfssl/wolfcrypt/sha512.h>
+#elif defined TORRENT_USE_LIBCRYPTO
 #include <openssl/opensslv.h> // for OPENSSL_VERSION_NUMBER
 #endif
 
@@ -47,6 +49,9 @@ namespace libtorrent::aux {
 		CC_SHA512_Init(&m_context);
 #elif TORRENT_USE_CNG
 #elif TORRENT_USE_CRYPTOAPI_SHA_512
+#elif defined TORRENT_USE_WOLFSSL
+		m_context = std::make_unique<::wc_Sha512>();
+		wc_InitSha512(m_context.get());
 #elif defined TORRENT_USE_LIBCRYPTO
 		m_context = EVP_MD_CTX_new();
 		EVP_DigestInit_ex(m_context, EVP_sha512(), nullptr);
@@ -72,6 +77,24 @@ namespace libtorrent::aux {
 		if (this == &h) return *this;
 		gcry_md_close(m_context);
 		gcry_md_copy(&m_context, h.m_context);
+		return *this;
+	}
+#elif defined TORRENT_USE_WOLFSSL
+	hasher512::hasher512(hasher512 const& h)
+		: m_context(std::make_unique<::wc_Sha512>())
+	{
+		wc_Sha512Copy(h.m_context.get(), m_context.get());
+	}
+
+	hasher512& hasher512::operator=(hasher512 const& h) &
+	{
+		if (this == &h)
+			return *this;
+		if (m_context)
+			wc_Sha512Free(m_context.get());
+		else
+			m_context = std::make_unique<::wc_Sha512>();
+		wc_Sha512Copy(h.m_context.get(), m_context.get());
 		return *this;
 	}
 #elif defined TORRENT_USE_LIBCRYPTO
@@ -120,6 +143,10 @@ namespace libtorrent::aux {
 		m_context.update(data);
 #elif TORRENT_USE_CRYPTOAPI_SHA_512
 		m_context.update(data);
+#elif defined TORRENT_USE_WOLFSSL
+		wc_Sha512Update(m_context.get(),
+			reinterpret_cast<::byte const*>(data.data()),
+			static_cast<::word32>(data.size()));
 #elif defined TORRENT_USE_LIBCRYPTO
 		EVP_DigestUpdate(m_context, reinterpret_cast<unsigned char const*>(data.data())
 			, static_cast<std::size_t>(data.size()));
@@ -142,6 +169,8 @@ namespace libtorrent::aux {
 		m_context.get_hash(digest.data(), digest.size());
 #elif TORRENT_USE_CRYPTOAPI_SHA_512
 		m_context.get_hash(digest.data(), digest.size());
+#elif defined TORRENT_USE_WOLFSSL
+		wc_Sha512Final(m_context.get(), reinterpret_cast<::byte*>(digest.data()));
 #elif defined TORRENT_USE_LIBCRYPTO
 		EVP_DigestFinal_ex(m_context, reinterpret_cast<unsigned char*>(digest.data()), nullptr);
 #else
@@ -160,6 +189,9 @@ namespace libtorrent::aux {
 		m_context.reset();
 #elif TORRENT_USE_CRYPTOAPI_SHA_512
 		m_context.reset();
+#elif defined TORRENT_USE_WOLFSSL
+		wc_Sha512Free(m_context.get());
+		wc_InitSha512(m_context.get());
 #elif defined TORRENT_USE_LIBCRYPTO
 		EVP_DigestInit_ex(m_context, EVP_sha512(), nullptr);
 #else
@@ -171,6 +203,9 @@ namespace libtorrent::aux {
 	{
 #if defined TORRENT_USE_LIBGCRYPT
 		gcry_md_close(m_context);
+#elif defined TORRENT_USE_WOLFSSL
+		if (m_context)
+			wc_Sha512Free(m_context.get());
 #elif defined TORRENT_USE_LIBCRYPTO
 		if (m_context) EVP_MD_CTX_free(m_context);
 #endif

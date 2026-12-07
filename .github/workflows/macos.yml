@@ -18,6 +18,9 @@ env:
    HOMEBREW_NO_AUTO_UPDATE: 1
    # this is required by libdatachannel, which is specifying a too old version of cmake
    CMAKE_POLICY_VERSION_MINIMUM: 3.5
+   WOLFSSL_VERSION: v5.8.4-stable
+   # part of the wolfSSL cache key, which may not contain commas
+   WOLFSSL_CONFIGURE: --enable-asio --enable-sni --enable-nginx --enable-des3 --disable-examples --disable-crypttests
 
 jobs:
 
@@ -107,7 +110,7 @@ jobs:
 
       strategy:
          matrix:
-            config: [ webtorrent=off crypto=built-in define=_LIBCPP_REMOVE_TRANSITIVE_INCLUDES=1, webtorrent=off release ]
+            config: [ webtorrent=off crypto=built-in define=_LIBCPP_REMOVE_TRANSITIVE_INCLUDES=1, webtorrent=off crypto=wolfssl, webtorrent=off release ]
 
       steps:
       - name: checkout
@@ -129,9 +132,32 @@ jobs:
           echo "using darwin ;" >>~/user-config.jam
           echo "OPENSSL_ROOT=$(brew --prefix openssl@3)" >>"$GITHUB_ENV"
 
+      - name: cache wolfSSL
+        if: ${{ contains(matrix.config, 'crypto=wolfssl') }}
+        id: cache-wolfssl
+        uses: actions/cache@v4
+        with:
+          path: ~/wolfssl
+          key: wolfssl-${{ env.WOLFSSL_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ env.WOLFSSL_CONFIGURE }}
+
+      - name: build wolfSSL
+        if: ${{ contains(matrix.config, 'crypto=wolfssl') && steps.cache-wolfssl.outputs.cache-hit != 'true' }}
+        run: |
+          brew install autoconf automake libtool
+          git clone --depth 1 --branch "$WOLFSSL_VERSION" https://github.com/wolfSSL/wolfssl.git wolfssl-src
+          cd wolfssl-src
+          ./autogen.sh
+          ./configure --prefix="$HOME/wolfssl" $WOLFSSL_CONFIGURE
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+
+      - name: configure wolfSSL
+        if: ${{ contains(matrix.config, 'crypto=wolfssl') }}
+        run: echo "WOLFSSL_ARGS=wolfssl-include=$HOME/wolfssl/include wolfssl-lib=$HOME/wolfssl/lib" >>"$GITHUB_ENV"
+
       - name: build library
         run: |
-          b2 ${{ matrix.config }} -l400 warnings-as-errors=on openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib"
+          b2 ${{ matrix.config }} $WOLFSSL_ARGS -l400 warnings-as-errors=on openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib"
 
 
    cmake:

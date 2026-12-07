@@ -789,16 +789,28 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 						continue;
 					auto const release_der = aux::scope_end([&] { CFRelease(der); });
 					unsigned char const* cert_ptr = CFDataGetBytePtr(der);
+#ifdef TORRENT_USE_WOLFSSL
+					using der_len_t = int;
+#else
+					using der_len_t = long;
+#endif
 					std::unique_ptr<X509, decltype(&X509_free)> const x509(
-						d2i_X509(nullptr, &cert_ptr, static_cast<long>(CFDataGetLength(der))),
+						d2i_X509(nullptr, &cert_ptr, static_cast<der_len_t>(CFDataGetLength(der))),
 						&X509_free);
 					// this is best effort
 					if (!x509)
 						continue;
 					// OpenSSL only accepts self-signed certificates as roots, since we
 					// don't set X509_V_FLAG_PARTIAL_CHAIN
+#ifdef TORRENT_USE_WOLFSSL
+					// wolfSSL has no EXFLAG_SS, this compares the names and key ids
+					// the same way
+					if (X509_check_issued(x509.get(), x509.get()) != X509_V_OK)
+						continue;
+#else
 					if (!(X509_get_extension_flags(x509.get()) & EXFLAG_SS))
 						continue;
+#endif
 					if (X509_STORE_add_cert(store, x509.get()) != 1)
 						continue;
 					++num_added;
@@ -811,12 +823,20 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 					std::array<unsigned char, EVP_MAX_MD_SIZE> md{};
 					unsigned int md_len = 0;
 					std::array<char, 256> subject{};
+#ifdef __clang__
+#pragma clang diagnostic push
+					// wolfSSL's X509_get_subject_name() is a macro with a C cast
+#pragma clang diagnostic ignored "-Wold-style-cast"
+#endif
 					if (X509_digest(x509.get(), EVP_sha1(), md.data(), &md_len) != 1
 						|| X509_NAME_oneline(X509_get_subject_name(x509.get()),
 							   subject.data(),
 							   int(subject.size()))
 							== nullptr)
 						continue;
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 					char const* const domain_name = domain == kSecTrustSettingsDomainSystem
 						? "system"
 						: domain == kSecTrustSettingsDomainAdmin ? "admin"

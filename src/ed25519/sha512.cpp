@@ -3,11 +3,9 @@
 
 #include "libtorrent/aux_/sha512.hpp"
 
-#if !defined TORRENT_USE_LIBGCRYPT \
-	&& !TORRENT_USE_COMMONCRYPTO \
-	&& !TORRENT_USE_CNG \
-	&& !TORRENT_USE_CRYPTOAPI_SHA_512 \
-	&& !defined TORRENT_USE_LIBCRYPTO
+#if !defined TORRENT_USE_LIBGCRYPT && !TORRENT_USE_COMMONCRYPTO && !TORRENT_USE_CNG \
+	&& !TORRENT_USE_CRYPTOAPI_SHA_512 && !defined TORRENT_USE_LIBCRYPTO \
+	&& !defined TORRENT_USE_WOLFSSL
 
 // ignore warnings in this file
 #include "libtorrent/aux_/disable_warnings_push.hpp"

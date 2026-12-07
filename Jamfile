@@ -705,7 +705,7 @@ feature.compose <crypto>openssl-shared
 	<gnutls>off ;
 feature.compose <crypto>wolfssl
 	: <define>TORRENT_USE_WOLFSSL
-	<define>TORRENT_USE_LIBCRYPTO
+	<define>WOLFSSL_USE_OPTIONS_H
 	<define>TORRENT_USE_OPENSSL
 	<define>OPENSSL_NO_SSL2
 	<define>BOOST_ASIO_USE_WOLFSSL

@@ -33,7 +33,9 @@ see LICENSE file.
 
 #ifdef TORRENT_USE_OPENSSL
 #include <openssl/opensslv.h> // for OPENSSL_VERSION_NUMBER
-#if OPENSSL_VERSION_NUMBER < 0x1010100fL
+// wolfSSL reports an OpenSSL compatibility level derived from its configure
+// options, not a version, so the minimum doesn't apply to it
+#if !defined TORRENT_USE_WOLFSSL && OPENSSL_VERSION_NUMBER < 0x1010100fL
 #error OpenSSL too old, libtorrent requires least OpenSSL 1.1.1 or later
 #endif
 #ifdef TORRENT_WINDOWS
@@ -44,6 +46,10 @@ see LICENSE file.
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <boost/asio/ssl.hpp>
+#ifdef TORRENT_USE_WOLFSSL
+// wolfSSL's bignum macro collides with boost::mp11::mp_clear
+#undef mp_clear
+#endif
 #endif
 
 #ifdef TORRENT_USE_GNUTLS
