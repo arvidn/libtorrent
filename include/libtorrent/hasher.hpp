@@ -118,7 +118,11 @@ TORRENT_CRYPTO_NAMESPACE
 #elif TORRENT_USE_CRYPTOAPI
 		aux::crypt_hash<CALG_SHA1, PROV_RSA_FULL> m_context;
 #elif defined TORRENT_USE_WOLFSSL
-		std::unique_ptr<::wc_Sha> m_context;
+		struct deleter
+		{
+			void operator()(::wc_Sha*) const;
+		};
+		std::unique_ptr<::wc_Sha, deleter> m_context;
 #elif defined TORRENT_USE_LIBCRYPTO
 		EVP_MD_CTX *m_context = nullptr;
 #else
@@ -170,7 +174,11 @@ TORRENT_CRYPTO_NAMESPACE
 #elif TORRENT_USE_CRYPTOAPI_SHA_512
 		aux::crypt_hash<CALG_SHA_256, PROV_RSA_AES> m_context;
 #elif defined TORRENT_USE_WOLFSSL
-		std::unique_ptr<::wc_Sha256> m_context;
+		struct deleter
+		{
+			void operator()(::wc_Sha256*) const;
+		};
+		std::unique_ptr<::wc_Sha256, deleter> m_context;
 #elif defined TORRENT_USE_LIBCRYPTO
 		EVP_MD_CTX *m_context = nullptr;
 #else
