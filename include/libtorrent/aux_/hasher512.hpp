@@ -108,7 +108,11 @@ namespace aux {
 #elif TORRENT_USE_CRYPTOAPI_SHA_512
 		aux::crypt_hash<CALG_SHA_512, PROV_RSA_AES> m_context;
 #elif defined TORRENT_USE_WOLFSSL
-		std::unique_ptr<::wc_Sha512> m_context;
+		struct deleter
+		{
+			void operator()(::wc_Sha512*) const;
+		};
+		std::unique_ptr<::wc_Sha512, deleter> m_context;
 #elif defined TORRENT_USE_LIBCRYPTO
 		EVP_MD_CTX *m_context = nullptr;
 #else
