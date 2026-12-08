@@ -29,6 +29,14 @@ see LICENSE file.
 #elif TORRENT_USE_CRYPTOAPI
 #include "libtorrent/aux_/win_crypto_provider.hpp"
 
+#elif defined TORRENT_USE_WOLFSSL
+
+#include "libtorrent/aux_/scope_end.hpp"
+#include "libtorrent/aux_/disable_warnings_push.hpp"
+#include <wolfssl/wolfcrypt/random.h>
+#include "libtorrent/aux_/disable_warnings_pop.hpp"
+#include <algorithm>
+
 #elif defined TORRENT_USE_LIBCRYPTO
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
@@ -109,6 +117,22 @@ namespace libtorrent::aux {
 #elif TORRENT_USE_CRYPTOAPI
 			// windows
 			aux::crypt_gen_random(buffer);
+#elif defined TORRENT_USE_WOLFSSL
+			// WC_RNG isn't thread safe, and this is called rarely enough that
+			// seeding a new one each time is cheap
+			WC_RNG rng;
+			if (wc_InitRng(&rng) != 0)
+				aux::throw_ex<system_error>(errors::no_entropy);
+			auto const free_rng = aux::scope_end([&] { wc_FreeRng(&rng); });
+			while (!buffer.empty())
+			{
+				auto const n = std::min(buffer.size(), std::ptrdiff_t(RNG_MAX_BLOCK_LEN));
+				if (wc_RNG_GenerateBlock(
+						&rng, reinterpret_cast<::byte*>(buffer.data()), static_cast<::word32>(n))
+					!= 0)
+					aux::throw_ex<system_error>(errors::no_entropy);
+				buffer = buffer.subspan(n);
+			}
 #elif defined TORRENT_USE_LIBCRYPTO
 			// openssl
 			int r = RAND_bytes(reinterpret_cast<unsigned char*>(buffer.data())
