@@ -20,6 +20,7 @@ see LICENSE file.
 
 #include <array>
 #include <limits>
+#include <memory>
 
 // content_period, when non-zero, makes the generated content repeat every
 // this many pieces
@@ -86,6 +87,25 @@ struct test_disk
 		ret.content_period = pieces;
 		return ret;
 	}
+	test_disk set_slow_hash(lt::piece_index_t const piece, lt::time_duration const delay) const
+	{
+		auto ret = *this;
+		ret.slow_hash_piece = piece;
+		ret.slow_hash_delay = delay;
+		return ret;
+	}
+	test_disk set_hash_error(lt::piece_index_t const piece) const
+	{
+		auto ret = *this;
+		ret.hash_error_piece = piece;
+		return ret;
+	}
+	test_disk count_hash_jobs(std::shared_ptr<int> counter) const
+	{
+		auto ret = *this;
+		ret.hash_jobs = std::move(counter);
+		return ret;
+	}
 
 	// the number of blocks/write jobs in the queue before we exceed the write
 	// queue size. Once the level drops below the low watermark, we allow writes
@@ -124,6 +144,17 @@ struct test_disk
 	// when non-zero, the generated content repeats every this many pieces, which
 	// makes piece-aligned files of this many pieces identical
 	int content_period = 0;
+
+	// the completion of hash jobs for this piece is delayed by slow_hash_delay,
+	// letting jobs issued after it complete first
+	lt::piece_index_t slow_hash_piece{-1};
+	lt::time_duration slow_hash_delay{};
+
+	// the first hash job for this piece fails with a fatal read error
+	lt::piece_index_t hash_error_piece{-1};
+
+	// incremented for every hash job, when set
+	std::shared_ptr<int> hash_jobs;
 };
 
 std::ostream& operator<<(std::ostream& os, existing_files_mode const mode);
