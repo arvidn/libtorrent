@@ -148,8 +148,13 @@ void lsd::announce_impl(sha1_hash const& ih, int const listen_port
 			, lsd_port);
 
 #ifndef TORRENT_DISABLE_LOGGING
-		debug_log("==> LSD: ih: %s port: %d [iface: %s]", aux::to_hex(ih).c_str()
-			, listen_port, m_listen_address.to_string().c_str());
+		if (should_log())
+		{
+			debug_log("==> LSD: ih: %s port: %d [iface: %s]",
+				aux::to_hex(ih).c_str(),
+				listen_port,
+				m_listen_address.to_string().c_str());
+		}
 #endif
 
 		if (msg_len < 0)
@@ -222,8 +227,11 @@ void lsd::process_packet(span<char const> packet, udp::endpoint const& from)
 	{
 		// we don't care about this network. Ignore this packet
 #ifndef TORRENT_DISABLE_LOGGING
-		debug_log("<== LSD: receive from out of network: %s"
-			, from.address().to_string().c_str());
+		if (should_log())
+		{
+			debug_log(
+				"<== LSD: receive from out of network: %s", from.address().to_string().c_str());
+		}
 #endif
 		return;
 	}
