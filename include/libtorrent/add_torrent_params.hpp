@@ -313,7 +313,10 @@ TORRENT_VERSION_NAMESPACE_3
 		aux::noexcept_movable<std::map<piece_index_t, bitfield>> unfinished_pieces;
 
 		// this is a bitfield indicating which pieces we already have of this
-		// torrent.
+		// torrent. If it has fewer bits than the torrent has pieces, it was
+		// saved while checking files. It then covers the pieces checked so far,
+		// rounded down to a multiple of 8, and checking resumes from the end of
+		// it.
 		typed_bitfield<piece_index_t> have_pieces;
 
 		// when in seed_mode, pieces with a set bit in this bitfield have been
