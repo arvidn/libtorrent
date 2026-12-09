@@ -707,6 +707,7 @@ feature.compose <crypto>wolfssl
 	: <define>TORRENT_USE_WOLFSSL
 	<define>WOLFSSL_USE_OPTIONS_H
 	<define>TORRENT_USE_OPENSSL
+	<define>TORRENT_SSL_PEERS
 	<define>OPENSSL_NO_SSL2
 	<define>BOOST_ASIO_USE_WOLFSSL
 	<define>OPENSSL_ALL

@@ -25,7 +25,7 @@ see LICENSE file.
 #include "setup_transfer.hpp"
 #include "settings.hpp"
 
-#if TORRENT_USE_SSL
+#ifdef TORRENT_SSL_PEERS
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/asio/connect.hpp>

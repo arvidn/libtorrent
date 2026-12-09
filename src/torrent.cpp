@@ -1777,7 +1777,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		ASN1_STRING const* common_name = nullptr;
 		while ((i = X509_NAME_get_index_by_NID(name, NID_commonName, i)) >= 0)
 		{
-			X509_NAME_ENTRY const* name_entry = X509_NAME_get_entry(name, i);
+			auto* name_entry = X509_NAME_get_entry(name, i);
 			common_name = X509_NAME_ENTRY_get_data(name_entry);
 		}
 		if (common_name && ASN1_STRING_get0_data(common_name) && ASN1_STRING_length(common_name))

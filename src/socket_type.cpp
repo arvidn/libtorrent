@@ -156,7 +156,12 @@ namespace aux {
 		template <typename T>
 		void operator()(ssl_stream<T>& s)
 		{
-			s.set_verify_callback(ssl::host_name_verification(hostname_), *ec_);
+#ifdef TORRENT_USE_WOLFSSL
+			// wolfSSL calls the verify callback on the leaf certificate even
+			// with verify_none, and fails the handshake if it rejects it
+			if (SSL_get_verify_mode(s.handle()) != SSL_VERIFY_NONE)
+#endif
+				s.set_verify_callback(ssl::host_name_verification(hostname_), *ec_);
 			ssl_ = s.handle();
 			ctx_ = s.context_handle();
 		}
