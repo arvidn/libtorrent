@@ -3690,6 +3690,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		TORRENT_ASSERT(is_single_thread());
 
 		if (m_abort) return;
+		if (e == event_t::stopped && settings().get_int(settings_pack::stop_tracker_timeout) <= 0)
+			return;
 		if (e != event_t::stopped && (!m_announce_to_trackers || m_paused)) return;
 
 		tracker_request req = build_tracker_request(e);
@@ -3729,56 +3731,6 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// the forced announce isn't silently dropped, and instead happens
 		// as soon as the tracker becomes eligible.
 		update_tracker_timer(now);
-	}
-
-	void torrent::announce_stopped_after(tracker_request const& r)
-	{
-		TORRENT_ASSERT(is_single_thread());
-		TORRENT_ASSERT(!(r.kind & tracker_request::scrape_request));
-
-		if (m_abort || m_deleted || m_announcing || r.event == event_t::stopped)
-			return;
-		if (settings().get_int(settings_pack::stop_tracker_timeout) <= 0)
-			return;
-
-		aux::announce_entry* ae = m_trackers.find_tracker(r.url);
-		if (ae == nullptr || !tracker_supported(*ae))
-			return;
-
-		// the listen socket r was sent from may have been closed since
-		refresh_endpoint_list(
-			m_ses, m_ses.listen_socket_version(), is_ssl_torrent(), bool(m_complete_sent), *ae);
-		aux::announce_endpoint* aep = ae->find_endpoint(r.outgoing_socket);
-		if (aep == nullptr || !aep->enabled)
-			return;
-
-		protocol_version const v = m_info_hash.has_v1() && r.info_hash == m_info_hash.v1
-			? protocol_version::V1
-			: protocol_version::V2;
-		TORRENT_ASSERT(v == protocol_version::V1 ? m_info_hash.has_v1() : m_info_hash.has_v2());
-		aux::announce_infohash& a = aep->info_hashes[v];
-
-		if (a.updating)
-			return;
-
-		// a tracker that answered 410, or failed fail_limit times, is not
-		// contacted again
-		if (ae->fail_limit != 0 && a.fails >= ae->fail_limit)
-			return;
-
-		// if the tracker never acknowledged an event=started, there's no
-		// point in sending an event=stopped
-		if (!a.start_sent)
-			return;
-
-		tracker_request req = build_tracker_request(event_t::stopped);
-		req.trackerid = ae->trackerid.empty() ? m_trackerid : ae->trackerid;
-		req.url = ae->url;
-#if TORRENT_USE_I2P
-		if (ae->i2p)
-			req.kind |= tracker_request::i2p;
-#endif
-		send_tracker_request(req, *aep, a, v, event_t::stopped, false, aux::time_now32());
 	}
 
 	void torrent::scrape_tracker(int idx, bool const user_triggered)
@@ -3996,6 +3948,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		aux::announce_entry* ae = m_trackers.find_tracker(r.url);
 
 		tcp::endpoint local_endpoint;
+		bool deferred_stop = false;
 		if (ae)
 		{
 			auto* aep = ae->find_endpoint(r.outgoing_socket);
@@ -4006,9 +3959,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				local_endpoint = aep->local_endpoint;
 				if (resp.incomplete >= 0) a.scrape_incomplete = resp.incomplete;
 				if (resp.complete >= 0) a.scrape_complete = resp.complete;
-				if (resp.downloaded >= 0) a.scrape_downloaded = resp.downloaded;
-				if (!a.start_sent && r.event == event_t::started)
-					a.start_sent = true;
+				if (resp.downloaded >= 0)
+					a.scrape_downloaded = resp.downloaded;
 				if (!a.complete_sent && r.event == event_t::completed)
 				{
 					a.complete_sent = true;
@@ -4018,12 +3970,9 @@ bool is_i2p_torrent(add_torrent_params const& p)
 					m_complete_sent = true;
 				}
 				ae->verified = true;
-				a.next_announce = now + resp.interval;
-				a.min_announce = now + resp.min_interval;
-				a.updating = false;
-				a.fails = 0;
 				a.last_error.clear();
 				a.message = !resp.warning_message.empty() ? resp.warning_message : std::string();
+				deferred_stop = a.succeeded(now, resp.interval, resp.min_interval, r.event);
 				m_trackers.record_working(ae);
 
 				if ((!resp.trackerid.empty()) && (ae->trackerid != resp.trackerid))
@@ -4215,9 +4164,12 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		state_updated();
 
-		// after the reply alert, so a client sees the stopped announce follow
-		// the reply to the announce it answers
-		announce_stopped_after(r);
+		if (deferred_stop)
+		{
+			// after the reply alert, so a client sees the stopped announce follow
+			// the reply to the announce it answers
+			announce_tracker_now(*ae, event_t::stopped, false);
+		}
 	}
 
 	void torrent::update_auto_sequential()
@@ -13235,6 +13187,7 @@ namespace {
 			int fails = 0;
 			tcp::endpoint local_endpoint;
 			protocol_version hash_version = protocol_version::V1;
+			bool deferred_stop = false;
 			if (ae)
 			{
 				auto* aep = ae->find_endpoint(r.outgoing_socket);
@@ -13244,8 +13197,8 @@ namespace {
 						? protocol_version::V1 : protocol_version::V2;
 					auto& a = aep->info_hashes[hash_version];
 					local_endpoint = aep->local_endpoint;
-					a.failed(settings().get_int(settings_pack::tracker_backoff)
-						, retry_interval);
+					deferred_stop = a.failed(
+						settings().get_int(settings_pack::tracker_backoff), retry_interval);
 					a.last_error = ec;
 					a.message = msg;
 					fails = a.fails;
@@ -13295,7 +13248,8 @@ namespace {
 				m_ses.alerts().emplace_alert<tracker_error_alert>(get_handle()
 					, local_endpoint, fails, hash_version, r.url, op, ec, msg);
 			}
-			announce_stopped_after(r);
+			if (deferred_stop)
+				announce_tracker_now(*ae, event_t::stopped, false);
 		}
 		else
 		{

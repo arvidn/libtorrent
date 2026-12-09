@@ -21,6 +21,7 @@ see LICENSE file.
 #include "libtorrent/aux_/listen_socket_handle.hpp"
 #include "libtorrent/aux_/array.hpp"
 #include "libtorrent/info_hash.hpp"
+#include "libtorrent/tracker_event.hpp"
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/intrusive/list.hpp>
@@ -95,9 +96,18 @@ namespace aux {
 		// the tracker.
 		void reset();
 
+		void request_stop(time_point32 now);
+
+		// updates announce state after a successful tracker response.
+		// returns true if a stop was requested while this announce was in
+		// flight and event=stopped should be sent now.
+		bool succeeded(time_point32 now, seconds32 interval, seconds32 min_interval, event_t event);
+
 		// updates the failure counter and time-outs for re-trying.
 		// This is called when the tracker announce fails.
-		void failed(int backoff_ratio, seconds32 retry_interval = seconds32(0));
+		// returns true if a stop was requested while this announce was in
+		// flight and event=stopped should be sent now.
+		bool failed(int backoff_ratio, seconds32 retry_interval = seconds32(0));
 
 		// returns true if we can announce to this tracker now.
 		// The current time is passed in as ``now``. The ``is_seed``
@@ -109,6 +119,11 @@ namespace aux {
 		// returns true if the last time we tried to announce to this
 		// tracker succeeded, or if we haven't tried yet.
 		bool is_working() const { return fails == 0; }
+
+	private:
+		bool consume_stop_pending(time_point32 now);
+
+		bool stop_pending = false;
 	};
 
 	struct announce_entry;

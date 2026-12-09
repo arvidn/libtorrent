@@ -923,10 +923,6 @@ namespace libtorrent::aux {
 		void announce_with_tracker(event_t = event_t::none, bool high_priority = false);
 		void announce_tracker_now(aux::announce_entry& ae, event_t e, bool high_priority);
 
-		// stop_announcing() skips an endpoint whose announce is in flight;
-		// send the deferred event=stopped once that announce completes.
-		void announce_stopped_after(tracker_request const& r);
-
 		// populates the fields of a tracker_request that describe this
 		// torrent's state, i.e. everything that's the same regardless of
 		// which tracker it's being sent to. The caller still needs to set

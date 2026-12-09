@@ -226,10 +226,7 @@ void tracker_list::stop_announcing(time_point32 const now)
 		for (auto& aep : t.endpoints)
 		{
 			for (auto& a : aep.info_hashes)
-			{
-				a.next_announce = now;
-				a.min_announce = now;
-			}
+				a.request_stop(now);
 		}
 	}
 }
