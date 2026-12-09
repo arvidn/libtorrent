@@ -39,72 +39,85 @@ using namespace sim;
 using chrono::duration_cast;
 
 namespace {
+#if TORRENT_USE_SSL
+// the connections returned by test_request() outlive its scope
+std::shared_ptr<lt::aux::ssl::context> client_ssl_ctx()
+{
+	static auto const ctx = [] {
+		auto c = std::make_shared<lt::aux::ssl::context>(lt::aux::ssl::context::tls_client);
+		c->set_verify_mode(lt::aux::ssl::context::verify_none);
+		c->set_options(lt::aux::ssl::no_legacy_tls_versions);
+		return c;
+	}();
+	return ctx;
+}
+#endif
 
-	using conn_test_flags_t = flags::bitfield_flag<std::uint8_t, struct conn_test_flags_tag>;
-	constexpr conn_test_flags_t keep_alive = 0_bit;
-	constexpr conn_test_flags_t through_redirect = 1_bit;
+using conn_test_flags_t = flags::bitfield_flag<std::uint8_t, struct conn_test_flags_tag>;
+constexpr conn_test_flags_t keep_alive = 0_bit;
+constexpr conn_test_flags_t through_redirect = 1_bit;
 
-	using suite_flags_t = flags::bitfield_flag<std::uint8_t, struct suite_flags_tag>;
-	// run the suite against a sim::http_server::https (TLS-terminating) server
-	// and https:// URLs, instead of a plain HTTP server and http:// URLs
-	constexpr suite_flags_t use_https = 0_bit;
+using suite_flags_t = flags::bitfield_flag<std::uint8_t, struct suite_flags_tag>;
+// run the suite against a sim::http_server::https (TLS-terminating) server
+// and https:// URLs, instead of a plain HTTP server and http:// URLs
+constexpr suite_flags_t use_https = 0_bit;
 
-	struct sim_config : sim::default_config
+struct sim_config : sim::default_config
+{
+	// counts how many times each hostname was looked up via the regular
+	// (non-proxied) resolver, for tests that need to assert a hostname was
+	// (or wasn't) leaked to it
+	std::map<std::string, int> lookup_count;
+
+	chrono::high_resolution_clock::duration hostname_lookup(asio::ip::address const& requestor,
+		std::string hostname,
+		std::vector<asio::ip::address>& result,
+		boost::system::error_code& ec) override
 	{
-		// counts how many times each hostname was looked up via the regular
-		// (non-proxied) resolver, for tests that need to assert a hostname was
-		// (or wasn't) leaked to it
-		std::map<std::string, int> lookup_count;
+		++lookup_count[hostname];
 
-		chrono::high_resolution_clock::duration hostname_lookup(asio::ip::address const& requestor,
-			std::string hostname,
-			std::vector<asio::ip::address>& result,
-			boost::system::error_code& ec) override
+		if (hostname == "try-next.com")
 		{
-			++lookup_count[hostname];
+			result.push_back(make_address_v4("10.0.0.10"));
+			result.push_back(make_address_v4("10.0.0.9"));
+			result.push_back(make_address_v4("10.0.0.8"));
+			result.push_back(make_address_v4("10.0.0.7"));
+			result.push_back(make_address_v4("10.0.0.6"));
+			result.push_back(make_address_v4("10.0.0.5"));
+			result.push_back(make_address_v4("10.0.0.4"));
+			result.push_back(make_address_v4("10.0.0.3"));
 
-			if (hostname == "try-next.com")
-			{
-				result.push_back(make_address_v4("10.0.0.10"));
-				result.push_back(make_address_v4("10.0.0.9"));
-				result.push_back(make_address_v4("10.0.0.8"));
-				result.push_back(make_address_v4("10.0.0.7"));
-				result.push_back(make_address_v4("10.0.0.6"));
-				result.push_back(make_address_v4("10.0.0.5"));
-				result.push_back(make_address_v4("10.0.0.4"));
-				result.push_back(make_address_v4("10.0.0.3"));
-
-				// this is the IP that works, all other should fail
-				result.push_back(make_address_v4("10.0.0.2"));
-				return duration_cast<chrono::high_resolution_clock::duration>(
-					chrono::milliseconds(100));
-			}
-
-			if (hostname == "test-hostname.com")
-			{
-				result.push_back(make_address_v4("10.0.0.2"));
-				return duration_cast<chrono::high_resolution_clock::duration>(
-					chrono::milliseconds(100));
-			}
-
-			if (hostname == "dual-stack.test-hostname.com")
-			{
-				result.push_back(make_address_v4("10.0.0.2"));
-				result.push_back(make_address_v6("ff::dead:beef"));
-				return duration_cast<chrono::high_resolution_clock::duration>(
-					chrono::milliseconds(100));
-			}
-
-			if (hostname == "two-endpoints.com")
-			{
-				result.push_back(make_address_v4("10.0.0.2"));
-				result.push_back(make_address_v4("10.0.0.3"));
-				return duration_cast<chrono::high_resolution_clock::duration>(
-					chrono::milliseconds(100));
-			}
-
-			return default_config::hostname_lookup(requestor, hostname, result, ec);
+			// this is the IP that works, all other should fail
+			result.push_back(make_address_v4("10.0.0.2"));
+			return duration_cast<chrono::high_resolution_clock::duration>(
+				chrono::milliseconds(100));
 		}
+
+		if (hostname == "test-hostname.com")
+		{
+			result.push_back(make_address_v4("10.0.0.2"));
+			return duration_cast<chrono::high_resolution_clock::duration>(
+				chrono::milliseconds(100));
+		}
+
+		if (hostname == "dual-stack.test-hostname.com")
+		{
+			result.push_back(make_address_v4("10.0.0.2"));
+			result.push_back(make_address_v6("ff::dead:beef"));
+			return duration_cast<chrono::high_resolution_clock::duration>(
+				chrono::milliseconds(100));
+		}
+
+		if (hostname == "two-endpoints.com")
+		{
+			result.push_back(make_address_v4("10.0.0.2"));
+			result.push_back(make_address_v4("10.0.0.3"));
+			return duration_cast<chrono::high_resolution_clock::duration>(
+				chrono::milliseconds(100));
+		}
+
+		return default_config::hostname_lookup(requestor, hostname, result, ec);
+	}
 };
 } // anonymous namespace
 
@@ -145,12 +158,11 @@ std::shared_ptr<lt::aux::http_connection> test_request(io_context& ios,
 	bool const write_only = false
 #if TORRENT_USE_SSL
 	// an https:// url may cause more than one connection to be made (e.g. a
-	// redirect, or a keep-alive reconnect), all of which reference this
-	// context via a raw pointer for as long as the connection is alive, so
-	// the caller must own one that outlives its own sim.run() call rather
-	// than relying on a context local to this function.
+	// redirect, or a keep-alive reconnect), all of which need this context
+	// for as long as the connection is alive, so the caller must keep it
+	// alive across its own sim.run() call.
 	,
-	lt::aux::ssl::context* ext_ssl_ctx = nullptr
+	std::shared_ptr<lt::aux::ssl::context> ext_ssl_ctx = {}
 #endif
 )
 {
@@ -162,7 +174,6 @@ std::shared_ptr<lt::aux::http_connection> test_request(io_context& ios,
 	// context that outlives this function's return, so it cannot be
 	// constructed locally here -- the caller must supply one.
 	TORRENT_ASSERT(!https || ext_ssl_ctx);
-	lt::aux::ssl::context* ssl_ctx = ext_ssl_ctx;
 #endif
 
 	auto h = std::make_shared<lt::aux::http_connection>(
@@ -217,7 +228,7 @@ std::shared_ptr<lt::aux::http_connection> test_request(io_context& ios,
 		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
 			,
-		ssl_ctx
+		ext_ssl_ctx
 #endif
 	);
 
@@ -525,10 +536,10 @@ void run_test(lt::aux::proxy_settings ps, std::string url, int expect_size, int 
 	// redirect- or keep-alive-driven reconnects that happen during sim.run().
 	// only constructed for https:// requests, so the plain-HTTP majority of
 	// calls don't pay for an unused ssl::context.
-	std::optional<lt::aux::ssl::context> ssl_ctx;
+	std::shared_ptr<lt::aux::ssl::context> ssl_ctx;
 	if (https)
 	{
-		ssl_ctx.emplace(lt::aux::ssl::context::tls_client);
+		ssl_ctx = std::make_shared<lt::aux::ssl::context>(lt::aux::ssl::context::tls_client);
 		ssl_ctx->set_verify_mode(lt::aux::ssl::context::verify_none);
 		ssl_ctx->set_options(lt::aux::ssl::no_legacy_tls_versions);
 	}
@@ -548,7 +559,7 @@ void run_test(lt::aux::proxy_settings ps, std::string url, int expect_size, int 
 		false
 #if TORRENT_USE_SSL
 		,
-		ssl_ctx ? &*ssl_ctx : nullptr
+		ssl_ctx
 #endif
 	);
 
@@ -731,7 +742,7 @@ TORRENT_TEST(http_connection_write_only_drain_eof_forces_reconnect)
 		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
 			,
-		nullptr
+		std::weak_ptr<lt::aux::ssl::context>{}
 #endif
 	);
 
@@ -803,7 +814,7 @@ TORRENT_TEST(http_connection_close_releases_handlers)
 		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
 			,
-		nullptr
+		std::weak_ptr<lt::aux::ssl::context>{}
 #endif
 	);
 	tracked_handler.reset();
@@ -964,27 +975,25 @@ void test_connection_ssl_proxy(ssl_proxy_flags_t const flags)
 			return sim::send_response(403, "Not supported", 1337);
 		});
 
-#if TORRENT_USE_SSL
-	lt::aux::ssl::context ssl_ctx(lt::aux::ssl::context::tls_client);
-	ssl_ctx.set_verify_mode(lt::aux::ssl::context::verify_none);
-	ssl_ctx.set_options(lt::aux::ssl::no_legacy_tls_versions);
-#endif
-
-	auto h = std::make_shared<lt::aux::http_connection>(client_ios
-		, res
-		, [&client_counter](error_code const& ec, lt::aux::http_parser const&
-			, span<char const>, lt::aux::http_connection&)
-		{
+	auto h = std::make_shared<lt::aux::http_connection>(
+		client_ios,
+		res,
+		[&client_counter](error_code const& ec,
+			lt::aux::http_parser const&,
+			span<char const>,
+			lt::aux::http_connection&) {
 			client_counter++;
 			TEST_EQUAL(ec, boost::asio::error::operation_not_supported);
-		}
-		, 1024 * 1024, lt::aux::http_connect_handler()
-		, lt::aux::http_filter_handler()
-		, lt::aux::hostname_filter_handler()
+		},
+		1024 * 1024,
+		lt::aux::http_connect_handler(),
+		lt::aux::http_filter_handler(),
+		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
-		, &ssl_ctx
+			,
+		client_ssl_ctx()
 #endif
-		);
+	);
 
 	h->start("test-hostname.com", 8080, seconds(1), &ps, true /*ssl*/);
 
@@ -1084,7 +1093,7 @@ void test_connection_header(conn_test_flags_t const flags)
 		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
 			,
-		nullptr
+		std::weak_ptr<lt::aux::ssl::context>{}
 #endif
 	);
 
@@ -1183,7 +1192,7 @@ void test_http_connection_reuse(
 		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
 			,
-		nullptr
+		std::weak_ptr<lt::aux::ssl::context>{}
 #endif
 	);
 
@@ -1302,7 +1311,7 @@ TORRENT_TEST(http_connection_keepalive_reuse_timeout_does_not_reconnect)
 		lt::aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
 			,
-		nullptr
+		std::weak_ptr<lt::aux::ssl::context>{}
 #endif
 	);
 

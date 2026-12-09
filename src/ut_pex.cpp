@@ -612,8 +612,7 @@ namespace libtorrent {
 	{
 		aux::torrent* t = th.native_handle().get();
 		auto const& sett = t->session().settings();
-		if (t->torrent_file_ptr()->priv()
-			|| (t->is_i2p() && !sett.get_bool(settings_pack::allow_i2p_mixed)))
+		if (t->torrent_file_ptr()->priv() || !t->allow_clearnet_peers())
 		{
 			return {};
 		}

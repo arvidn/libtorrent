@@ -17,6 +17,7 @@ see LICENSE file.
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <tuple>
 #include <utility>
 
 #if TORRENT_USE_I2P
@@ -50,6 +51,18 @@ std::string_view find_arg_value(std::string_view args, std::string_view const ke
 }
 
 int g_next_connection_id = 0;
+
+// a 256 byte public key and a 128 byte signing key, followed by a KEY
+// certificate for Ed25519 signatures (type 7) and ElGamal crypto (type 0),
+// since libtorrent rejects destinations that don't look authentic
+std::pair<std::string, lt::sha256_hash> make_destination()
+{
+	std::array<char, 384 + 7> raw;
+	lt::aux::random_bytes(lt::span<char>(raw).first(384));
+	std::array<char, 7> const key_cert{5, 0, 4, 0, 7, 0, 0};
+	std::copy(key_cert.begin(), key_cert.end(), raw.begin() + 384);
+	return {lt::base64encode_i2p(raw), lt::hasher256(raw).final()};
+}
 
 template <typename Queue>
 std::shared_ptr<sam_connection> pop_open(Queue& q)
@@ -87,6 +100,14 @@ sam_session* sam_state::find_b32(std::string_view const name)
 	return nullptr;
 }
 
+sam_tunnel const* sam_state::find_tunnel(std::string_view const name_or_b64) const
+{
+	for (auto const& t : tunnels)
+		if (t.name == name_or_b64 || t.destination == name_or_b64)
+			return &t;
+	return nullptr;
+}
+
 sam_server::sam_server(asio::io_context& ios, unsigned short const listen_port)
 	: m_ios(ios)
 	, m_listen_socket(ios)
@@ -119,6 +140,11 @@ void sam_server::on_accept(error_code const& ec)
 
 void sam_server::stop() { m_listen_socket.close(); }
 
+void sam_server::add_server_tunnel(std::string name, asio::ip::tcp::endpoint const target)
+{
+	m_state->tunnels.push_back({std::move(name), make_destination().first, target});
+}
+
 std::optional<lt::sha256_hash> sam_server::destination(asio::ip::address const& client) const
 {
 	for (auto const& s : m_state->sessions)
@@ -128,7 +154,8 @@ std::optional<lt::sha256_hash> sam_server::destination(asio::ip::address const& 
 }
 
 sam_connection::sam_connection(asio::io_context& ios, std::shared_ptr<sam_state> state)
-	: m_socket(ios)
+	: m_ios(ios)
+	, m_socket(ios)
 	, m_state(std::move(state))
 	, m_id(g_next_connection_id++)
 {}
@@ -240,17 +267,8 @@ void sam_connection::session_create(std::string_view const id)
 		return;
 	}
 
-	// a 256 byte public key and a 128 byte signing key, followed by a KEY
-	// certificate for Ed25519 signatures (type 7) and ElGamal crypto (type 0),
-	// since libtorrent rejects destinations that don't look authentic
-	std::array<char, 384 + 7> raw;
-	lt::aux::random_bytes(lt::span<char>(raw).first(384));
-	std::array<char, 7> const key_cert{5, 0, 4, 0, 7, 0, 0};
-	std::copy(key_cert.begin(), key_cert.end(), raw.begin() + 384);
-
 	sam_session& s = m_state->sessions[std::string(id)];
-	s.destination = lt::base64encode_i2p(raw);
-	s.dest_hash = lt::hasher256(raw).final();
+	std::tie(s.destination, s.dest_hash) = make_destination();
 	s.b32_name = lt::base32encode_i2p(s.dest_hash) + ".b32.i2p";
 	s.client = m_socket.remote_endpoint().address();
 	m_session_id = id;
@@ -263,12 +281,19 @@ void sam_connection::naming_lookup(std::string_view const name)
 	sam_session const* s =
 		(name == "ME"_sv) ? m_state->find_session(m_session_id) : m_state->find_b32(name);
 
-	if (s == nullptr)
+	if (s != nullptr)
 	{
-		send("NAMING REPLY RESULT=KEY_NOT_FOUND NAME=" + std::string(name) + "\n");
+		send(
+			"NAMING REPLY RESULT=OK NAME=" + std::string(name) + " VALUE=" + s->destination + "\n");
 		return;
 	}
-	send("NAMING REPLY RESULT=OK NAME=" + std::string(name) + " VALUE=" + s->destination + "\n");
+	if (sam_tunnel const* t = m_state->find_tunnel(name))
+	{
+		send(
+			"NAMING REPLY RESULT=OK NAME=" + std::string(name) + " VALUE=" + t->destination + "\n");
+		return;
+	}
+	send("NAMING REPLY RESULT=KEY_NOT_FOUND NAME=" + std::string(name) + "\n");
 }
 
 void sam_connection::stream_connect(std::string_view const id, std::string_view const dest)
@@ -282,6 +307,11 @@ void sam_connection::stream_connect(std::string_view const id, std::string_view 
 	sam_session* target = m_state->find_destination(dest);
 	if (target == nullptr)
 	{
+		if (sam_tunnel const* t = m_state->find_tunnel(dest))
+		{
+			connect_tunnel(t->target);
+			return;
+		}
 		send("STREAM STATUS RESULT=CANT_REACH_PEER\n");
 		return;
 	}
@@ -324,6 +354,37 @@ void sam_connection::stream_accept(std::string_view const id)
 		if (m_state->on_session)
 			m_state->on_session(s->client);
 	}
+}
+
+void sam_connection::connect_tunnel(asio::ip::tcp::endpoint const& target)
+{
+	m_conn_state = state_t::waiting;
+	auto tunnel = std::make_shared<sam_connection>(m_ios, m_state);
+	tunnel->m_conn_state = state_t::waiting;
+	tunnel->m_socket.open(target.protocol());
+	tunnel->m_socket.async_connect(
+		target, [self = shared_from_this(), tunnel](error_code const& ec) {
+			if (self->m_conn_state != state_t::waiting)
+			{
+				tunnel->close("connector gone");
+				return;
+			}
+			if (ec)
+			{
+				tunnel->close(ec.message().c_str());
+				self->send("STREAM STATUS RESULT=CANT_REACH_PEER\n");
+				self->close_after_send("tunnel connect failed");
+				return;
+			}
+			self->log("relaying to tunnel [%d]", tunnel->m_id);
+			self->send("STREAM STATUS RESULT=OK\n");
+			self->m_peer = tunnel;
+			tunnel->m_peer = self;
+			self->m_conn_state = state_t::relay;
+			tunnel->m_conn_state = state_t::relay;
+			self->forward_residual();
+			tunnel->read();
+		});
 }
 
 void sam_connection::pair_with(std::shared_ptr<sam_connection> acceptor)

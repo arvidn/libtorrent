@@ -22,6 +22,7 @@ see LICENSE file.
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if TORRENT_USE_I2P
 
@@ -41,14 +42,25 @@ struct sam_session
 	bool accepted = false;
 };
 
+// a destination whose streams are relayed to a plain TCP endpoint, like an
+// i2p router's server tunnel
+struct sam_tunnel
+{
+	std::string name;
+	std::string destination;
+	asio::ip::tcp::endpoint target;
+};
+
 struct sam_state
 {
 	std::map<std::string, sam_session, std::less<>> sessions;
+	std::vector<sam_tunnel> tunnels;
 	std::function<void(asio::ip::address const&)> on_session;
 
 	sam_session* find_session(std::string_view id);
 	sam_session* find_destination(std::string_view b64);
 	sam_session* find_b32(std::string_view name);
+	sam_tunnel const* find_tunnel(std::string_view name_or_b64) const;
 };
 
 struct sam_connection : std::enable_shared_from_this<sam_connection>
@@ -88,10 +100,12 @@ private:
 	void naming_lookup(std::string_view name);
 	void stream_connect(std::string_view id, std::string_view dest);
 	void stream_accept(std::string_view id);
+	void connect_tunnel(asio::ip::tcp::endpoint const& target);
 	// sends bytes received after STREAM CONNECT/ACCEPT, but before pairing,
 	// to the peer
 	void forward_residual();
 
+	asio::io_context& m_ios;
 	asio::ip::tcp::socket m_socket;
 	std::shared_ptr<sam_state> m_state;
 
@@ -122,6 +136,10 @@ struct sam_server
 	void stop();
 
 	std::optional<lt::sha256_hash> destination(asio::ip::address const& client) const;
+
+	// makes ``name`` resolve to a new destination, whose streams are relayed
+	// to ``target``
+	void add_server_tunnel(std::string name, asio::ip::tcp::endpoint target);
 
 	// called with the client's address when its session issues its first
 	// STREAM ACCEPT. libtorrent does that once its SAM connection is fully

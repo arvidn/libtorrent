@@ -7,6 +7,7 @@ import gzip
 import base64
 import socket
 import socketserver
+import time
 import traceback
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -133,6 +134,18 @@ class http_handler(BaseHTTPRequestHandler):
                 "%s://localhost:%d/password_protected" % (scheme, port))
             self.send_header("Connection", "close")
             self.end_headers()
+        elif self.path.startswith('/announce_stopped_redirect') \
+                and 'event=stopped' in self.path:
+            # answer after the client has destructed the torrent. The https
+            # scheme makes the client create an SSL socket for the redirect
+            time.sleep(1)
+            self.send_response(302)
+            self.send_header("Location", "https://127.0.0.1:%d/announce"
+                % self.server.server_address[1])
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.request.close()
         elif self.path.startswith('/announce'):
             # record stopped announces to a file so the test can verify they were
             # actually delivered (the client-side alert may not fire for a stop

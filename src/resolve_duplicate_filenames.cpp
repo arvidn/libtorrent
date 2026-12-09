@@ -104,7 +104,7 @@ namespace {
 
 		// bounds the total cost of scanning a hash bucket for a real match,
 		// whether or not one is found. num_collisions above only counts
-		// confirmed duplicates' failed rename attempts, so a torrent with
+		// confirmed duplicates' rename attempts, so a torrent with
 		// many distinct (non-colliding) names steered onto the same crc,
 		// crc32 is linear, so this is cheap to construct deliberately,
 		// could otherwise force O(n^2) scanning here without ever tripping
@@ -184,6 +184,15 @@ namespace {
 			int cnt = 0;
 			for (;;)
 			{
+				++num_collisions;
+				if (num_collisions > max_duplicate_filenames)
+				{
+					ec = errors::too_many_duplicate_filenames;
+					// return the named object on every path, to allow NRVO
+					ret.clear();
+					return ret;
+				}
+
 				++cnt;
 				char new_ext[50];
 				std::snprintf(new_ext, sizeof(new_ext), ".%d%s", cnt, ext.c_str());
@@ -196,14 +205,6 @@ namespace {
 				{
 					files.insert({new_hash, {i, path_index_t{}}});
 					break;
-				}
-				++num_collisions;
-				if (num_collisions > max_duplicate_filenames)
-				{
-					ec = errors::too_many_duplicate_filenames;
-					// return the named object on every path, to allow NRVO
-					ret.clear();
-					return ret;
 				}
 			}
 			ret.insert({i, filename});
@@ -232,7 +233,8 @@ namespace {
 	// leaving cnt at whichever N was accepted, so a later call (another
 	// member of the same colliding group) resumes the count instead of
 	// restarting it. std::nullopt, with ec set, once num_collisions
-	// exceeds cfg.max_duplicate_filenames.
+	// exceeds cfg.max_duplicate_filenames. Every candidate tried counts
+	// against the budget, the accepted one included.
 	template <typename Taken>
 	std::optional<std::string> next_dedup_candidate(string_view const base,
 		string_view const ext,
@@ -245,6 +247,13 @@ namespace {
 		std::string candidate;
 		for (;;)
 		{
+			// every candidate counts, including one that's free, so the
+			// budget bounds the number of renamed files too
+			if (++num_collisions > cfg.max_duplicate_filenames)
+			{
+				ec = errors::too_many_duplicate_filenames;
+				return std::nullopt;
+			}
 			++cnt;
 			// reuses candidate's existing buffer across iterations,
 			// rather than materializing a fresh concatenated string
@@ -255,11 +264,6 @@ namespace {
 			candidate.append(ext);
 			if (!taken(string_view(candidate)))
 				break;
-			if (++num_collisions > cfg.max_duplicate_filenames)
-			{
-				ec = errors::too_many_duplicate_filenames;
-				return std::nullopt;
-			}
 		}
 		return candidate;
 	}

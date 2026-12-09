@@ -24,7 +24,7 @@ see LICENSE file.
 #include "libtorrent/file_storage.hpp"
 #include "libtorrent/hasher.hpp"
 #include "libtorrent/add_torrent_params.hpp"
-#include "libtorrent/aux_/storage_free_list.hpp"
+#include "libtorrent/aux_/storage_array.hpp"
 
 #include <type_traits>
 #include <vector>
@@ -88,20 +88,11 @@ namespace {
 		storage_holder new_torrent(storage_params const& params
 			, std::shared_ptr<void> const&) override
 		{
-			// make sure we can remove this torrent without causing a memory
-			// allocation, by causing the allocation now instead
-			storage_index_t const idx = m_free_slots.new_index(m_torrents.end_index());
-			auto storage = std::make_unique<posix_storage>(params);
-			if (idx == m_torrents.end_index()) m_torrents.emplace_back(std::move(storage));
-			else m_torrents[idx] = std::move(storage);
+			storage_index_t const idx = m_torrents.add(std::make_shared<posix_storage>(params));
 			return {idx, *this};
 		}
 
-		void remove_torrent(storage_index_t const idx) override
-		{
-			m_torrents[idx].reset();
-			m_free_slots.add(idx);
-		}
+		void remove_torrent(storage_index_t const idx) override { m_torrents.remove(idx); }
 
 		void abort(bool) override {}
 
@@ -111,6 +102,15 @@ namespace {
 			disk_job_flags_t,
 			read_ahead_hint = {}) override
 		{
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios, [this, h = std::move(handler)] {
+					h(disk_buffer_holder(m_buffer_pool, nullptr), aborted());
+				});
+				return;
+			}
+
 			disk_buffer_holder buffer = disk_buffer_holder(
 				m_buffer_pool, m_buffer_pool.allocate_buffer("send buffer"), true);
 			storage_error error;
@@ -128,7 +128,7 @@ namespace {
 
 			span<char> const buf = {buffer.data(), r.length};
 
-			m_torrents[storage]->read(m_settings, buf, r.piece, r.start, error);
+			st->read(m_settings, buf, r.piece, r.start, error);
 
 			if (!error.ec)
 			{
@@ -150,12 +150,19 @@ namespace {
 			, std::function<void(storage_error const&)> handler
 			, disk_job_flags_t) override
 		{
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios, [h = std::move(handler)] { h(aborted()); });
+				return false;
+			}
+
 			span<char> const b = { const_cast<char*>(buf), r.length };
 
 			auto const start_time = aux::steady_clock::now();
 
 			storage_error error;
-			m_torrents[storage]->write(m_settings, b, r.piece, r.start, error);
+			st->write(m_settings, b, r.piece, r.start, error);
 
 			if (!error.ec)
 			{
@@ -176,9 +183,16 @@ namespace {
 			, span<sha256_hash> block_hashes, disk_job_flags_t flags
 			, std::function<void(piece_index_t, sha1_hash const&, storage_error const&)> handler) override
 		{
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios, [=, h = std::move(handler)] { h(piece, sha1_hash{}, aborted()); });
+				return;
+			}
+
 			// writes go straight to the file, so there is nothing to flush
 			// before completing the job
-			if (m_torrents[storage]->disable_hash_checks())
+			if (st->disable_hash_checks())
 			{
 				post(
 					m_ios, [=, h = std::move(handler)] { h(piece, sha1_hash{}, storage_error{}); });
@@ -202,8 +216,6 @@ namespace {
 			}
 			hasher ph;
 			hasher256 h2;
-
-			posix_storage* st = m_torrents[storage].get();
 
 			int const piece_size = v1 ? st->files().piece_size(piece) : 0;
 			int const piece_size2 = v2 ? st->files().piece_size2(piece) : 0;
@@ -254,6 +266,13 @@ namespace {
 		void async_hash2(storage_index_t storage, piece_index_t const piece, int offset, disk_job_flags_t
 			, std::function<void(piece_index_t, sha256_hash const&, storage_error const&)> handler) override
 		{
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios, [=, h = std::move(handler)] { h(piece, sha256_hash{}, aborted()); });
+				return;
+			}
+
 			auto const start_time = aux::steady_clock::now();
 
 			disk_buffer_holder buffer =
@@ -266,8 +285,6 @@ namespace {
 				post(m_ios, [=, h = std::move(handler)]{ h(piece, sha256_hash{}, error); });
 				return;
 			}
-
-			posix_storage* st = m_torrents[storage].get();
 
 			int const piece_size = st->files().piece_size2(piece);
 
@@ -301,7 +318,13 @@ namespace {
 			, move_flags_t const flags
 			, std::function<void(status_t, std::string const&, storage_error const&)> handler) override
 		{
-			posix_storage* st = m_torrents[storage].get();
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios,
+					[h = std::move(handler)] { h(disk_status::fatal_disk_error, {}, aborted()); });
+				return;
+			}
 			storage_error ec;
 			auto result = translate_error(ec, [&] { return st->move_storage(p, flags, ec); });
 			if (ec.operation == operation_t::exception)
@@ -311,8 +334,8 @@ namespace {
 
 		void async_release_files(storage_index_t storage, std::function<void()> handler) override
 		{
-			posix_storage* st = m_torrents[storage].get();
-			st->release_files();
+			if (auto const st = m_torrents.find(storage))
+				st->release_files();
 			if (!handler) return;
 			post(m_ios, [=]{ handler(); });
 		}
@@ -320,8 +343,13 @@ namespace {
 		void async_delete_files(storage_index_t storage, remove_flags_t const options
 			, std::function<void(storage_error const&)> handler) override
 		{
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios, [h = std::move(handler)] { h(aborted()); });
+				return;
+			}
 			storage_error error;
-			posix_storage* st = m_torrents[storage].get();
 			st->delete_files(options, error);
 			post(m_ios, [=, h = std::move(handler)]{ h(error); });
 		}
@@ -332,7 +360,13 @@ namespace {
 			std::function<void(status_t, storage_error const&, typed_bitfield<piece_index_t>)>
 				handler) override
 		{
-			posix_storage* st = m_torrents[storage].get();
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios,
+					[h = std::move(handler)] { h(disk_status::fatal_disk_error, aborted(), {}); });
+				return;
+			}
 
 			add_torrent_params tmp;
 			add_torrent_params const* rd = resume_data ? resume_data : &tmp;
@@ -395,7 +429,14 @@ namespace {
 			, std::string name
 			, std::function<void(std::string const&, file_index_t, storage_error const&)> handler) override
 		{
-			posix_storage* st = m_torrents[storage].get();
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios, [idx, h = std::move(handler), n = std::move(name)]() mutable {
+					h(std::move(n), idx, aborted());
+				});
+				return;
+			}
 			storage_error error;
 			st->rename_file(idx, name, error);
 			post(m_ios, [idx, error, h = std::move(handler), n = std::move(name)] () mutable
@@ -413,7 +454,14 @@ namespace {
 			, std::function<void(storage_error const&
 				, aux::vector<download_priority_t, file_index_t>)> handler) override
 		{
-			posix_storage* st = m_torrents[storage].get();
+			auto const st = m_torrents.find(storage);
+			if (!st)
+			{
+				post(m_ios, [p = std::move(prio), h = std::move(handler)]() mutable {
+					h(aborted(), std::move(p));
+				});
+				return;
+			}
 			storage_error error;
 			st->set_file_priority(m_settings, prio, error);
 			post(m_ios, [p = std::move(prio), h = std::move(handler), error] () mutable
@@ -434,11 +482,12 @@ namespace {
 		void submit_jobs() override {}
 
 	private:
+		static storage_error aborted()
+		{
+			return storage_error(boost::asio::error::operation_aborted);
+		}
 
-		aux::vector<std::unique_ptr<posix_storage>, storage_index_t> m_torrents;
-
-		// slots that are unused in the m_torrents vector
-		aux::storage_free_list m_free_slots;
+		aux::storage_array<posix_storage> m_torrents;
 
 		settings_interface const& m_settings;
 

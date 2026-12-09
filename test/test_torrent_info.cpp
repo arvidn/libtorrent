@@ -1740,6 +1740,42 @@ TORRENT_TEST(resolve_duplicates)
 		test_resolve_duplicates(t);
 }
 
+// every file that has to be renamed counts against max_duplicate_filenames,
+// also when the first name we try is free
+TORRENT_TEST(resolve_duplicates_limit)
+{
+	std::vector<lt::create_file_entry> fs;
+	for (auto const name : {"test/a", "test/A", "test/b", "test/B", "test/c", "test/C"})
+	{
+		fs.emplace_back(name, 0x4000);
+	}
+
+	lt::create_torrent t(std::move(fs), 0x4000, create_torrent::v1_only);
+
+	for (auto const i : t.piece_range())
+		t.set_hash(i, sha1_hash::max());
+
+	std::vector<char> const buf = t.generate_buf();
+
+	{
+		error_code ec;
+		load_torrent_limits cfg;
+		cfg.max_duplicate_filenames = 3;
+		auto const atp = load_torrent_buffer(buf, ec, cfg);
+		TEST_CHECK(!ec);
+		TEST_CHECK(atp.ti);
+		TEST_EQUAL(atp.renamed_path_elements.size(), 3);
+	}
+
+	{
+		error_code ec;
+		load_torrent_limits cfg;
+		cfg.max_duplicate_filenames = 2;
+		load_torrent_buffer(buf, ec, cfg);
+		TEST_EQUAL(ec, errors::too_many_duplicate_filenames);
+	}
+}
+
 namespace {
 
 // N files that all sanitize to the identical name, forcing the
@@ -1767,12 +1803,14 @@ struct duplicate_limit_case_t
 };
 
 std::vector<duplicate_limit_case_t> const duplicate_limit_cases = {
-	// 2 duplicates need only 1 (always-successful) rename attempt, so the
-	// collision counter never increments past 0
-	{2, 0, error_code()},
+	// every rename attempt counts against the limit, the successful one
+	// included. 2 duplicates need 1 attempt
+	{2, 0, errors::too_many_duplicate_filenames},
+	{2, 1, error_code()},
 	// 3 duplicates need a second rename whose first attempt collides with
-	// the first rename's result, incrementing the counter to 1
-	{3, 0, errors::too_many_duplicate_filenames},
+	// the first rename's result, 3 attempts in total
+	{3, 2, errors::too_many_duplicate_filenames},
+	{3, 3, error_code()},
 };
 
 } // anonymous namespace
@@ -2300,8 +2338,8 @@ TORRENT_TEST(load_torrent_case_sensitive_dedup)
 // from 4 and lands on "name-5" on its first try. Restarting from 0 for
 // the file would re-probe "name-1" through "name-4" (all already taken)
 // first, burning four collisions it didn't need to.
-// max_duplicate_filenames is tuned so the group's first three failed
-// probes (for "Name") stay within budget, but those four extra ones
+// max_duplicate_filenames is tuned so the group's five probes (four for
+// "Name", one for the file) stay within budget, but those four extra ones
 // would tip it over.
 TORRENT_TEST(dedup_per_directory_resumes_directory_counter)
 {
@@ -2318,7 +2356,7 @@ TORRENT_TEST(dedup_per_directory_resumes_directory_counter)
 	load_torrent_limits cfg;
 	cfg.sanitize_flags =
 		path_sanitize_flags::default_flags | path_sanitize_flags::deduplicate_per_directory;
-	cfg.max_duplicate_filenames = 3;
+	cfg.max_duplicate_filenames = 5;
 	auto const atp = load_torrent_buffer(buf, ec, cfg);
 	TEST_CHECK(!ec);
 	TEST_CHECK(atp.ti);

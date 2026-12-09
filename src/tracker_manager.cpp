@@ -312,7 +312,8 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 #if TORRENT_USE_SSL
 		// the ssl context is per-torrent, so it is part of the connection's
 		// identity for https. For plain http it is irrelevant (left null).
-		if (key.ssl) key.ssl_ctx = req.ssl_ctx;
+		if (key.ssl)
+			key.ssl_ctx = req.ssl_ctx.get();
 #endif
 #if TORRENT_USE_I2P
 		key.i2p_conn = req.i2pconn;
@@ -524,8 +525,10 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 					};
 
 					// the torrent refused to create RTC peers, connecting to the
-					// tracker anyway would bypass that policy
-					if (ec == boost::asio::error::operation_not_supported)
+					// tracker anyway would bypass that policy. operation_aborted
+					// means the torrent was removed while generating offers
+					if (ec == boost::asio::error::operation_not_supported
+						|| ec == boost::asio::error::operation_aborted)
 						return fail(ec);
 
 					// a proxy may have been enabled while the offers were being

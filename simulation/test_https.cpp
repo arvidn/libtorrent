@@ -71,18 +71,18 @@ namespace {
 				  std::move(cert_file),
 				  std::move(key_file),
 				  std::move(ssl_setup))
-			, ssl_ctx(lt::aux::ssl::context::sslv23_client)
+			, ssl_ctx(std::make_shared<lt::aux::ssl::context>(lt::aux::ssl::context::sslv23_client))
 		{
 			http.register_handler(
 				"/test_file", [](std::string, std::string, std::map<std::string, std::string>&) {
 					return sim::send_response(200, "OK", 0);
 				});
 
-			ssl_ctx.set_verify_mode(lt::aux::ssl::context::verify_peer);
+			ssl_ctx->set_verify_mode(lt::aux::ssl::context::verify_peer);
 			if (!client_trust_file.empty())
 			{
 				error_code ec;
-				ssl_ctx.load_verify_file(ssl_fixture_path(client_trust_file), ec);
+				ssl_ctx->load_verify_file(ssl_fixture_path(client_trust_file), ec);
 				TEST_CHECK(!ec);
 			}
 		}
@@ -114,7 +114,7 @@ namespace {
 				},
 				lt::aux::http_filter_handler(),
 				lt::aux::hostname_filter_handler(),
-				&ssl_ctx);
+				ssl_ctx);
 
 			conn->get(url,
 				seconds(1),
@@ -136,7 +136,7 @@ namespace {
 		sim::asio::io_context client_ios;
 		lt::aux::resolver res;
 		sim::http_server http;
-		lt::aux::ssl::context ssl_ctx;
+		std::shared_ptr<lt::aux::ssl::context> ssl_ctx;
 
 		std::shared_ptr<lt::aux::http_connection> conn;
 		bool connected = false;
@@ -228,7 +228,7 @@ TORRENT_TEST(https_reject_expired_certificate)
 	https_fixture f("hostname_cert.pem", "hostname_key.pem", "hostname_cert.pem");
 	// hostname_cert.pem's notAfter is in the year 2300; validate as though
 	// it's the year 2400 instead
-	set_verification_time(f.ssl_ctx, 13569465600); // 2400-01-01T00:00:00Z
+	set_verification_time(*f.ssl_ctx, 13569465600); // 2400-01-01T00:00:00Z
 	f.attempt("https://test-hostname.com:8080/test_file");
 	f.sim.run();
 
@@ -244,7 +244,7 @@ TORRENT_TEST(https_reject_expired_certificate)
 TORRENT_TEST(https_reject_not_yet_valid_certificate)
 {
 	https_fixture f("hostname_cert.pem", "hostname_key.pem", "hostname_cert.pem");
-	set_verification_time(f.ssl_ctx, 1577836800); // 2020-01-01T00:00:00Z
+	set_verification_time(*f.ssl_ctx, 1577836800); // 2020-01-01T00:00:00Z
 	f.attempt("https://test-hostname.com:8080/test_file");
 	f.sim.run();
 
@@ -271,9 +271,9 @@ TORRENT_TEST(https_reject_unsupported_protocol)
 
 	// certificate validation is irrelevant to this test, only the protocol
 	// negotiation is under test
-	f.ssl_ctx.set_verify_mode(lt::aux::ssl::context::verify_none);
+	f.ssl_ctx->set_verify_mode(lt::aux::ssl::context::verify_none);
 	// client: at most TLS 1.2
-	f.ssl_ctx.set_options(lt::aux::ssl::context::no_tlsv1_3);
+	f.ssl_ctx->set_options(lt::aux::ssl::context::no_tlsv1_3);
 
 	f.attempt("https://10.0.0.2:8080/test_file");
 	f.sim.run();

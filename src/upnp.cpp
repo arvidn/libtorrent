@@ -113,13 +113,13 @@ upnp::upnp(io_context& ios,
 	, m_netmask(netmask)
 	, m_device(std::move(listen_device))
 #if TORRENT_USE_SSL
-	, m_ssl_ctx(ssl::context::tls_client)
+	, m_ssl_ctx(std::make_shared<ssl::context>(ssl::context::tls_client))
 #endif
 	, m_listen_handle(std::move(ls))
 {
 #if TORRENT_USE_SSL
-	m_ssl_ctx.set_verify_mode(aux::ssl::context::verify_none);
-	m_ssl_ctx.set_options(aux::ssl::no_legacy_tls_versions);
+	m_ssl_ctx->set_verify_mode(aux::ssl::context::verify_none);
+	m_ssl_ctx->set_options(aux::ssl::no_legacy_tls_versions);
 #endif
 }
 
@@ -471,7 +471,7 @@ void upnp::connect(rootdevice& d)
 			hostname_filter_handler()
 #if TORRENT_USE_SSL
 				,
-			&m_ssl_ctx
+			m_ssl_ctx
 #endif
 		);
 		d.upnp_connection->get(d.url, seconds(30));
@@ -906,7 +906,7 @@ void upnp::update_map(rootdevice& d, port_mapping_t const i)
 			hostname_filter_handler()
 #if TORRENT_USE_SSL
 				,
-			&m_ssl_ctx
+			m_ssl_ctx
 #endif
 		);
 
@@ -926,7 +926,7 @@ void upnp::update_map(rootdevice& d, port_mapping_t const i)
 			hostname_filter_handler()
 #if TORRENT_USE_SSL
 				,
-			&m_ssl_ctx
+			m_ssl_ctx
 #endif
 		);
 		bind_info_t bi{m.device, m.local_ep.address()};
@@ -1184,7 +1184,7 @@ void upnp::on_upnp_xml(error_code const& e
 		hostname_filter_handler()
 #if TORRENT_USE_SSL
 			,
-		&m_ssl_ctx
+		m_ssl_ctx
 #endif
 	);
 	d.upnp_connection->start(d.hostname, d.port, seconds(10));

@@ -60,9 +60,7 @@ namespace libtorrent::aux {
 		// TODO: 2 support authentication here. tracker_req().auth
 		error_code ec;
 		aux::url_view const url = parse_url_view(tracker_req().url, ec);
-		int port = url.port;
-		if (port == -1)
-			port = url.protocol == "http" ? 80 : 443;
+		int const port = url.port;
 
 		if (ec)
 		{
@@ -82,6 +80,13 @@ namespace libtorrent::aux {
 			return;
 		}
 #endif
+
+		// UDP trackers have no well-known default port
+		if (port <= 0 || port > 0xffff)
+		{
+			tracker_connection::fail(error_code(errors::invalid_port), operation_t::parse_address);
+			return;
+		}
 
 		aux::session_settings const& settings = m_man.settings();
 

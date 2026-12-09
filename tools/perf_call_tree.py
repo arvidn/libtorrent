@@ -133,7 +133,8 @@ def run_perf_script(perf_data: Path, tid: Optional[str] = None) -> Iterator[str]
         raise SystemExit(
             "ERROR: 'perf' is not installed or not in PATH.\n"
             "  Debian/Ubuntu: sudo apt install linux-perf (or linux-tools-*)\n"
-            "  Fedora/RHEL:   sudo dnf install perf"
+            "  Fedora/RHEL:   sudo dnf install perf\n"
+            "  SLES/openSUSE: sudo zypper install perf"
         )
     assert proc.stdout is not None
     try:

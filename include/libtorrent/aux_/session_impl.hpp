@@ -177,6 +177,11 @@ namespace aux {
 			return {local_endpoint.address(), local_endpoint.port()};
 		}
 
+		int max_receive_window() const override { return max_utp_receive_window; }
+
+		// derived from the UDP socket's kernel receive buffer size
+		int max_utp_receive_window = std::numeric_limits<int>::max();
+
 		// returns true if this listen socket/interface can reach and be reached
 		// by the given address. This is useful to know whether it should be
 		// announced to a tracker (given the tracker's IP) or whether it should
@@ -921,7 +926,7 @@ namespace aux {
 
 #if TORRENT_USE_SSL
 			// this is a generic SSL context used when talking to HTTPS servers
-			ssl::context m_ssl_ctx;
+			std::shared_ptr<ssl::context> m_ssl_ctx;
 #endif
 
 #ifdef TORRENT_SSL_PEERS
@@ -1081,7 +1086,7 @@ namespace aux {
 #endif
 
 #if TORRENT_USE_SSL
-			ssl::context* ssl_ctx() override { return &m_ssl_ctx; }
+			ssl::context* ssl_ctx() override { return m_ssl_ctx.get(); }
 #endif
 #ifdef TORRENT_SSL_PEERS
 			void on_incoming_utp_ssl(socket_type s);

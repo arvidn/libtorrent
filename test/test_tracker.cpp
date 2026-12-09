@@ -560,6 +560,40 @@ TORRENT_TEST(udp_tracker_v6)
 	}
 }
 
+namespace {
+
+void test_udp_tracker_bad_port(char const* const url)
+{
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, test_listen_interface());
+	lt::session s(pack);
+
+	add_torrent_params addp = ::create_torrent(nullptr, "temporary", 16 * 1024, 13, false);
+	addp.trackers.push_back(url);
+	addp.flags &= ~torrent_flags::paused;
+	addp.flags &= ~torrent_flags::auto_managed;
+	addp.save_path = ".";
+	s.add_torrent(addp);
+
+	alert const* a = wait_for_alert(s, tracker_error_alert::alert_type, "s");
+	TEST_CHECK(a != nullptr);
+	if (auto const* te = alert_cast<tracker_error_alert>(a))
+		TEST_EQUAL(te->error, error_code(errors::invalid_port));
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(udp_tracker_missing_port) { test_udp_tracker_bad_port("udp://127.0.0.1/announce"); }
+
+TORRENT_TEST(udp_tracker_empty_port) { test_udp_tracker_bad_port("udp://127.0.0.1:/announce"); }
+
+TORRENT_TEST(udp_tracker_port_zero) { test_udp_tracker_bad_port("udp://127.0.0.1:0/announce"); }
+
+TORRENT_TEST(udp_tracker_port_out_of_range)
+{
+	test_udp_tracker_bad_port("udp://127.0.0.1:65536/announce");
+}
+
 TORRENT_TEST(http_peers)
 {
 	int const http_port = start_web_server();
@@ -1369,5 +1403,71 @@ TORRENT_TEST(stop_tracker_timeout_zero_timeout)
 	std::printf("\n\nexpect to NOT get a request with &event=stopped\n\n");
 	test_stop_tracker_timeout(0);
 }
+
+#if TORRENT_USE_SSL && defined TORRENT_SSL_PEERS
+// the event=stopped announce outlives the torrent and its SSL context. A
+// redirect to https after the torrent is gone needs a new SSL socket, which
+// must not be created from the torrent's freed context
+TORRENT_TEST(ssl_torrent_stopped_redirect)
+{
+	int const port = start_web_server(false, false, true, -1);
+
+	settings_pack p = settings();
+	p.set_str(settings_pack::listen_interfaces, "127.0.0.1:0s");
+	p.set_bool(settings_pack::enable_dht, false);
+	p.set_bool(settings_pack::enable_lsd, false);
+	p.set_bool(settings_pack::enable_upnp, false);
+	p.set_bool(settings_pack::enable_natpmp, false);
+
+	lt::session s(p);
+
+	error_code ec;
+	filesystem::remove_all("tmp5_tracker", ec);
+	create_directory("tmp5_tracker", ec);
+	ofstream file(combine_path("tmp5_tracker", "temporary").c_str());
+	add_torrent_params tp = ::create_torrent(&file,
+		"temporary",
+		16 * 1024,
+		13,
+		false,
+		{},
+		combine_path("..", combine_path("ssl", "root_ca_cert.pem")));
+	file.close();
+	TEST_CHECK(!tp.ti->ssl_cert().empty());
+
+	tp.flags &= ~torrent_flags::paused;
+	tp.flags &= ~torrent_flags::auto_managed;
+	tp.flags |= torrent_flags::seed_mode;
+	tp.save_path = "tmp5_tracker";
+	tp.trackers.push_back(
+		"http://127.0.0.1:" + std::to_string(port) + "/announce_stopped_redirect");
+	torrent_handle h = s.add_torrent(tp);
+
+	wait_for_alert(s, tracker_reply_alert::alert_type, "s");
+
+	s.remove_torrent(h);
+	h = torrent_handle();
+
+	// keep the session running past the redirect
+	int stopped = 0;
+	time_point const end_time = clock_type::now() + seconds(4);
+	for (time_point now = clock_type::now(); now < end_time; now = clock_type::now())
+	{
+		s.wait_for_alert(end_time - now);
+		std::vector<alert*> alerts;
+		s.pop_alerts(&alerts);
+		for (auto const* a : alerts)
+		{
+			std::printf("[%s] %s\n", a->what(), a->message().c_str());
+			if (auto const* ta = alert_cast<tracker_announce_alert>(a);
+				ta != nullptr && ta->event == event_t::stopped)
+				++stopped;
+		}
+	}
+	TEST_CHECK(stopped > 0);
+
+	stop_web_server();
+}
+#endif
 #endif
 #endif
