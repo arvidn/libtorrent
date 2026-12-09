@@ -895,6 +895,13 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 		m_peer_ssl_ctx.set_verify_mode(ssl::context::verify_none, ec);
 		m_peer_ssl_ctx.set_options(ssl::no_legacy_tls_versions, ec);
 		ssl::set_server_name_callback(ssl::get_handle(m_peer_ssl_ctx), ssl_server_name_callback, this, ec);
+#ifdef TORRENT_USE_WOLFSSL
+		// wolfSSL refuses to accept on a context without a certificate unless
+		// a cert callback is set. The certificate is installed by the SNI
+		// callback, reaching this means no torrent was selected
+		SSL_CTX_set_cert_cb(
+			ssl::get_handle(m_peer_ssl_ctx), [](SSL*, void*) { return 0; }, nullptr);
+#endif
 #endif // TORRENT_SSL_PEERS
 
 #ifndef TORRENT_DISABLE_DHT
