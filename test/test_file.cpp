@@ -798,6 +798,15 @@ TORRENT_TEST(unc_tests)
 		TEST_EQUAL(ec, error_code());
 		TEST_CHECK(!exists(long_file_name1));
 	}
+
+	// the test harness removes the unit directory with
+	// std::filesystem::remove_all(), which on MinGW can't handle paths
+	// exceeding MAX_PATH, and hangs
+	lt::remove(long_file_name2, ec);
+	TEST_EQUAL(ec, error_code());
+	lt::remove(long_dir_name, ec);
+	TEST_EQUAL(ec, error_code());
+	TEST_CHECK(!exists(long_dir_name));
 }
 
 TORRENT_TEST(unc_paths)
