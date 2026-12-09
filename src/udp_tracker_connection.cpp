@@ -63,9 +63,8 @@ namespace libtorrent::aux {
 		int port;
 		error_code ec;
 
-		std::tie(protocol, std::ignore, hostname, port, std::ignore)
-			= parse_url_components(tracker_req().url, ec);
-		if (port == -1) port = protocol == "http" ? 80 : 443;
+		std::tie(protocol, std::ignore, hostname, port, std::ignore) =
+			parse_url_components(tracker_req().url, ec);
 
 		if (ec)
 		{
@@ -85,6 +84,13 @@ namespace libtorrent::aux {
 			return;
 		}
 #endif
+
+		// UDP trackers have no well-known default port
+		if (port <= 0 || port > 0xffff)
+		{
+			tracker_connection::fail(error_code(errors::invalid_port), operation_t::parse_address);
+			return;
+		}
 
 		aux::session_settings const& settings = m_man.settings();
 

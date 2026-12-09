@@ -36,6 +36,10 @@ namespace aux {
 	struct TORRENT_EXTRA_EXPORT utp_socket_interface
 	{
 		virtual udp::endpoint get_local_endpoint() = 0;
+		// the largest receive window a uTP stream on this socket should
+		// advertise. All streams share the socket's kernel receive buffer.
+		virtual int max_receive_window() const = 0;
+
 	protected:
 		virtual ~utp_socket_interface() = default;
 	};

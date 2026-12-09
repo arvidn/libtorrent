@@ -821,6 +821,15 @@ namespace libtorrent::aux {
 		TORRENT_ASSERT(int(m_priority_boundaries.size()) >= priority);
 
 		auto const range = priority_range(priority);
+		// a corrupt bucket would turn into an out-of-bounds index below.
+		// Rebuilding the piece list from m_piece_map recovers from it
+		TORRENT_ASSERT(range.first <= range.second);
+		TORRENT_ASSERT(range.second <= m_pieces.end_index());
+		if (range.first > range.second || range.second > m_pieces.end_index())
+		{
+			m_dirty = true;
+			return;
+		}
 		prio_index_t new_index = (range.second == range.first)
 			? range.first
 			: prio_index_t(
@@ -1043,6 +1052,15 @@ namespace libtorrent::aux {
 		TORRENT_ASSERT(m_piece_map[m_pieces[elem_index]].priority(this) == priority);
 
 		auto const range = priority_range(priority);
+		TORRENT_ASSERT(range.first <= elem_index);
+		TORRENT_ASSERT(elem_index < range.second);
+		TORRENT_ASSERT(range.second <= m_pieces.end_index());
+		if (elem_index < range.first || elem_index >= range.second
+			|| range.second > m_pieces.end_index())
+		{
+			m_dirty = true;
+			return;
+		}
 		prio_index_t const other_index(
 			int(random(aux::numeric_cast<std::uint32_t>(static_cast<int>(range.second - range.first) - 1)))
 			+ static_cast<int>(range.first));
@@ -1619,6 +1637,7 @@ namespace libtorrent::aux {
 			<< index << ")" << std::endl;
 #endif
 
+		int const prev_priority = p.priority(this);
 		bool have_piece = p.flushed();
 		if (!have_piece)
 		{
@@ -1645,10 +1664,18 @@ namespace libtorrent::aux {
 			}
 		}
 
-		p.set_not_flushed();
+		// unless we have the piece, p.index is its position in the piece list
+		if (p.flushed())
+			p.set_not_flushed();
 
 		if (m_dirty) return;
-		if (p.priority(this) >= 0) add(index);
+		int const new_priority = p.priority(this);
+		if (new_priority == prev_priority)
+			return;
+		if (prev_priority == -1)
+			add(index);
+		else
+			update(prev_priority, p.index);
 	}
 
 	// this is used to indicate that we successfully have

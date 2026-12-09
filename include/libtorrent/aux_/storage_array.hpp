@@ -31,15 +31,30 @@ struct storage_array
 		return idx;
 	}
 
-	void remove(storage_index_t const idx)
+	// returns false if idx did not refer to a storage
+	bool remove(storage_index_t const idx)
 	{
-		TORRENT_ASSERT(m_torrents[idx] != nullptr);
+		// adding idx to the free list twice would hand it out twice
+		if (!find(idx))
+			return false;
 		m_torrents[idx].reset();
 		m_free_slots.add(idx);
+		return true;
 	}
 
 	std::shared_ptr<Storage>& operator[](storage_index_t const idx)
 	{
+		return m_torrents[idx];
+	}
+
+	// nullptr if idx is out of range or its slot is free. Callers are not
+	// expected to pass such an index, the job is failed if they do
+	std::shared_ptr<Storage> find(storage_index_t const idx) const
+	{
+		TORRENT_ASSERT(idx < m_torrents.end_index());
+		if (idx >= m_torrents.end_index())
+			return {};
+		TORRENT_ASSERT(m_torrents[idx]);
 		return m_torrents[idx];
 	}
 

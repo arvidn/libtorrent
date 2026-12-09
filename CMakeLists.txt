@@ -659,6 +659,22 @@ if (WIN32)
 			WIN32_LEAN_AND_MEAN # prevent winsock1 to be included
 	)
 
+	if (MINGW)
+		# mingw-w64 defines _POSIX_THREADS in <pthread.h> rather than as a
+		# predefined macro, and Boost.Asio turns _POSIX_THREADS into
+		# BOOST_ASIO_HAS_PTHREADS. Since the macro only exists after
+		# <pthread.h> has been included, which detail::thread a translation
+		# unit uses depends on include order. Both types are 8 bytes and
+		# inline, so the mix-up cannot be diagnosed by the linker.
+		# Pin the posix backend so library and consumers agree.
+		include(CheckIncludeFileCXX)
+		check_include_file_cxx(pthread.h TORRENT_HAVE_PTHREAD_H)
+		if (TORRENT_HAVE_PTHREAD_H)
+			target_compile_definitions(torrent-rasterbar
+				PUBLIC BOOST_ASIO_HAS_PTHREADS=1)
+		endif()
+	endif()
+
 	if (MSVC)
 		target_compile_definitions(torrent-rasterbar
 			PUBLIC
@@ -686,8 +702,8 @@ if (ANDROID)
 endif()
 
 if (APPLE)
-	# for ip_notifier
-	target_link_libraries(torrent-rasterbar PRIVATE "-framework CoreFoundation" "-framework SystemConfiguration")
+	# for ip_notifier and the system trust settings
+	target_link_libraries(torrent-rasterbar PRIVATE "-framework CoreFoundation" "-framework SystemConfiguration" "-framework Security")
 endif()
 
 # check if we need to link with libatomic (not needed on MSVC)

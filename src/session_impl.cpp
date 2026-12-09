@@ -147,7 +147,114 @@ namespace {
 #ifdef TORRENT_WINDOWS
 #include <wincrypt.h>
 #endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <Security/SecTrustSettings.h>
+#include <Security/SecCertificate.h>
+#include <Security/SecPolicy.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/x509v3.h>
+#endif
+#endif
 #endif // TORRENT_USE_OPENSSL
+
+#if defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX
+namespace {
+
+enum class trust_result
+{
+	trusted,
+	denied,
+	unspecified
+};
+
+// evaluate a certificate's admin/user trust settings for the SSL policy,
+// modeling certificate-transparency-go's x509/root_cgo_darwin.go
+trust_result ssl_trust_result(SecCertificateRef cert)
+{
+	CFArrayRef settings = nullptr;
+	// user trust settings overrule admin trust settings
+	if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainUser, &settings)
+			!= errSecSuccess
+		|| settings == nullptr)
+	{
+		if (settings != nullptr)
+			CFRelease(settings);
+		settings = nullptr;
+		if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainAdmin, &settings)
+				!= errSecSuccess
+			|| settings == nullptr)
+		{
+			if (settings != nullptr)
+				CFRelease(settings);
+			return trust_result::unspecified;
+		}
+	}
+	auto const release_settings = libtorrent::aux::scope_end([&] { CFRelease(settings); });
+
+	// an empty settings array means "always trust this certificate"
+	if (CFArrayGetCount(settings) == 0)
+		return trust_result::trusted;
+
+	trust_result result = trust_result::unspecified;
+	CFIndex const num_settings = CFArrayGetCount(settings);
+	for (CFIndex i = 0; i < num_settings; ++i)
+	{
+		CFTypeRef const entry = CFArrayGetValueAtIndex(settings, i);
+		if (entry == nullptr || CFGetTypeID(entry) != CFDictionaryGetTypeID())
+			continue;
+		auto const dict = static_cast<CFDictionaryRef>(entry);
+		// skip settings constrained to a non-SSL policy
+		CFTypeRef policy_value = nullptr;
+		if (CFDictionaryGetValueIfPresent(dict, kSecTrustSettingsPolicy, &policy_value)
+			&& policy_value != nullptr)
+		{
+			if (CFGetTypeID(policy_value) != SecPolicyGetTypeID())
+				continue;
+			auto const policy = static_cast<SecPolicyRef>(const_cast<void*>(policy_value));
+			CFDictionaryRef const props = SecPolicyCopyProperties(policy);
+			auto const release_props = libtorrent::aux::scope_end([&] {
+				if (props != nullptr)
+					CFRelease(props);
+			});
+			CFTypeRef const oid =
+				props != nullptr ? CFDictionaryGetValue(props, kSecPolicyOid) : nullptr;
+			if (oid == nullptr || !CFEqual(oid, kSecPolicyAppleSSL))
+				continue;
+		}
+		// skip settings restricted to a hostname
+		if (CFDictionaryContainsKey(dict, kSecTrustSettingsPolicyString))
+			continue;
+
+		// a missing result key defaults to TrustRoot; a malformed entry
+		// is skipped rather than trusted
+		int value = kSecTrustSettingsResultTrustRoot;
+		CFTypeRef const value_ref = CFDictionaryGetValue(dict, kSecTrustSettingsResult);
+		if (value_ref != nullptr)
+		{
+			if (CFGetTypeID(value_ref) != CFNumberGetTypeID()
+				|| !CFNumberGetValue(static_cast<CFNumberRef>(value_ref), kCFNumberIntType, &value))
+				continue;
+		}
+		if (value == kSecTrustSettingsResultTrustRoot
+			|| value == kSecTrustSettingsResultTrustAsRoot)
+		{
+			result = trust_result::trusted;
+			break;
+		}
+		if (value == kSecTrustSettingsResultDeny)
+		{
+			result = trust_result::denied;
+			break;
+		}
+		// Unspecified or Invalid: keep looking
+	}
+	return result;
+}
+}
+#endif // TORRENT_USE_OPENSSL && __APPLE__ && TARGET_OS_OSX
 
 #ifdef TORRENT_WINDOWS
 // for ERROR_SEM_TIMEOUT
@@ -476,34 +583,38 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 	} // anonymous namespace
 #endif // TORRENT_SSL_PEERS
 
-	session_impl::session_impl(io_context& ioc, settings_pack const& pack
-		, disk_io_constructor_type disk_io_constructor
-		, session_flags_t const flags)
+	session_impl::session_impl(io_context& ioc,
+		settings_pack const& pack,
+		disk_io_constructor_type disk_io_constructor,
+		session_flags_t const flags)
 		: m_settings(pack)
 		, m_io_context(ioc)
 #if TORRENT_USE_SSL
-		, m_ssl_ctx(ssl::context::tls_client)
+		, m_ssl_ctx(std::make_shared<ssl::context>(ssl::context::tls_client))
 #ifdef TORRENT_SSL_PEERS
 		, m_peer_ssl_ctx(ssl::context::tls)
 #endif
 #endif // TORRENT_USE_SSL
-		, m_alerts(m_settings.get_int(settings_pack::alert_queue_size)
-			, alert_category_t{static_cast<unsigned int>(m_settings.get_int(settings_pack::alert_mask))})
-		, m_disk_thread((disk_io_constructor ? disk_io_constructor : default_disk_io_constructor)
-			(m_io_context, m_settings, m_stats_counters))
+		, m_alerts(m_settings.get_int(settings_pack::alert_queue_size),
+			  alert_category_t{
+				  static_cast<unsigned int>(m_settings.get_int(settings_pack::alert_mask))})
+		, m_disk_thread((disk_io_constructor ? disk_io_constructor : default_disk_io_constructor)(
+			  m_io_context, m_settings, m_stats_counters))
 		, m_download_rate(peer_connection::download_channel)
 		, m_upload_rate(peer_connection::upload_channel)
 		, m_host_resolver(m_io_context)
 		, m_tracker_manager(
-			std::bind(&session_impl::send_udp_packet_listen, this, _1, _2, _3, _4, _5)
-			, std::bind(&session_impl::send_udp_packet_hostname_listen, this, _1, _2, _3, _4, _5, _6)
-			, m_stats_counters
-			, m_host_resolver
-			, m_settings
+			  std::bind(&session_impl::send_udp_packet_listen, this, _1, _2, _3, _4, _5),
+			  std::bind(
+				  &session_impl::send_udp_packet_hostname_listen, this, _1, _2, _3, _4, _5, _6),
+			  m_stats_counters,
+			  m_host_resolver,
+			  m_settings
 #if !defined TORRENT_DISABLE_LOGGING || TORRENT_USE_ASSERTS
-			, *this
+			  ,
+			  *this
 #endif
-			)
+			  )
 		, m_work(make_work_guard(m_io_context))
 #if TORRENT_USE_I2P
 		, m_i2p_conn(m_io_context)
@@ -518,17 +629,20 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 		, m_dht_announce_timer(m_io_context)
 #endif
 		, m_utp_socket_manager(
-			std::bind(&session_impl::send_udp_packet, this, _1, _2, _3, _4, _5)
-			, [this](socket_type s) { this->incoming_connection(std::move(s)); }
-			, m_io_context
-			, m_settings, m_stats_counters, nullptr)
+			  std::bind(&session_impl::send_udp_packet, this, _1, _2, _3, _4, _5),
+			  [this](socket_type s) { this->incoming_connection(std::move(s)); },
+			  m_io_context,
+			  m_settings,
+			  m_stats_counters,
+			  nullptr)
 #ifdef TORRENT_SSL_PEERS
 		, m_ssl_utp_socket_manager(
-			std::bind(&session_impl::send_udp_packet, this, _1, _2, _3, _4, _5)
-			, std::bind(&session_impl::on_incoming_utp_ssl, this, _1)
-			, m_io_context
-			, m_settings, m_stats_counters
-			, &m_peer_ssl_ctx)
+			  std::bind(&session_impl::send_udp_packet, this, _1, _2, _3, _4, _5),
+			  std::bind(&session_impl::on_incoming_utp_ssl, this, _1),
+			  m_io_context,
+			  m_settings,
+			  m_stats_counters,
+			  &m_peer_ssl_ctx)
 #endif
 		, m_timer(m_io_context)
 		, m_lsd_announce_timer(m_io_context)
@@ -574,13 +688,15 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 
 #if TORRENT_USE_SSL
 		error_code ec;
-		m_ssl_ctx.set_options(ssl::no_legacy_tls_versions, ec);
+		m_ssl_ctx->set_options(ssl::no_legacy_tls_versions, ec);
 #ifndef TORRENT_DISABLE_LOGGING
 		if (ec)
 			session_log("SSL set_options failed: %s", ec.message().c_str());
 		ec.clear();
 #endif
-		m_ssl_ctx.set_default_verify_paths(ec);
+		// on macOS, these paths may re-add roots that were distrusted in the
+		// system trust settings. Kept for SSL_CERT_FILE/SSL_CERT_DIR support
+		m_ssl_ctx->set_default_verify_paths(ec);
 #ifndef TORRENT_DISABLE_LOGGING
 		if (ec) session_log("SSL set_default verify_paths failed: %s", ec.message().c_str());
 		ec.clear();
@@ -610,30 +726,129 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 			}
 		}
 
-		SSL_CTX* ssl_ctx = m_ssl_ctx.native_handle();
+		SSL_CTX* ssl_ctx = m_ssl_ctx->native_handle();
 		SSL_CTX_set_cert_store(ssl_ctx, store);
 #endif
 #ifdef __APPLE__
-		m_ssl_ctx.load_verify_file("/etc/ssl/cert.pem", ec);
+		bool load_cert_bundle = true;
+#if defined TORRENT_USE_OPENSSL && TARGET_OS_OSX
+		// load certificates from the macOS system trust settings, mirroring
+		// the Windows system certificate store loading above. /etc/ssl/cert.pem
+		// is a static subset of the system roots and may lack recently added CAs
+		{
+			X509_STORE* const store = SSL_CTX_get_cert_store(m_ssl_ctx->native_handle());
+			int num_added = 0;
+			for (auto const domain : {kSecTrustSettingsDomainSystem,
+					 kSecTrustSettingsDomainAdmin,
+					 kSecTrustSettingsDomainUser})
+			{
+				CFArrayRef certs = nullptr;
+				// this is best effort
+				if (SecTrustSettingsCopyCertificates(domain, &certs) != errSecSuccess
+					|| certs == nullptr)
+					continue;
+				auto const release_certs = aux::scope_end([&] { CFRelease(certs); });
+				CFIndex const num_certs = CFArrayGetCount(certs);
+				// /etc/ssl/cert.pem is a stale copy of the system roots, and would
+				// re-add ones distrusted in the admin or user trust settings
+				if (domain == kSecTrustSettingsDomainSystem && num_certs > 0)
+					load_cert_bundle = false;
+				for (CFIndex i = 0; i < num_certs; ++i)
+				{
+					auto const cert = static_cast<SecCertificateRef>(
+						const_cast<void*>(CFArrayGetValueAtIndex(certs, i)));
+					if (cert == nullptr)
+						continue;
+
+					// system anchors are trusted unless overruled by admin/user
+					// settings; other domains require a positive trust decision
+					trust_result const trust = ssl_trust_result(cert);
+					bool const trusted = domain == kSecTrustSettingsDomainSystem
+						? trust != trust_result::denied
+						: trust == trust_result::trusted;
+					if (!trusted)
+						continue;
+
+					CFDataRef const der = SecCertificateCopyData(cert);
+					if (der == nullptr)
+						continue;
+					auto const release_der = aux::scope_end([&] { CFRelease(der); });
+					unsigned char const* cert_ptr = CFDataGetBytePtr(der);
+					std::unique_ptr<X509, decltype(&X509_free)> const x509(
+						d2i_X509(nullptr, &cert_ptr, static_cast<long>(CFDataGetLength(der))),
+						&X509_free);
+					// this is best effort
+					if (!x509)
+						continue;
+					// OpenSSL only accepts self-signed certificates as roots, since we
+					// don't set X509_V_FLAG_PARTIAL_CHAIN
+					if (!(X509_get_extension_flags(x509.get()) & EXFLAG_SS))
+						continue;
+					if (X509_STORE_add_cert(store, x509.get()) != 1)
+						continue;
+					++num_added;
 #ifndef TORRENT_DISABLE_LOGGING
-		if (ec) session_log("SSL load_verify_file failed: %s", ec.message().c_str());
+					// to verify, compare against the (SHA-1) trustList keys of
+					// `security trust-settings-export -s|-d <file>` for the system
+					// and admin domains, or with neither flag for the user domain
+					if (!should_log())
+						continue;
+					std::array<unsigned char, EVP_MAX_MD_SIZE> md{};
+					unsigned int md_len = 0;
+					std::array<char, 256> subject{};
+					if (X509_digest(x509.get(), EVP_sha1(), md.data(), &md_len) != 1
+						|| X509_NAME_oneline(X509_get_subject_name(x509.get()),
+							   subject.data(),
+							   int(subject.size()))
+							== nullptr)
+						continue;
+					char const* const domain_name = domain == kSecTrustSettingsDomainSystem
+						? "system"
+						: domain == kSecTrustSettingsDomainAdmin ? "admin"
+																 : "user";
+					session_log("SSL trust anchor [%s] %s %s",
+						domain_name,
+						aux::to_hex({reinterpret_cast<char const*>(md.data()), int(md_len)})
+							.c_str(),
+						subject.data());
 #endif
-		ec.clear();
-		m_ssl_ctx.add_verify_path("/etc/ssl/certs", ec);
+				}
+			}
+			// the same certificate may appear in more than one domain; don't
+			// leave stale errors in the OpenSSL error queue
+			ERR_clear_error();
 #ifndef TORRENT_DISABLE_LOGGING
-		if (ec) session_log("SSL add_verify_path failed: %s", ec.message().c_str());
+			session_log("SSL loaded %d certificates from system trust settings", num_added);
+#else
+			TORRENT_UNUSED(num_added);
 #endif
-		ec.clear();
+		}
+#endif // TORRENT_USE_OPENSSL && TARGET_OS_OSX
+		if (load_cert_bundle)
+		{
+			m_ssl_ctx->load_verify_file("/etc/ssl/cert.pem", ec);
+#ifndef TORRENT_DISABLE_LOGGING
+			if (ec)
+				session_log("SSL load_verify_file failed: %s", ec.message().c_str());
+#endif
+			ec.clear();
+			m_ssl_ctx->add_verify_path("/etc/ssl/certs", ec);
+#ifndef TORRENT_DISABLE_LOGGING
+			if (ec)
+				session_log("SSL add_verify_path failed: %s", ec.message().c_str());
+#endif
+			ec.clear();
+		}
 #endif // __APPLE__
 #ifdef __linux__
 		// Debian, Ubuntu, Alpine, openSUSE
-		m_ssl_ctx.load_verify_file("/etc/ssl/certs/ca-certificates.crt", ec);
+		m_ssl_ctx->load_verify_file("/etc/ssl/certs/ca-certificates.crt", ec);
 #ifndef TORRENT_DISABLE_LOGGING
 		if (ec) session_log("SSL load_verify_file failed: %s", ec.message().c_str());
 #endif
 		ec.clear();
 		// RHEL, Fedora, CentOS
-		m_ssl_ctx.load_verify_file("/etc/pki/tls/certs/ca-bundle.crt", ec);
+		m_ssl_ctx->load_verify_file("/etc/pki/tls/certs/ca-bundle.crt", ec);
 #ifndef TORRENT_DISABLE_LOGGING
 		if (ec) session_log("SSL load_verify_file failed: %s", ec.message().c_str());
 #endif
@@ -1263,7 +1478,12 @@ namespace {
 	{
 		req.listen_port = 0;
 #if TORRENT_USE_I2P
-		if (!m_settings.get_str(settings_pack::i2p_hostname).empty())
+		// only i2p trackers get the SAM connection, so a clearnet tracker
+		// redirecting to a .i2p URL fails with no_i2p_router. This is
+		// deliberate: the clearnet tracker picks the redirect target and can
+		// tag it, linking our IP to our i2p destination
+		if ((req.kind & tracker_request::i2p)
+			&& !m_settings.get_str(settings_pack::i2p_hostname).empty())
 		{
 			req.i2pconn = &m_i2p_conn;
 		}
@@ -1271,10 +1491,18 @@ namespace {
 
 #if TORRENT_USE_SSL
 #ifdef TORRENT_SSL_PEERS
-		bool const use_ssl = req.ssl_ctx != nullptr && req.ssl_ctx != &m_ssl_ctx;
+		bool const use_ssl = req.ssl_ctx != nullptr;
+#if TORRENT_USE_RTC
+		// websocket connections are shared across torrents, so they must use
+		// the session's context. SSL torrents don't use WebTorrent trackers
+		bool const websocket = is_websocket_tracker_url(req.url);
+		TORRENT_ASSERT(!use_ssl || !websocket);
+		if (!use_ssl || websocket)
+#else
 		if (!use_ssl)
 #endif
-			req.ssl_ctx = &m_ssl_ctx;
+#endif
+			req.ssl_ctx = m_ssl_ctx;
 #endif
 		if (const auto announce_port = std::uint16_t(m_settings.get_int(settings_pack::announce_port)))
 		{
@@ -1614,6 +1842,49 @@ namespace {
 				t->update_want_peers();
 		}
 	}
+
+	namespace {
+
+	// all uTP streams share one UDP socket (along with DHT and UDP trackers)
+	// so the OS default receive buffer is easily overrun by a single fast
+	// peer. Below roughly this size, the window cap derived from it would
+	// drop below the 1 MiB uTP streams otherwise advertise.
+	constexpr int min_udp_recv_buffer_size = 1536 * 1024;
+
+	void set_udp_socket_buffer_size(
+		listen_socket_t& ls, aux::session_settings const& sett, error_code& ec)
+	{
+		auto& sock = ls.udp_sock->sock;
+		set_socket_buffer_size(sock, sett, ec);
+
+		error_code ignore;
+		udp::socket::receive_buffer_size current;
+		// recv_socket_buffer_size is sized for a single TCP peer, so for the
+		// shared UDP socket it may only raise the buffer. Best effort, Linux
+		// silently caps this at net.core.rmem_max
+		sock.get_option(current, ignore);
+		if (!ignore && current.value() < min_udp_recv_buffer_size)
+			sock.set_option(udp::socket::receive_buffer_size(min_udp_recv_buffer_size), ignore);
+
+		ignore.clear();
+		sock.get_option(current, ignore);
+		if (ignore || current.value() <= 0)
+		{
+			ls.max_utp_receive_window = std::numeric_limits<int>::max();
+			return;
+		}
+
+		// leave some headroom for DHT and tracker traffic. Linux reports twice
+		// the requested size. With stock limits this yields 212992 bytes, which
+		// has been measured not to cause drops even with the network thread
+		// sharing a core with the sender.
+#if defined __linux__
+		ls.max_utp_receive_window = current.value() / 2;
+#else
+		ls.max_utp_receive_window = current.value() / 4 * 3;
+#endif
+	}
+	} // anonymous namespace
 
 	std::shared_ptr<listen_socket_t> session_impl::setup_listener(
 		listen_endpoint_t const& lep, error_code& ec)
@@ -1964,7 +2235,7 @@ retry:
 		ret->device = lep.device;
 
 		error_code err;
-		set_socket_buffer_size(ret->udp_sock->sock, m_settings, err);
+		set_udp_socket_buffer_size(*ret, m_settings, err);
 		if (err)
 		{
 			if (m_alerts.should_post<udp_error_alert>())
@@ -2125,7 +2396,6 @@ retry:
 			listen_endpoint_t ep(address_v4::any(), port, {}
 				, transport::plaintext, listen_socket_t::proxy);
 			eps.emplace_back(ep);
-			++m_listen_socket_version;
 		}
 		else
 		{
@@ -2189,7 +2459,10 @@ retry:
 
 		auto remove_iter = partition_listen_sockets(eps, m_listen_sockets);
 
-		if (remove_iter != m_listen_sockets.end() || !eps.empty())
+		// bumped even when the set of sockets is unchanged, since torrents also
+		// re-enable failed tracker endpoints on a version change. 0 is skipped,
+		// it's the version of trackers that have never been refreshed
+		if (++m_listen_socket_version == 0)
 			++m_listen_socket_version;
 
 		while (remove_iter != m_listen_sockets.end())
@@ -2353,16 +2626,6 @@ retry:
 #if TORRENT_USE_I2P
 		open_new_incoming_i2p_connection();
 #endif
-
-		// trackers that were not reachable, may have become reachable now.
-		// so clear the "disabled" flags to let them be tried one more time
-		// TODO: it would probably be better to do this by having a
-		// listen-socket "version" number that gets bumped. And instead of
-		// setting a bool to disable a tracker, we set the version number that
-		// it was disabled at. This change would affect the ABI in 1.2, so
-		// should be done in 2.0 or later
-		for (auto& t : m_torrents)
-			t->on_listen_sockets_changed();
 	}
 
 	void session_impl::reopen_network_sockets(reopen_network_flags_t const options)
@@ -5271,24 +5534,22 @@ retry:
 			return ret_t{ptr_t(), params.info_hashes, false};
 		}
 
-		if (params.ti
-			&& ((params.info_hashes.has_v1() && params.info_hashes.v1 != params.ti->info_hashes().v1)
-				|| (params.info_hashes.has_v2() && params.info_hashes.v2 != params.ti->info_hashes().v2)
-			))
+		if (params.ti && !params.ti->info_hashes().contains(params.info_hashes))
 		{
 			ec = errors::mismatching_info_hash;
 			return ret_t{ptr_t(), params.info_hashes, false};
 		}
 
 #ifndef TORRENT_DISABLE_DHT
-#if TORRENT_USE_I2P
 		// pinging nodes supplied by the torrent's creator would reveal our
-		// IP to them, deanonymizing us for an i2p torrent
-		bool const skip_dht_nodes = !m_settings.get_bool(settings_pack::allow_i2p_mixed)
-			&& ((params.flags & torrent_flags::i2p_torrent) || (params.ti && params.ti->is_i2p()));
+		// IP to them, deanonymizing us when only i2p peers are allowed
+#if TORRENT_USE_I2P
+		bool const i2p_torrent = aux::is_i2p_torrent(params);
 #else
-		bool const skip_dht_nodes = false;
+		bool const i2p_torrent = false;
 #endif
+		bool const skip_dht_nodes = !aux::clearnet_peers_allowed(
+			params.flags, i2p_torrent, m_settings.get_bool(settings_pack::allow_i2p_mixed));
 		if (!skip_dht_nodes)
 		{
 			// add params.dht_nodes to the DHT, if enabled
@@ -5905,8 +6166,8 @@ retry:
 		std::shared_ptr<torrent> t = find_torrent(info_hash_t(ih)).lock();
 		if (!t) return;
 		// don't add peers from lsd to private torrents
-		if (t->torrent_file().priv() || (t->is_i2p()
-			&& !m_settings.get_bool(settings_pack::allow_i2p_mixed))) return;
+		if (t->torrent_file().priv() || !t->allow_clearnet_peers())
+			return;
 
 		protocol_version const v = ih == t->torrent_file().info_hashes().v1
 			? protocol_version::V1 : protocol_version::V2;
@@ -6849,7 +7110,7 @@ retry:
 		for (auto const& l : m_listen_sockets)
 		{
 			error_code ec;
-			set_socket_buffer_size(l->udp_sock->sock, m_settings, ec);
+			set_udp_socket_buffer_size(*l, m_settings, ec);
 #ifndef TORRENT_DISABLE_LOGGING
 			if (ec && should_log())
 			{
@@ -7023,7 +7284,7 @@ retry:
 				| ssl::context::verify_client_once
 			: ssl::context::verify_none;
 		error_code ec;
-		m_ssl_ctx.set_verify_mode(flags, ec);
+		m_ssl_ctx->set_verify_mode(flags, ec);
 
 #ifndef TORRENT_DISABLE_LOGGING
 		if (ec) session_log("SSL set_verify_mode failed: %s", ec.message().c_str());

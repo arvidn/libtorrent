@@ -1123,6 +1123,7 @@ TEST_TORRENTS = \
   string.torrent \
   symlink1.torrent \
   symlink2.torrent \
+  symlink_hop_limit.torrent \
   symlink_zero_size.torrent \
   symlink_filtered_path.torrent \
   unaligned_pieces.torrent \

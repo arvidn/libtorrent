@@ -93,7 +93,6 @@ private:
 	void close(error_code const& ec, operation_t op);
 
 	io_context& m_io_context;
-	ssl::context* m_ssl_context;
 	std::shared_ptr<aux::websocket_stream> m_websocket;
 	boost::beast::flat_buffer m_read_buffer{RTC_MAX_MESSAGE_SIZE};
 	std::string m_write_data;

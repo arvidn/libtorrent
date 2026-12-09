@@ -1404,6 +1404,26 @@ void sanity_check(std::shared_ptr<torrent_info const> const& ti)
 }
 }
 
+TORRENT_TEST(symlink_hop_limit)
+{
+	// a chain of 12 symlinks, each one's target using the next as a
+	// directory hop, landing on a real 11-level-deep directory tower.
+	// Hops needed to fully resolve symlink i (0-indexed, root = 0) is
+	// (11 - i); with limit of 8, index 3 (needs exactly 8 hops) resolves for
+	// real, index 2 (needs 9) doesn't and is left self-pointing instead
+	std::string const root_dir = parent_path(current_working_directory());
+	std::string const filename =
+		combine_path(combine_path(root_dir, "test_torrents"), "symlink_hop_limit.torrent");
+
+	auto atp = load_torrent_file(filename);
+	TEST_EQUAL(atp.ti->num_files(), 14);
+	TEST_EQUAL(
+		atp.ti->layout().symlink(file_index_t{4}) != atp.ti->layout().file_path(file_index_t{4}),
+		true);
+	TEST_EQUAL(
+		atp.ti->layout().symlink(file_index_t{3}), atp.ti->layout().file_path(file_index_t{3}));
+}
+
 TORRENT_TEST(parse_torrents)
 {
 	// test torrent parsing
@@ -1777,6 +1797,42 @@ TORRENT_TEST(resolve_duplicates)
 {
 	for (auto const& t : test_cases)
 		test_resolve_duplicates(t);
+}
+
+// every file that has to be renamed counts against max_duplicate_filenames,
+// also when the first name we try is free
+TORRENT_TEST(resolve_duplicates_limit)
+{
+	std::vector<lt::create_file_entry> fs;
+	for (auto const name : {"test/a", "test/A", "test/b", "test/B", "test/c", "test/C"})
+	{
+		fs.emplace_back(name, 0x4000);
+	}
+
+	lt::create_torrent t(std::move(fs), 0x4000, create_torrent::v1_only);
+
+	for (auto const i : t.piece_range())
+		t.set_hash(i, sha1_hash::max());
+
+	std::vector<char> const buf = t.generate_buf();
+
+	{
+		error_code ec;
+		load_torrent_limits cfg;
+		cfg.max_duplicate_filenames = 3;
+		auto const atp = load_torrent_buffer(buf, ec, cfg);
+		TEST_CHECK(!ec);
+		TEST_CHECK(atp.ti);
+		TEST_EQUAL(atp.renamed_files.size(), 3);
+	}
+
+	{
+		error_code ec;
+		load_torrent_limits cfg;
+		cfg.max_duplicate_filenames = 2;
+		load_torrent_buffer(buf, ec, cfg);
+		TEST_EQUAL(ec, errors::too_many_duplicate_filenames);
+	}
 }
 
 namespace {

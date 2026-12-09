@@ -112,13 +112,13 @@ upnp::upnp(io_context& ios,
 	, m_netmask(netmask)
 	, m_device(std::move(listen_device))
 #if TORRENT_USE_SSL
-	, m_ssl_ctx(ssl::context::tls_client)
+	, m_ssl_ctx(std::make_shared<ssl::context>(ssl::context::tls_client))
 #endif
 	, m_listen_handle(std::move(ls))
 {
 #if TORRENT_USE_SSL
-	m_ssl_ctx.set_verify_mode(aux::ssl::context::verify_none);
-	m_ssl_ctx.set_options(aux::ssl::no_legacy_tls_versions);
+	m_ssl_ctx->set_verify_mode(aux::ssl::context::verify_none);
+	m_ssl_ctx->set_options(aux::ssl::no_legacy_tls_versions);
 #endif
 }
 
@@ -450,17 +450,18 @@ void upnp::connect(rootdevice& d)
 		log("connecting to: %s", d.url.c_str());
 #endif
 		if (d.upnp_connection) d.upnp_connection->close();
-		d.upnp_connection = std::make_shared<aux::http_connection>(m_io_service
-			, m_resolver
-			, std::bind(&upnp::on_upnp_xml, self(), _1, _2
-				, std::ref(d), _4), default_max_bottled_buffer_size
-			, http_connect_handler()
-			, http_filter_handler()
-			, hostname_filter_handler()
+		d.upnp_connection = std::make_shared<aux::http_connection>(m_io_service,
+			m_resolver,
+			std::bind(&upnp::on_upnp_xml, self(), _1, _2, std::ref(d), _4),
+			default_max_bottled_buffer_size,
+			http_connect_handler(),
+			http_filter_handler(),
+			hostname_filter_handler()
 #if TORRENT_USE_SSL
-			, &m_ssl_ctx
+				,
+			m_ssl_ctx
 #endif
-			);
+		);
 		d.upnp_connection->get(d.url, seconds(30));
 	}
 	catch (std::exception const& exc)
@@ -884,17 +885,18 @@ void upnp::update_map(rootdevice& d, port_mapping_t const i)
 		}
 
 		if (d.upnp_connection) d.upnp_connection->close();
-		d.upnp_connection = std::make_shared<http_connection>(m_io_service
-			, m_resolver
-			, std::bind(&upnp::on_upnp_map_response, self(), _1, _2
-				, std::ref(d), i, _4), default_max_bottled_buffer_size
-			, std::bind(&upnp::create_port_mapping, self(), _1, std::ref(d), i)
-			, http_filter_handler()
-			, hostname_filter_handler()
+		d.upnp_connection = std::make_shared<http_connection>(m_io_service,
+			m_resolver,
+			std::bind(&upnp::on_upnp_map_response, self(), _1, _2, std::ref(d), i, _4),
+			default_max_bottled_buffer_size,
+			std::bind(&upnp::create_port_mapping, self(), _1, std::ref(d), i),
+			http_filter_handler(),
+			hostname_filter_handler()
 #if TORRENT_USE_SSL
-			, &m_ssl_ctx
+				,
+			m_ssl_ctx
 #endif
-			);
+		);
 
 		bind_info_t bi{m.device, m.local_ep.address()};
 		d.upnp_connection->start(d.hostname, d.port
@@ -903,17 +905,18 @@ void upnp::update_map(rootdevice& d, port_mapping_t const i)
 	else if (m.act == portmap_action::del)
 	{
 		if (d.upnp_connection) d.upnp_connection->close();
-		d.upnp_connection = std::make_shared<aux::http_connection>(m_io_service
-			, m_resolver
-			, std::bind(&upnp::on_upnp_unmap_response, self(), _1, _2
-				, std::ref(d), i, _4), default_max_bottled_buffer_size
-			, std::bind(&upnp::delete_port_mapping, self(), std::ref(d), i)
-			, http_filter_handler()
-			, hostname_filter_handler()
+		d.upnp_connection = std::make_shared<aux::http_connection>(m_io_service,
+			m_resolver,
+			std::bind(&upnp::on_upnp_unmap_response, self(), _1, _2, std::ref(d), i, _4),
+			default_max_bottled_buffer_size,
+			std::bind(&upnp::delete_port_mapping, self(), std::ref(d), i),
+			http_filter_handler(),
+			hostname_filter_handler()
 #if TORRENT_USE_SSL
-			, &m_ssl_ctx
+				,
+			m_ssl_ctx
 #endif
-			);
+		);
 		bind_info_t bi{m.device, m.local_ep.address()};
 		d.upnp_connection->start(d.hostname, d.port
 			, seconds(10), nullptr, false, 5, bi);
@@ -1142,17 +1145,18 @@ void upnp::on_upnp_xml(error_code const& e
 	}
 
 	if (d.upnp_connection) d.upnp_connection->close();
-	d.upnp_connection = std::make_shared<http_connection>(m_io_service
-		, m_resolver
-		, std::bind(&upnp::on_upnp_get_ip_address_response, self(), _1, _2
-			, std::ref(d), _4), default_max_bottled_buffer_size
-		, std::bind(&upnp::get_ip_address, self(), std::ref(d))
-		, http_filter_handler()
-		, hostname_filter_handler()
+	d.upnp_connection = std::make_shared<http_connection>(m_io_service,
+		m_resolver,
+		std::bind(&upnp::on_upnp_get_ip_address_response, self(), _1, _2, std::ref(d), _4),
+		default_max_bottled_buffer_size,
+		std::bind(&upnp::get_ip_address, self(), std::ref(d)),
+		http_filter_handler(),
+		hostname_filter_handler()
 #if TORRENT_USE_SSL
-		, &m_ssl_ctx
+			,
+		m_ssl_ctx
 #endif
-		);
+	);
 	d.upnp_connection->start(d.hostname, d.port, seconds(10));
 }
 

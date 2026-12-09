@@ -1970,6 +1970,198 @@ TORRENT_TEST(fastresume_spanning_piece_missing_file)
 
 namespace {
 
+// each unit test runs in its own empty directory
+std::string const has_any_file_save_path = ".";
+
+file_storage make_fs_with_pads(std::vector<file_ent> const& files, int const piece_length)
+{
+	file_storage fs;
+	int i = 0;
+	for (auto const& e : files)
+	{
+		fs.add_file("t/test" + std::to_string(i++),
+			e.size,
+			e.pad ? file_storage::flag_pad_file : file_flags_t{});
+	}
+	fs.set_piece_length(piece_length);
+	fs.set_num_pieces(aux::calc_num_pieces(fs));
+	return fs;
+}
+
+void write_test_file(file_storage const& fs, file_index_t const file, int const size)
+{
+	std::string const path = fs.file_path(file, has_any_file_save_path);
+	error_code ec;
+	create_directories(parent_path(path), ec);
+	TEST_CHECK(!ec);
+	ofstream(path.c_str()).write(std::string(std::size_t(size), 'x').data(), size);
+}
+
+// windows reports most unusable paths as "not found", so a stat failure that
+// isn't is injected through the cache instead
+void make_unstatable(aux::stat_cache& cache, file_index_t const file)
+{
+	cache.set_error(file,
+		error_code(boost::system::errc::permission_denied, boost::system::generic_category()));
+}
+
+std::string const has_any_file_part_file = combine_path(has_any_file_save_path, ".test.parts");
+
+bool has_any_file(file_storage const& fs, aux::stat_cache& cache, storage_error& se)
+{
+	lt::renamed_files const rf;
+	return aux::has_any_file(
+		lt::filenames(fs, rf), has_any_file_save_path, has_any_file_part_file, cache, se);
+}
+
+bool has_any_file(file_storage const& fs, storage_error& se)
+{
+	aux::stat_cache cache;
+	return has_any_file(fs, cache, se);
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(has_any_file_none)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_last)
+{
+	file_storage const fs =
+		make_fs_with_pads({{0x4000, false}, {0x4000, false}, {0x4000, false}}, 0x4000);
+	write_test_file(fs, 2_file, 1);
+	storage_error se;
+	TEST_CHECK(has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_empty_file)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}}, 0x4000);
+	write_test_file(fs, 0_file, 0);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_ignore_pad_file)
+{
+	file_storage const fs =
+		make_fs_with_pads({{0x2000, false}, {0x2000, true}, {0x4000, false}}, 0x4000);
+	// pad files are never stored on disk, so something at its path must not count
+	write_test_file(fs, 1_file, 1);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_pad_file_skipped)
+{
+	file_storage const fs =
+		make_fs_with_pads({{0x2000, false}, {0x2000, true}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 1_file);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, cache, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_stat_error_then_file)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 0_file);
+	write_test_file(fs, 1_file, 1);
+	storage_error se;
+	TEST_CHECK(has_any_file(fs, cache, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_stat_error_reported)
+{
+	file_storage const fs = make_fs_with_pads(
+		{{0x4000, false}, {0x4000, false}, {0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 1_file);
+	make_unstatable(cache, 3_file);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, cache, se));
+	TEST_CHECK(se);
+	TEST_CHECK(se.ec != boost::system::errc::no_such_file_or_directory);
+	TEST_EQUAL(se.file(), 1_file);
+	TEST_CHECK(se.operation == operation_t::file_stat);
+}
+
+TORRENT_TEST(has_any_file_no_part_file)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_part_file_only)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	ofstream(has_any_file_part_file.c_str()).write("x", 1);
+	storage_error se;
+	TEST_CHECK(has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_part_file_and_stat_error)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 0_file);
+	ofstream(has_any_file_part_file.c_str()).write("x", 1);
+	// failing to stat a file must not hide the part file
+	storage_error se;
+	TEST_CHECK(has_any_file(fs, cache, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_no_part_file_stat_error)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 1_file);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, cache, se));
+	TEST_CHECK(se);
+	TEST_EQUAL(se.file(), 1_file);
+	TEST_CHECK(se.operation == operation_t::file_stat);
+}
+
+// the part file isn't stat'ed through the cache, so this needs a path stat
+// really fails on, other than with "not found". Windows has none
+#ifndef TORRENT_WINDOWS
+TORRENT_TEST(has_any_file_part_file_stat_error)
+{
+	// longer than PATH_MAX
+	std::string part_file = "t";
+	for (int i = 0; i < 25; ++i)
+		part_file = combine_path(part_file, std::string(200, 'x'));
+
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	storage_error se;
+	lt::renamed_files const rf;
+	TEST_CHECK(
+		!aux::has_any_file(lt::filenames(fs, rf), has_any_file_save_path, part_file, cache, se));
+	TEST_CHECK(se);
+	TEST_EQUAL(se.file(), torrent_status::error_file_partfile);
+	TEST_CHECK(se.operation == operation_t::file_stat);
+}
+#endif
+
+namespace {
+
 bool got_file_rename_alert(alert const* a)
 {
 	return alert_cast<lt::file_renamed_alert>(a)
@@ -3529,5 +3721,208 @@ TORRENT_TEST(symlink_through_other_torrents_symlink_posix)
 TORRENT_TEST(symlink_through_other_torrents_symlink_pread)
 {
 	test_symlink_through_other_torrents_symlink<pread_storage>();
+}
+#endif // TORRENT_HAS_SYMLINK
+
+namespace {
+
+std::string file_content(std::string const& p)
+{
+	std::vector<char> v;
+	error_code ec;
+	load_file(p, v, ec);
+	TEST_CHECK(!ec);
+	return {v.begin(), v.end()};
+}
+
+template <typename StorageType>
+std::shared_ptr<StorageType> init_zero_prio_storage(file_storage const& fs,
+	std::string const& test_path,
+	typename file_pool_type<StorageType>::type& fp,
+	aux::session_settings const& set)
+{
+	aux::vector<download_priority_t, file_index_t> priorities(
+		std::size_t(fs.num_files()), dont_download);
+	renamed_files rf;
+	storage_params p{
+		fs, rf, test_path, {}, storage_mode_sparse, priorities, sha1_hash{}, true, false};
+	auto s = make_storage<StorageType>(p, fp);
+	storage_error se;
+	s->initialize(set, se);
+	TEST_CHECK(!se);
+	return s;
+}
+
+}
+
+// zero-sized files are only created by initialize_storage() if they have
+// non-zero priority. Raising the priority later creates them, but must never
+// truncate anything already at the path
+template <typename StorageType>
+void test_empty_file_priority(bool const creates_once)
+{
+	std::string const test_path = complete("empty_file_priority");
+	delete_dirs(test_path);
+
+	file_storage fs;
+	fs.set_piece_length(0x4000);
+	fs.add_file("test/data", 0x4000);
+	fs.add_file("test/sub/empty", 0);
+	fs.add_file("test/existing", 0);
+	fs.set_num_pieces(1);
+
+	std::string const empty = combine_path(test_path, "test/sub/empty");
+	std::string const existing = combine_path(test_path, "test/existing");
+	error_code ec;
+	create_directories(combine_path(test_path, "test"), ec);
+	TEST_CHECK(!ec);
+	ofstream(existing.c_str()) << "existing data";
+
+	typename file_pool_type<StorageType>::type fp;
+	aux::session_settings set;
+	auto s = init_zero_prio_storage<StorageType>(fs, test_path, fp, set);
+	TEST_CHECK(!exists(empty));
+
+	aux::vector<download_priority_t, file_index_t> prio(
+		std::size_t(fs.num_files()), default_priority);
+	storage_error se;
+	s->set_file_priority(set, prio, se);
+	TEST_CHECK(!se);
+	TEST_CHECK(exists(empty));
+	TEST_EQUAL(file_content(empty), "");
+	TEST_EQUAL(file_content(existing), "existing data");
+
+	if (!creates_once)
+		return;
+	remove(empty, ec);
+	TEST_CHECK(!ec);
+	aux::vector<download_priority_t, file_index_t> no_download(
+		std::size_t(fs.num_files()), dont_download);
+	s->set_file_priority(set, no_download, se);
+	TEST_CHECK(!se);
+	s->set_file_priority(set, prio, se);
+	TEST_CHECK(!se);
+	TEST_CHECK(!exists(empty));
+}
+
+#if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
+TORRENT_TEST(empty_file_priority_mmap) { test_empty_file_priority<mmap_storage>(true); }
+#endif
+
+TORRENT_TEST(empty_file_priority_posix) { test_empty_file_priority<posix_storage>(false); }
+
+TORRENT_TEST(empty_file_priority_pread) { test_empty_file_priority<pread_storage>(true); }
+
+template <typename StorageType>
+void test_empty_file_attributes()
+{
+	std::string const test_path = complete("empty_file_attributes");
+	delete_dirs(test_path);
+
+	file_storage fs;
+	fs.set_piece_length(0x4000);
+	fs.add_file("test/data", 0x4000);
+	fs.add_file("test/exec", 0, file_storage::flag_executable);
+	fs.add_file("test/hidden", 0, file_storage::flag_hidden);
+	fs.set_num_pieces(1);
+
+	aux::vector<download_priority_t, file_index_t> priorities(
+		std::size_t(fs.num_files()), default_priority);
+	renamed_files rf;
+	storage_params p{
+		fs, rf, test_path, {}, storage_mode_sparse, priorities, sha1_hash{}, true, false};
+	typename file_pool_type<StorageType>::type fp;
+	auto s = make_storage<StorageType>(p, fp);
+	aux::session_settings set;
+	storage_error se;
+	s->initialize(set, se);
+	TEST_CHECK(!se);
+
+	error_code ec;
+	file_status st;
+	stat_file(combine_path(test_path, "test/exec"), &st, ec);
+	TEST_CHECK(!ec);
+#ifndef TORRENT_WINDOWS
+	TEST_CHECK(bool(st.mode & file_status::executable));
+#endif
+
+	stat_file(combine_path(test_path, "test/hidden"), &st, ec);
+	TEST_CHECK(!ec);
+#ifdef TORRENT_WINDOWS
+	TEST_CHECK(bool(st.mode & file_status::hidden));
+#endif
+}
+
+#if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
+TORRENT_TEST(empty_file_attributes_mmap) { test_empty_file_attributes<mmap_storage>(); }
+#endif
+
+TORRENT_TEST(empty_file_attributes_posix) { test_empty_file_attributes<posix_storage>(); }
+
+TORRENT_TEST(empty_file_attributes_pread) { test_empty_file_attributes<pread_storage>(); }
+
+#if TORRENT_HAS_SYMLINK
+// a session with symlink support may have left symlinks where a later session
+// without it expects empty files. Neither the link nor its target may be
+// touched
+template <typename StorageType>
+void test_empty_file_priority_over_symlink()
+{
+	std::string const test_path = complete("empty_file_priority_symlink");
+	delete_dirs(test_path);
+
+	file_storage fs;
+	fs.set_piece_length(0x4000);
+	fs.add_file("test/data", 0x4000);
+	fs.add_file("test/link", 0);
+	fs.add_file("test/dangling", 0);
+	fs.add_file("test/real_link", 0, file_storage::flag_symlink, 0, "target");
+	fs.set_num_pieces(1);
+
+	std::string const target = combine_path(test_path, "test/target");
+	std::string const missing = combine_path(test_path, "test/missing");
+	error_code ec;
+	create_directories(combine_path(test_path, "test"), ec);
+	TEST_CHECK(!ec);
+	ofstream(target.c_str()) << "target data";
+	storage_error se;
+	aux::create_symlink("target", combine_path(test_path, "test/link"), se);
+	TEST_CHECK(!se);
+	aux::create_symlink("missing", combine_path(test_path, "test/dangling"), se);
+	TEST_CHECK(!se);
+	aux::create_symlink("target", combine_path(test_path, "test/real_link"), se);
+	TEST_CHECK(!se);
+
+	typename file_pool_type<StorageType>::type fp;
+	aux::session_settings set;
+	auto s = init_zero_prio_storage<StorageType>(fs, test_path, fp, set);
+
+	aux::vector<download_priority_t, file_index_t> prio(
+		std::size_t(fs.num_files()), default_priority);
+	s->set_file_priority(set, prio, se);
+	TEST_CHECK(!se);
+	TEST_EQUAL(file_content(target), "target data");
+	TEST_CHECK(!exists_no_follow(missing));
+	file_status st;
+	stat_file(combine_path(test_path, "test/link"), &st, ec, dont_follow_links);
+	TEST_CHECK(!ec);
+	TEST_CHECK(bool(st.mode & file_status::symlink));
+}
+
+#if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
+TORRENT_TEST(empty_file_priority_over_symlink_mmap)
+{
+	test_empty_file_priority_over_symlink<mmap_storage>();
+}
+#endif
+
+TORRENT_TEST(empty_file_priority_over_symlink_posix)
+{
+	test_empty_file_priority_over_symlink<posix_storage>();
+}
+
+TORRENT_TEST(empty_file_priority_over_symlink_pread)
+{
+	test_empty_file_priority_over_symlink<pread_storage>();
 }
 #endif // TORRENT_HAS_SYMLINK
