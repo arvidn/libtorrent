@@ -17,6 +17,7 @@ see LICENSE file.
 #include "libtorrent/disk_observer.hpp"
 #include "libtorrent/aux_/apply_pad_files.hpp"
 #include "libtorrent/aux_/random.hpp"
+#include "libtorrent/aux_/ceil_div.hpp"
 #include "libtorrent/load_torrent.hpp"
 #include "libtorrent/span.hpp"
 
@@ -421,7 +422,7 @@ struct test_disk_io final : lt::disk_interface
 		m_files = &fs;
 		m_v1 = params.v1;
 		m_v2 = params.v2;
-		m_blocks_per_piece = fs.piece_length() / lt::default_block_size;
+		m_blocks_per_piece = lt::aux::ceil_div(fs.piece_length(), lt::default_block_size);
 		m_pad_bytes = compute_pad_bytes(fs);
 
 		// a remove_torrent() + new_torrent() pair re-adds the same
@@ -631,7 +632,8 @@ struct test_disk_io final : lt::disk_interface
 
 			int const piece_size = m_files->piece_size(piece);
 			int const pad_bytes = pads_in_piece(m_pad_bytes, piece);
-			int const payload_blocks = piece_size / lt::default_block_size - pad_bytes / lt::default_block_size;
+			int const payload_blocks =
+				lt::aux::ceil_div(piece_size - pad_bytes, lt::default_block_size);
 			int const block_idx = static_cast<int>(piece) * m_blocks_per_piece;
 			for (int i = 0; i < payload_blocks; ++i)
 			{
@@ -818,8 +820,10 @@ struct test_disk_io final : lt::disk_interface
 
 	void async_stop_torrent(lt::storage_index_t, std::function<void()> handler) override
 	{
+		using namespace std::chrono_literals;
 		TORRENT_ASSERT(m_files);
-		post(m_ioc, handler);
+		// a fence job, it must complete after all jobs posted before it
+		queue_event(1us, [this, h = std::move(handler)]() mutable { post(m_ioc, std::move(h)); });
 	}
 
 	void async_set_file_priority(lt::storage_index_t

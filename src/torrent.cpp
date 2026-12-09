@@ -4758,19 +4758,30 @@ bool trigger_announce(aux::session_interface& ses,
 			// completed pieces are already accounted for
 			if (m_picker->have_piece(index)) continue;
 
-			TORRENT_ASSERT(i->finished + i->writing <= m_picker->blocks_in_piece(index));
+			int const missing_blocks = m_picker->blocks_in_piece(index) - i->finished - i->writing;
+			TORRENT_ASSERT(missing_blocks >= 0);
 
-			auto const additional_bytes = std::int64_t(i->finished + i->writing
-				- m_picker->pad_bytes_in_piece(index) / block_size())
-				* block_size();
-			TORRENT_ASSERT(additional_bytes >= 0);
+			// count down from the piece's payload size, since the last block of
+			// the torrent, and a block that's partly padding, are shorter than
+			// block_size(). While such a block is still missing, this
+			// under-counts by less than a block.
+			auto const additional_bytes = std::max(std::int64_t(0),
+				std::int64_t(m_torrent_file->piece_size(index))
+					- m_picker->pad_bytes_in_piece(index)
+					- std::int64_t(missing_blocks) * block_size());
 			st.total_done += additional_bytes;
 			if (m_picker->piece_priority(index) > dont_download)
 				st.total_wanted_done += additional_bytes;
 		}
 
+		// misaligned pad files are padding to file_storage (m_size_on_disk) but
+		// payload to the piece picker
+		st.total_wanted_done = std::min(st.total_wanted_done, st.total_wanted);
+
 		TORRENT_ASSERT(st.total_wanted_done >= 0);
 		TORRENT_ASSERT(st.total_done >= st.total_wanted_done);
+		TORRENT_ASSERT(st.total_wanted_done <= st.total_wanted);
+		TORRENT_ASSERT(st.total_done <= st.total);
 	}
 
 	void torrent::on_piece_verified(aux::vector<sha256_hash> block_hashes,

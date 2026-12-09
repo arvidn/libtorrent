@@ -678,6 +678,54 @@ TORRENT_TEST(empty_file)
 		{{0x3000, false}, {0, false}, {0x8000, false}}), 0x4000, {}));
 }
 
+// Pieces that have all their blocks, but haven't passed the hash check yet, are
+// counted as downloaded. The torrent's short last block and blocks that are
+// partly padding must be counted at their actual size, not as full blocks.
+TORRENT_TEST(unverified_pieces_bytes_done)
+{
+	for (test_transfer_flags_t const flags : {tx::v1_only,
+			 tx::v2_only,
+			 test_transfer_flags_t{},
+			 tx::v1_only | tx::multiple_files,
+			 tx::v2_only | tx::multiple_files,
+			 tx::multiple_files,
+			 tx::v1_only | tx::odd_pieces,
+			 tx::v1_only | tx::odd_pieces | tx::multiple_files})
+	{
+		using namespace std::chrono_literals;
+		test_disk slow_hash;
+		// no hash job completes within the test
+		slow_hash.hash_time = 1h;
+		// test_disk runs its jobs in order, so the writes queued behind the
+		// first hash job never complete either. Don't let them stall the
+		// download with back-pressure
+		slow_hash.high_watermark = 10000;
+		slow_hash.low_watermark = 9000;
+
+		run_test(
+			no_init,
+			[](lt::session&, lt::alert const*) {},
+			[](std::shared_ptr<lt::session> ses[2]) {
+				auto const h = ses[0]->get_torrents().at(0);
+				auto const st = h.status();
+				auto const& fs = h.torrent_file()->layout();
+
+				std::int64_t payload = 0;
+				for (auto const f : fs.file_range())
+					if (!fs.pad_file_at(f))
+						payload += fs.file_size(f);
+
+				TEST_EQUAL(st.num_pieces, 0);
+				TEST_EQUAL(st.total_wanted, payload);
+				TEST_EQUAL(st.total, payload);
+				TEST_EQUAL(st.total_wanted_done, payload);
+				TEST_EQUAL(st.total_done, payload);
+			},
+			flags,
+			slow_hash);
+	}
+}
+
 #ifndef TORRENT_DISABLE_STREAMING
 // Deadline downloads must still complete with the corrected queue estimates
 // and the existing two-second scheduling limit.
