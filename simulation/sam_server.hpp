@@ -40,6 +40,9 @@ struct sam_session
 	std::deque<std::weak_ptr<sam_connection>> acceptors;
 	std::deque<std::weak_ptr<sam_connection>> connectors;
 	bool accepted = false;
+	// a MASTER session can't be used for streams itself, only its STREAM
+	// subsessions can
+	bool master = false;
 };
 
 // a destination whose streams are relayed to a plain TCP endpoint, like an
@@ -55,9 +58,16 @@ struct sam_state
 {
 	std::map<std::string, sam_session, std::less<>> sessions;
 	std::vector<sam_tunnel> tunnels;
+	// maps the IDs of STREAM subsessions to the ID of their MASTER session
+	std::map<std::string, std::string, std::less<>> subsessions;
 	std::function<void(asio::ip::address const&)> on_session;
+	// the highest SAM version supported is 3.<minor_version>
+	int minor_version = 3;
 
 	sam_session* find_session(std::string_view id);
+	// the session that streams using this ID belong to. The ID is either
+	// that of a STREAM session or of a STREAM subsession
+	sam_session* find_stream_session(std::string_view id);
 	sam_session* find_destination(std::string_view b64);
 	sam_session* find_b32(std::string_view name);
 	sam_tunnel const* find_tunnel(std::string_view name_or_b64) const;
@@ -96,7 +106,10 @@ private:
 	void close_after_send(char const* reason);
 	void log(char const* fmt, ...) const TORRENT_FORMAT(2, 3);
 
-	void session_create(std::string_view id);
+	void hello(std::string_view args);
+	void session_create(std::string_view id, std::string_view style);
+	void session_add(std::string_view id, std::string_view style);
+	void session_remove(std::string_view id);
 	void naming_lookup(std::string_view name);
 	void stream_connect(std::string_view id, std::string_view dest);
 	void stream_accept(std::string_view id);
@@ -110,6 +123,9 @@ private:
 	std::shared_ptr<sam_state> m_state;
 
 	state_t m_conn_state = state_t::hello;
+
+	// the negotiated SAM version is 3.<m_version>
+	int m_version = 1;
 
 	// set on the control connection, whose closing ends the SAM session
 	std::string m_session_id;
@@ -129,9 +145,11 @@ private:
 // a minimal SAMv3 bridge implementing just the subset of the protocol
 // libtorrent's i2p_stream and i2p_connection use. Streams between sessions
 // on the same bridge are relayed directly, there is no network beyond it.
+// The highest SAM version it claims to support is 3.<minor_version>. MASTER
+// sessions and subsessions require 3.3
 struct sam_server
 {
-	sam_server(asio::io_context& ios, unsigned short listen_port);
+	sam_server(asio::io_context& ios, unsigned short listen_port, int minor_version = 3);
 
 	void stop();
 
