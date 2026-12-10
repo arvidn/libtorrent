@@ -1,5 +1,6 @@
 2.2.0 not released
 
+	* cache i2p name lookups, to not hold up the SAM connection with repeated ones
 	* add path_sanitize_flags::ignore_symlinks to load symlinks as empty files
 	* mitigate peer list flooding from a single IPv6 prefix
 	* restrict sharing files across SSL torrents

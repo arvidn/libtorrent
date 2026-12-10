@@ -855,6 +855,7 @@ SIM_SOURCES = \
   test_swarm.cpp \
   test_thread_pool.cpp \
   test_torrent_status.cpp \
+  test_i2p.cpp \
   test_tracker.cpp \
   test_transfer.cpp \
   test_transfer_full_invalid_files.cpp \
