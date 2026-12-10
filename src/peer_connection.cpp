@@ -83,6 +83,11 @@ namespace {
 	// the limits of the download queue size
 	constexpr int min_request_queue = 2;
 
+	// the per socket-type peer counters are indexed by socket_type_t
+	static_assert(counters::num_ssl_utp_peers - counters::num_tcp_peers
+			== static_cast<int>(socket_type_t::utp_ssl),
+		"peer counters must match the order of socket_type_t");
+
 	bool pending_block_in_buffer(pending_block const& pb)
 	{
 		return pb.send_buffer_offset != pending_block::not_in_buffer;
