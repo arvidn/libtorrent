@@ -380,8 +380,10 @@ namespace libtorrent::aux {
 
 		if (action == action_t::error)
 		{
-			fail(error_code(errors::tracker_failure), operation_t::bittorrent
-				, std::string(buf.data(), static_cast<std::size_t>(buf.size())).c_str());
+			// the failure message follows the header
+			fail(error_code(errors::tracker_failure),
+				operation_t::bittorrent,
+				std::string(ptr.data(), static_cast<std::size_t>(ptr.size())).c_str());
 			return true;
 		}
 
