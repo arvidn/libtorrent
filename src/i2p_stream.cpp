@@ -14,6 +14,8 @@ see LICENSE file.
 
 #if TORRENT_USE_I2P
 
+#include <algorithm>
+
 #include "libtorrent/i2p_stream.hpp"
 #include "libtorrent/aux_/proxy_settings.hpp"
 #include "libtorrent/assert.hpp"
@@ -93,6 +95,8 @@ namespace libtorrent {
 		m_sam_socket.reset();
 		m_state = sam_idle;
 		abort_name_lookups(ec);
+		// the next SAM session may reach destinations this one could not
+		m_lookup_cache.clear();
 	}
 
 	void i2p_connection::abort_name_lookups(error_code const& ec)
@@ -111,6 +115,28 @@ namespace libtorrent {
 		m_i2p_local_endpoint = dest;
 		m_local_dest_hash = hasher256(decoded).final();
 		return true;
+	}
+
+	void i2p_connection::cache_name_lookup(
+		std::string const& name, error_code const& ec, std::string destination)
+	{
+		time_point const now = aux::time_now();
+		if (m_lookup_cache.size() >= max_cached_name_lookups && m_lookup_cache.count(name) == 0)
+		{
+			std::erase_if(m_lookup_cache, [now](auto const& e) { return e.second.expires <= now; });
+
+			// if that didn't make room, the answer closest to expiring has to go
+			if (m_lookup_cache.size() >= max_cached_name_lookups)
+			{
+				m_lookup_cache.erase(std::min_element(m_lookup_cache.begin(),
+					m_lookup_cache.end(),
+					[](auto const& lhs, auto const& rhs) {
+						return lhs.second.expires < rhs.second.expires;
+					}));
+			}
+		}
+		m_lookup_cache[name] = name_lookup_entry{
+			ec, std::move(destination), now + (ec ? failed_name_lookup_ttl : name_lookup_ttl)};
 	}
 
 	aux::proxy_settings i2p_connection::proxy() const

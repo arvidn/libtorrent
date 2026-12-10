@@ -60,6 +60,7 @@ run test_dht_storage.cpp ;
 run test_pe_crypto.cpp ;
 run test_metadata_extension.cpp ;
 run test_tracker.cpp ;
+run test_i2p.cpp ;
 run test_thread_pool.cpp ;
 run test_disk_tick_thread.cpp ;
 run test_ip_filter.cpp ;
