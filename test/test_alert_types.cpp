@@ -353,6 +353,25 @@ TORRENT_TEST(dht_sample_infohashes_alert)
 	TEST_CHECK(nv == nodes);
 }
 
+TORRENT_TEST(dht_sample_infohashes_alert_no_samples)
+{
+	aux::alert_manager mgr(1, dht_sample_infohashes_alert::static_category);
+
+	std::vector<std::pair<sha1_hash, udp::endpoint>> const nv = {
+		{rand_hash(), rand_udp_ep(rand_v4)}};
+
+	mgr.emplace_alert<dht_sample_infohashes_alert>(rand_hash(), rand_udp_ep()
+		, seconds(10), 0, std::vector<sha1_hash>{}, nv);
+
+	std::vector<alert*> alerts;
+	mgr.get_all(alerts);
+	TEST_EQUAL(alerts.size(), 1);
+	auto const* a = alert_cast<dht_sample_infohashes_alert>(alerts.front());
+	TEST_CHECK(a != nullptr);
+	TEST_EQUAL(a->num_samples(), 0);
+	TEST_CHECK(a->nodes() == nv);
+}
+
 #ifndef TORRENT_DISABLE_ALERT_MSG
 TORRENT_TEST(performance_warning)
 {
