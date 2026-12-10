@@ -611,6 +611,7 @@ def main(input_file: Path, num_threads: int, output_dir: Path) -> None:
                 "peer.num_http_proxy_peers",
                 "peer.num_utp_peers",
                 "peer.num_i2p_peers",
+                "peer.num_rtc_peers",
                 "peer.num_ssl_peers",
                 "peer.num_ssl_socks5_peers",
                 "peer.num_ssl_http_proxy_peers",
