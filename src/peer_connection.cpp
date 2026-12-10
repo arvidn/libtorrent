@@ -3086,20 +3086,6 @@ namespace {
 //			, peer_info_struct(), block_finished.piece_index, block_finished.block_index);
 		picker.mark_as_writing(block_finished, peer_info_struct());
 
-		// this is for a future per-block request feature
-#if 0
-		if (t->info_hashes().has_v2())
-		{
-			t->picker().started_hash_job(p.piece);
-			m_disk_thread.async_hash2(t->storage(), p.piece, p.start, {}
-				, [conn = self(), p](piece_index_t, sha256_hash const& h, storage_error const& e)
-			{
-				conn->wrap(&peer_connection::on_hash2_complete, e, p, h);
-			});
-			m_ses.deferred_submit_jobs();
-		}
-#endif
-
 		TORRENT_ASSERT(picker.num_peers(block_finished) == 0);
 		// if we requested this block from other peers, cancel it now
 		if (multi) t->cancel_block(block_finished);
