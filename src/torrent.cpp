@@ -2479,6 +2479,23 @@ bool is_i2p_torrent(add_torrent_params const& p)
 					need_picker();
 
 					const int num_bits = std::min(num_blocks_per_piece, int(blocks.size()));
+
+					// the resumed check will hash a complete piece. Verifying it
+					// here too would issue a second async_hash() for it, and
+					// marking its blocks finished would leave it stuck if the
+					// check fails it. A partial piece is never hashed here, and
+					// the check failing it leaves the picker alone, so its
+					// finished blocks are kept
+					if (should_start_full_check && piece >= m_checking_piece)
+					{
+						int const payload_blocks = m_picker->payload_blocks_in_piece(piece);
+						bool complete = payload_blocks <= num_bits;
+						for (int k = 0; complete && k < payload_blocks; ++k)
+							complete = blocks.get_bit(k);
+						if (complete)
+							continue;
+					}
+
 					for (int k = 0; k < num_bits; ++k)
 					{
 						if (blocks.get_bit(k))
