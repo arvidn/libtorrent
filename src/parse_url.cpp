@@ -278,4 +278,23 @@ std::tuple<std::string, std::string, std::string, int, std::string> parse_url_co
 #endif
 				"udp://"_sv});
 	}
+
+	std::pair<std::size_t, std::size_t> normalize_url(std::string& url)
+	{
+		error_code ec;
+		url_view const v = parse_url_view(url, ec);
+		auto const lower = [&](string_view const part) {
+			if (part.empty())
+				return;
+			auto const begin = std::size_t(part.data() - url.data());
+			for (std::size_t i = begin; i < begin + part.size(); ++i)
+				url[i] = to_lower(url[i]);
+		};
+		lower(v.protocol);
+		lower(v.hostname);
+		if (ec || v.hostname.empty())
+			return {0, 0};
+		auto const begin = std::size_t(v.hostname.data() - url.data());
+		return {begin, begin + v.hostname.size()};
+	}
 }

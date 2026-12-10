@@ -906,6 +906,15 @@ TORRENT_TEST(normalize_url_long_path)
 	TEST_EQUAL(tl.first()->hostname(), "tracker.com");
 }
 
+#if TORRENT_USE_I2P
+TORRENT_TEST(i2p_case_insensitive)
+{
+	TEST_CHECK(announce_entry("http://tracker.I2P/announce").i2p);
+	TEST_CHECK(announce_entry(lt::announce_entry("HTTP://Tracker.I2p/a")).i2p);
+	TEST_CHECK(!announce_entry("http://tracker.com/x.I2P").i2p);
+}
+#endif
+
 TORRENT_TEST(find_tracker_case_insensitive)
 {
 	tracker_list tl;

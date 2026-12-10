@@ -11,8 +11,10 @@ see LICENSE file.
 
 #include "libtorrent/config.hpp"
 #include <algorithm> // for max
+#include <limits>
 #include "libtorrent/announce_entry.hpp"
 #include "libtorrent/aux_/string_util.hpp" // for is_space
+#include "libtorrent/aux_/parse_url.hpp" // for normalize_url
 #include "libtorrent/aux_/time.hpp"
 #include "libtorrent/aux_/session_settings.hpp"
 #include "libtorrent/aux_/listen_socket_handle.hpp"
@@ -185,9 +187,11 @@ namespace aux {
 		, source(0)
 		, verified(false)
 #if TORRENT_USE_I2P
-		, i2p(is_i2p_url(u))
+		, i2p(false)
 #endif
-	{}
+	{
+		normalize();
+	}
 
 	announce_entry::announce_entry(lt::announce_entry const& ae)
 		: url(ae.url)
@@ -197,10 +201,11 @@ namespace aux {
 		, source(ae.source)
 		, verified(false)
 #if TORRENT_USE_I2P
-		, i2p(is_i2p_url(ae.url))
+		, i2p(false)
 #endif
 	{
 		if (source == 0) source = lt::announce_entry::source_client;
+		normalize();
 	}
 
 	announce_entry::announce_entry()
@@ -216,6 +221,19 @@ namespace aux {
 	announce_entry::announce_entry(announce_entry&&) = default;
 	announce_entry& announce_entry::operator=(announce_entry const&) & = default;
 	announce_entry& announce_entry::operator=(announce_entry&&) & = default;
+
+	void announce_entry::normalize()
+	{
+		auto const [begin, end] = normalize_url(url);
+		if (end <= std::numeric_limits<std::uint16_t>::max())
+		{
+			host_begin = std::uint16_t(begin);
+			host_end = std::uint16_t(end);
+		}
+#if TORRENT_USE_I2P
+		i2p = is_i2p_url(url);
+#endif
+	}
 
 	void announce_infohash::reset()
 	{

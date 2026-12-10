@@ -14,6 +14,8 @@ see LICENSE file.
 #include "libtorrent/config.hpp"
 
 #include <tuple>
+#include <utility>
+#include <cstddef>
 #include <string>
 #include <initializer_list>
 #include <type_traits>
@@ -79,6 +81,11 @@ TORRENT_EXTRA_EXPORT bool is_valid_tracker_url(string_view url);
 // false if either URL fails to parse. Used to decide whether credentials
 // may be forwarded across an HTTP redirect.
 TORRENT_EXTRA_EXPORT bool same_origin(string_view a, string_view b);
+
+// the scheme and hostname are case-insensitive, lower-casing them lets
+// trackers be matched and compared with plain string comparisons. Returns
+// the hostname range, which is empty if the URL couldn't be parsed.
+TORRENT_EXTRA_EXPORT std::pair<std::size_t, std::size_t> normalize_url(std::string& url);
 }
 
 #endif

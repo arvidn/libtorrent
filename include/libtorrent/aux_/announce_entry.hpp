@@ -166,7 +166,8 @@ namespace aux {
 		// next and prev pointers for the list of
 		boost::intrusive::list_member_hook<> list_hook;
 
-		// tracker URL as it appeared in the torrent file
+		// tracker URL as it appeared in the torrent file, with the scheme and
+		// hostname lower-cased
 		std::string url;
 
 		// the current ``&trackerid=`` argument passed to the tracker.
@@ -189,8 +190,8 @@ namespace aux {
 		// a row, before this tracker is not used anymore. 0 means unlimited
 		std::uint8_t fail_limit = 0;
 
-		// the hostname as offsets into url, set by tracker_list. Both are 0 if
-		// the URL couldn't be parsed or the hostname ends beyond 64 kiB
+		// the hostname as offsets into url. Both are 0 if the URL couldn't be
+		// parsed or the hostname ends beyond 64 kiB
 		std::uint16_t host_begin = 0;
 		std::uint16_t host_end = 0;
 
@@ -219,6 +220,10 @@ namespace aux {
 		// internal
 		announce_endpoint* find_endpoint(aux::listen_socket_handle const& s);
 		announce_endpoint const* find_endpoint(aux::listen_socket_handle const& s) const;
+
+	private:
+		// i2p detection must see the lower-cased hostname
+		void normalize();
 	};
 
 }
