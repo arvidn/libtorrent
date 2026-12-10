@@ -2918,6 +2918,31 @@ namespace {
 			return;
 		}
 
+		// the check may be hashing this piece, and writing to it would break
+		// the async_hash() contract of disk_interface. Nothing is requested
+		// while checking; this comes from a peer that was connected before
+		// the metadata was received
+		if (!t->are_files_checked())
+		{
+#if TORRENT_USE_ASSERTS
+			TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
+			m_received_in_piece = 0;
+#endif
+			piece_block const blk(p.piece, p.start / t->block_size());
+			auto const it =
+				std::find_if(m_download_queue.begin(), m_download_queue.end(), aux::has_block(blk));
+			if (it != m_download_queue.end())
+			{
+				// a requested block would also be in the piece picker
+				TORRENT_ASSERT(it->not_wanted);
+				m_download_queue.erase(it);
+				if (m_download_queue.empty())
+					m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
+			}
+			t->add_redundant_bytes(p.length, aux::waste_reason::piece_unknown);
+			return;
+		}
+
 		time_point const now = clock_type::now();
 
 		t->need_picker();
