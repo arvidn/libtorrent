@@ -226,7 +226,7 @@ namespace {
 	CONSTEXPR_SETTINGS
 	aux::array<int_setting_entry_t, settings_pack::num_int_settings> const int_settings
 	({{
-		SET(tracker_completion_timeout, 30, nullptr),
+		SET(tracker_completion_timeout, 10, nullptr),
 		SET(tracker_receive_timeout, 10, nullptr),
 		SET(stop_tracker_timeout, 5, nullptr),
 		SET(tracker_maximum_response_length, 1024*1024, nullptr),

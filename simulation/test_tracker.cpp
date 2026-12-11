@@ -1075,6 +1075,64 @@ TORRENT_TEST(paused_session_in_flight_announce)
 	sim.run();
 }
 
+// an HTTP tracker that accepts the connection but never responds must time
+// out after tracker_completion_timeout
+TORRENT_TEST(http_tracker_completion_timeout)
+{
+	using namespace std::chrono_literals;
+
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+
+	sim::asio::io_context tracker_ios(sim, make_address_v4("123.0.0.2"));
+	sim::http_server http(tracker_ios, 8080);
+	http.register_stall_handler("/announce");
+
+	lt::session_proxy zombie;
+
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	lt::settings_pack sett = settings();
+	sett.set_str(settings_pack::listen_interfaces, "123.0.0.3:6881");
+	auto ses = std::make_unique<lt::session>(sett, ios);
+
+	lt::time_point const start = lt::clock_type::now();
+	lt::time_point timed_out_at{};
+	ses->set_alert_notify([&] {
+		post(ses->get_context(), [&] {
+			std::vector<lt::alert*> alerts;
+			ses->pop_alerts(&alerts);
+			for (lt::alert* a : alerts)
+			{
+				auto const* te = alert_cast<tracker_error_alert>(a);
+				if (te && te->error == error_code(errors::timed_out)
+					&& timed_out_at == lt::time_point{})
+					timed_out_at = lt::clock_type::now();
+			}
+		});
+	});
+
+	lt::add_torrent_params p;
+	p.name = "test-torrent";
+	p.save_path = ".";
+	p.info_hashes.v1.assign("abababababababababab");
+	p.trackers.push_back("http://123.0.0.2:8080/announce");
+	p.flags &= ~lt::torrent_flags::auto_managed;
+	p.flags &= ~lt::torrent_flags::paused;
+	ses->async_add_torrent(p);
+
+	sim::timer t(sim, 20s, [&](boost::system::error_code const&) {
+		TEST_CHECK(timed_out_at != lt::time_point{});
+		auto const elapsed = timed_out_at - start;
+		std::printf("timed out after %d ms\n", int(lt::total_milliseconds(elapsed)));
+		TEST_CHECK(elapsed >= 10s);
+		TEST_CHECK(elapsed < 12s);
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+}
+
 TORRENT_TEST(test_warning)
 {
 	announce_entry_test(
