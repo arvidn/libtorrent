@@ -8,7 +8,7 @@ diff --git a/Jamfile b/Jamfile
 -
 +
 +	local CONFIG = Release ;
-+	if $(VARIANT) = debug
++	if <runtime-debugging>on in $(properties)
 +	{ CONFIG = Debug ; }
 +	CONFIG on $(targets) = $(CONFIG) ;
  	local ADDRESS_MODEL = [ feature.get-values <address-model> : $(properties) ] ;
@@ -27,7 +27,7 @@ diff --git a/Jamfile b/Jamfile
 -
 +
 +	local CONFIG = Release ;
-+	if $(VARIANT) = debug
++	if <runtime-debugging>on in $(properties)
 +	{ CONFIG = Debug ; }
 +	CONFIG on $(targets) = $(CONFIG) ;
  	local ADDRESS_MODEL = [ feature.get-values <address-model> : $(properties) ] ;

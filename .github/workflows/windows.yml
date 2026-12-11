@@ -21,7 +21,8 @@ jobs:
 
    tests:
       name: Test
-      runs-on: windows-latest
+      # libdatachannel's Jamfile requires the "Visual Studio 17 2022" generator
+      runs-on: ${{ matrix.webtorrent && 'windows-2022' || 'windows-latest' }}
 
       strategy:
          matrix:
@@ -29,15 +30,42 @@ jobs:
              - config: webtorrent=off address-model=32 crypto=built-in
              - config: webtorrent=off address-model=64
              - config: webtorrent=off release
+             # the only b2 build of libdatachannel's Jamfile (and its patch)
+             # that runs tests. The cmake job covers 64-bit webtorrent
+             - config: webtorrent=on address-model=32 crypto=openssl openssl-include="C:/Program Files/OpenSSL/include" openssl-lib="C:/Program Files/OpenSSL/lib"
+               webtorrent: true
+               openssl-arch: x86
 
       steps:
 
       - name: checkout
         uses: actions/checkout@v6
         with:
-           submodules: true
+           submodules: ${{ matrix.webtorrent && 'recursive' || 'true' }}
            fetch-depth: 1
            filter: tree:0
+
+      - name: patch libdatachannel (windows 32/64-bit builds)
+        if: matrix.webtorrent
+        run: git apply ../patch-libdatachannel-32bit-builds.patch
+        working-directory: deps/libdatachannel
+
+      - name: install openssl
+        if: matrix.webtorrent
+        uses: ./.github/actions/win_install_openssl
+        with:
+          architecture: ${{ matrix.openssl-arch }}
+          linking: static
+
+      # usrsctp and libjuice are built with cmake and msbuild
+      - name: setup msbuild
+        if: matrix.webtorrent
+        uses: microsoft/setup-msbuild@v2
+
+      # the websocket tracker tests run websocket_server.py
+      - name: install websockets
+        if: matrix.webtorrent
+        run: python -m pip install websockets
 
       - name: install boost
         run: |
