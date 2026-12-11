@@ -33,6 +33,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/config.hpp"
 
 #include "libtorrent/error_code.hpp"
+#include "libtorrent/file.hpp"
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/aux_/storage_utils.hpp"
 
@@ -132,25 +133,20 @@ void copy_range(HANDLE const in_handle, HANDLE const out_handle
 			se.ec.assign(error, system_category());
 			return;
 		}
+		if (num_read == 0) return;
 
 		len -= num_read;
-		DWORD buf_offset = 0;
-		while (buf_offset < num_read)
+		error_code write_error;
+		int const num_written = aux::pwrite_all(out_handle
+			, span<char const>(buffer, num_read), in_offset, write_error);
+		if (write_error)
 		{
-			OVERLAPPED out_ol{};
-			out_ol.Offset = in_offset & 0xffffffff;
-			out_ol.OffsetHigh = in_offset >> 32;
-			DWORD num_written = 0;
-			if (WriteFile(out_handle, buffer + buf_offset, DWORD(num_read - buf_offset)
-				, &num_written, &out_ol) == 0)
-			{
-				se.operation = operation_t::file_write;
-				se.ec.assign(::GetLastError(), system_category());
-				return;
-			}
-			buf_offset += num_written;
-			in_offset += num_written;
+			se.operation = operation_t::file_write;
+			se.ec = write_error;
+			return;
 		}
+		TORRENT_ASSERT(num_written == int(num_read));
+		in_offset += num_written;
 	}
 	return;
 }
@@ -208,7 +204,7 @@ void copy_file(std::string const& inf, std::string const& newf, storage_error& s
 	}
 
 #ifdef TORRENT_WINRT
-	aux::win_file_handle out_handle = ::CreateFile2(f1.c_str()
+	aux::win_file_handle out_handle = ::CreateFile2(f2.c_str()
 			, GENERIC_WRITE
 			, FILE_SHARE_WRITE
 			, OPEN_ALWAYS
@@ -274,7 +270,7 @@ ssize_t copy_range_fallback(int const fd_in, int const fd_out, off_t in_offset
 	ssize_t total_copied = 0;
 	while (len > 0)
 	{
-		ssize_t num_read = ::pread(fd_in, buffer
+		ssize_t const num_read = ::pread(fd_in, buffer
 			, std::size_t(std::min(len, std::int64_t(sizeof(buffer)))), in_offset);
 		if (num_read == 0) return total_copied;
 		if (num_read < 0)
@@ -284,21 +280,19 @@ ssize_t copy_range_fallback(int const fd_in, int const fd_out, off_t in_offset
 			return -1;
 		}
 		len -= num_read;
-		ssize_t buf_offset = 0;
-		while (buf_offset < num_read)
+
+		error_code write_error;
+		int const num_written = aux::pwrite_all(fd_out
+			, span<char const>(buffer, num_read), in_offset, write_error);
+		if (write_error)
 		{
-			auto const ret = ::pwrite(fd_out, buffer + buf_offset
-				, std::size_t(num_read - buf_offset), in_offset);
-			if (ret <= 0)
-			{
-				se.operation = operation_t::file_write;
-				se.ec.assign(errno, system_category());
-				return -1;
-			}
-			buf_offset += ret;
-			in_offset += ret;
-			total_copied += ret;
+			se.operation = operation_t::file_write;
+			se.ec = write_error;
+			return -1;
 		}
+		TORRENT_ASSERT(num_written == num_read);
+		in_offset += num_written;
+		total_copied += num_written;
 	}
 	return total_copied;
 }
