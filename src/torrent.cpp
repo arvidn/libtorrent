@@ -3634,6 +3634,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// if this torrent contains an SSL certificate, make sure
 		// any SSL tracker presents a certificate signed by it
 		req.ssl_ctx = m_ssl_ctx;
+		if (m_ssl_ctx) req.kind |= tracker_request::ssl_torrent;
 #endif
 
 		req.redundant = m_total_redundant_bytes;
