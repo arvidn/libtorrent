@@ -376,17 +376,42 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 
 	namespace {
 
-	// RFC 6724 section 2.1, the default policy table's labels
-	int policy_label(address_v6 const& a)
+	struct policy_prefix
 	{
-		static struct { char const* prefix; int len; int label; } const table[] = {
-			{"::1", 128, 0}, {"::ffff:0:0", 96, 4}, {"::", 96, 3}, {"2001::", 32, 5},
-			{"2002::", 16, 2}, {"3ffe::", 16, 12}, {"fec0::", 10, 11}, {"fc00::", 7, 13},
-		};
-		for (auto const& r : table)
-			if (match_addr_mask(a, make_address_v6(r.prefix), build_netmask(r.len, AF_INET6)))
-				return r.label;
-		return 1; // ::/0
+		address_v6::bytes_type bytes;
+		int len;
+	};
+
+	// RFC 6724 section 2.1, the default policy table, except ::/0
+	policy_prefix const policy_table[] = {
+		{{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}, 128}, // ::1
+		{{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}}, 96}, // ::ffff:0:0/96
+		{{{}}, 96}, // ::/96
+		{{{0x20, 0x01}}, 32}, // 2001::/32
+		{{{0x20, 0x02}}, 16}, // 2002::/16
+		{{{0x3f, 0xfe}}, 16}, // 3ffe::/16
+		{{{0xfe, 0xc0}}, 10}, // fec0::/10
+		{{{0xfc}}, 7}, // fc00::/7
+	};
+
+	bool has_prefix(address_v6::bytes_type const& a, policy_prefix const& p)
+	{
+		int const n = p.len / 8;
+		if (!std::equal(a.begin(), a.begin() + n, p.bytes.begin())) return false;
+		int const bits = p.len % 8;
+		if (bits == 0) return true;
+		int const mask = 0xff << (8 - bits);
+		return ((a[std::size_t(n)] ^ p.bytes[std::size_t(n)]) & mask) == 0;
+	}
+
+	// the policy table entry a falls under, nullptr for ::/0
+	policy_prefix const* find_policy(address const& a)
+	{
+		if (!a.is_v6()) return nullptr;
+		auto const b = a.to_v6().to_bytes();
+		for (auto const& p : policy_table)
+			if (has_prefix(b, p)) return &p;
+		return nullptr;
 	}
 
 	// never the OS's source for a global destination: a preferred native global
@@ -394,14 +419,13 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 	bool never_source_for_global(span<ip_interface const> const ifs
 		, ip_interface const& ipface)
 	{
-		address const& a = ipface.interface_address;
-		if (!a.is_v6() || policy_label(a.to_v6()) == 1) return false;
+		if (!find_policy(ipface.interface_address)) return false;
 		return std::any_of(ifs.begin(), ifs.end(), [&](ip_interface const& i)
 		{
 			return i.preferred
 				&& i.interface_address.is_v6()
 				&& is_global(i.interface_address)
-				&& policy_label(i.interface_address.to_v6()) == 1
+				&& !find_policy(i.interface_address)
 				&& string_view(i.name) == ipface.name;
 		});
 	}
@@ -409,9 +433,8 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 	// RFC 6724 rule 6: it's still the source for its own label (a ULA for fc00::/7)
 	bool same_label(address const& local, address const& remote)
 	{
-		if (!local.is_v6() || !remote.is_v6()) return false;
-		int const l = policy_label(local.to_v6());
-		return l != 1 && l == policy_label(remote.to_v6());
+		policy_prefix const* p = find_policy(local);
+		return p && p == find_policy(remote);
 	}
 
 	} // anonymous namespace
