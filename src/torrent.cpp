@@ -408,7 +408,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				e.source = lt::announce_entry::source_torrent;
 			else
 				e.source = lt::announce_entry::source_magnet_link;
-			e.tier = std::uint8_t(tier);
+			e.tier = std::uint8_t(std::clamp(tier, 0, 255));
 
 			if (!m_trackers.add_tracker(e))
 				continue;

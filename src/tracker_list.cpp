@@ -79,6 +79,9 @@ bool tracker_list::add_tracker(announce_entry const& ae)
 		return false;
 	}
 
+	if (m_trackers.size() >= max_trackers)
+		return false;
+
 	auto* new_ae = m_storage.construct(ae);
 	if (m_trackers.empty())
 	{
@@ -171,6 +174,8 @@ void tracker_list::replace(std::vector<lt::announce_entry> const& aes)
 			continue;
 		}
 		m_trackers.push_back(*new_ae);
+		if (m_trackers.size() >= max_trackers)
+			break;
 	}
 
 	// make sure the trackers are correctly ordered by tier

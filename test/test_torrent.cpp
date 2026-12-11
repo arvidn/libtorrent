@@ -1001,6 +1001,36 @@ TORRENT_TEST(tracker_source_attribution)
 	}
 }
 
+TORRENT_TEST(tracker_limit_and_tier_clamp)
+{
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("test_torrent_dir6/tmp1", 1024);
+	lt::create_torrent t(std::move(fs), 1024);
+	t.set_hash(0_piece, sha1_hash::max());
+	auto const ti = load_torrent_buffer(bencode(t.generate())).ti;
+
+	lt::session ses(settings());
+
+	add_torrent_params p;
+	p.info_hashes = ti->info_hashes();
+	for (int i = 0; i < 1000; ++i)
+	{
+		p.trackers.push_back("http://example.com/announce?n=" + std::to_string(i));
+		p.tracker_tiers.push_back(i);
+	}
+	p.save_path = ".";
+	torrent_handle const h = ses.add_torrent(std::move(p));
+	std::vector<announce_entry> const trackers = h.trackers();
+	TEST_EQUAL(trackers.size(), 500);
+	int max_tier = 0;
+	for (auto const& ae : trackers)
+		max_tier = std::max(max_tier, int(ae.tier));
+	TEST_EQUAL(max_tier, 255);
+	// trackers past the tier limit must not wrap around to low tiers
+	TEST_EQUAL(trackers.back().url, "http://example.com/announce?n=499");
+	TEST_EQUAL(int(trackers.back().tier), 255);
+}
+
 // a file whose name was changed by duplicate resolution, and then renamed by
 // the user back to its original (colliding) name, must keep the user's name
 // across a resume data round trip
