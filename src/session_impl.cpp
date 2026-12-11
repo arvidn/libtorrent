@@ -414,19 +414,19 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 		return nullptr;
 	}
 
-	// never the OS's source for a global destination: a preferred native global
-	// address on the same device wins (RFC 6724 rules 3, 5, 6), e.g. over a ULA
+	// a preferred native global address on the same device wins (RFC 6724 rules 3, 5, 6)
 	bool never_source_for_global(span<ip_interface const> const ifs
 		, ip_interface const& ipface)
 	{
 		if (!find_policy(ipface.interface_address)) return false;
+		string_view const name(ipface.name);
 		return std::any_of(ifs.begin(), ifs.end(), [&](ip_interface const& i)
 		{
 			return i.preferred
 				&& i.interface_address.is_v6()
+				&& name == i.name
 				&& is_global(i.interface_address)
-				&& !find_policy(i.interface_address)
-				&& string_view(i.name) == ipface.name;
+				&& !find_policy(i.interface_address);
 		});
 	}
 
