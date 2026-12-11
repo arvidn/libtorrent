@@ -1884,6 +1884,18 @@ namespace {
 		ls.max_utp_receive_window = current.value() / 4 * 3;
 #endif
 	}
+
+	bool port_unavailable(error_code const& ec)
+	{
+		return ec == error_code(error::address_in_use)
+#ifdef TORRENT_WINDOWS
+			// Windows reports WSAEACCES rather than WSAEADDRINUSE for ports in
+			// an excluded port range and for conflicts with sockets bound with
+			// SO_EXCLUSIVEADDRUSE
+			|| ec == error_code(error::access_denied)
+#endif
+			;
+	}
 	} // anonymous namespace
 
 	std::shared_ptr<listen_socket_t> session_impl::setup_listener(
@@ -2017,7 +2029,7 @@ retry:
 			ret->sock->bind(bind_ep, ec);
 			last_op = operation_t::sock_bind;
 
-			while (ec == error_code(error::address_in_use) && retries > 0)
+			while (port_unavailable(ec) && retries > 0)
 			{
 				TORRENT_ASSERT_VAL(ec, ec);
 #ifndef TORRENT_DISABLE_LOGGING
@@ -2037,7 +2049,7 @@ retry:
 				ret->sock->bind(bind_ep, ec);
 			}
 
-			if (ec == error_code(error::address_in_use)
+			if (port_unavailable(ec)
 				&& m_settings.get_bool(settings_pack::listen_system_port_fallback)
 				&& bind_ep.port() != 0)
 			{
@@ -2160,7 +2172,7 @@ retry:
 #endif
 			ret->udp_sock->sock.bind(udp_bind_ep, ec);
 
-			while (ec == error_code(error::address_in_use) && retries > 0)
+			while (port_unavailable(ec) && retries > 0)
 			{
 				TORRENT_ASSERT_VAL(ec, ec);
 #ifndef TORRENT_DISABLE_LOGGING
@@ -2180,7 +2192,7 @@ retry:
 				ret->udp_sock->sock.bind(udp_bind_ep, ec);
 			}
 
-			if (ec == error_code(error::address_in_use)
+			if (port_unavailable(ec)
 				&& m_settings.get_bool(settings_pack::listen_system_port_fallback)
 				&& udp_bind_ep.port() != 0)
 			{
