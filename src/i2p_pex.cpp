@@ -26,6 +26,10 @@ see LICENSE file.
 #include "libtorrent/performance_counters.hpp" // for counters
 #include "libtorrent/extensions/i2p_pex.hpp"
 #include "libtorrent/aux_/time.hpp"
+#include "libtorrent/settings_pack.hpp"
+
+#include <algorithm>
+#include <vector>
 
 namespace libtorrent { namespace {
 
@@ -246,17 +250,27 @@ namespace libtorrent { namespace {
 				int const num_peers = p.string_length() / 32;
 				char const* in = p.string_ptr();
 
-#ifndef TORRENT_DISABLE_LOGGING
-				num_added = num_peers;
-#endif
+				int const max_peers = m_torrent.settings().get_int(
+					settings_pack::max_pex_peers);
 
 				for (int i = 0; i < num_peers; ++i)
 				{
 					sha256_hash remote;
 					std::copy(in, in + 32, remote.begin());
 					in += 32;
+
+					if (int(m_peers.size()) >= max_peers) break;
+
+					auto const j = std::lower_bound(m_peers.begin(), m_peers.end(), remote);
+					// do we already know about this peer?
+					if (j != m_peers.end() && *j == remote) continue;
+					m_peers.insert(j, remote);
+
 					m_torrent.add_i2p_peer(remote, peer_info::pex, pex_flags_t{});
 					peers_added = true;
+#ifndef TORRENT_DISABLE_LOGGING
+					++num_added;
+#endif
 				}
 			}
 
@@ -401,6 +415,11 @@ namespace libtorrent { namespace {
 		// we look at 6 pex messages back.
 		// TODO: factor this out into "sliding window"? It's shared with ut_pex
 		aux::array<time_point, 6> m_last_pex;
+
+		// the i2p destinations this peer has told us about, sorted. Used to
+		// skip peers we already know and to cap how many destinations a single
+		// peer can introduce, the way ut_pex caps its peer lists
+		std::vector<sha256_hash> m_peers;
 
 		time_point m_last_msg;
 		int m_message_index = 0;
