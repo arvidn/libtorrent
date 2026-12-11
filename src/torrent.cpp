@@ -11198,7 +11198,7 @@ namespace {
 		}
 #endif // TORRENT_DEBUG_STREAMING
 
-		if (!m_time_critical_pieces.empty() && !upload_mode())
+		if (!m_time_critical_pieces.empty() && !upload_mode() && are_files_checked())
 		{
 			request_time_critical_pieces();
 		}
@@ -11873,6 +11873,7 @@ namespace {
 	{
 		TORRENT_ASSERT(is_single_thread());
 		TORRENT_ASSERT(!upload_mode());
+		TORRENT_ASSERT(are_files_checked());
 
 		// build a list of peers and sort it by download_queue_time
 		// we use this sorted list to determine which peer we should
