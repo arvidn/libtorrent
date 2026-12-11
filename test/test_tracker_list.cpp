@@ -150,6 +150,46 @@ TORRENT_TEST(test_replace_sort_by_tier)
 	TEST_CHECK(i == tl.end());
 }
 
+TORRENT_TEST(test_add_limit)
+{
+	tracker_list tl;
+	for (std::size_t i = 0; i < tracker_list::max_trackers + 10; ++i)
+	{
+		bool const added =
+			tl.add_tracker(announce_entry("http://example.com/announce?n=" + std::to_string(i)));
+		TEST_EQUAL(added, i < tracker_list::max_trackers);
+	}
+	TEST_EQUAL(tl.size(), tracker_list::max_trackers);
+
+	// a URL already in the list still merges its source
+	announce_entry ae("http://example.com/announce?n=0");
+	ae.source = lt::announce_entry::source_tex;
+	TEST_CHECK(!tl.add_tracker(ae));
+	TEST_CHECK(tl.begin()->source & lt::announce_entry::source_tex);
+}
+
+TORRENT_TEST(test_replace_limit)
+{
+	tracker_list tl;
+
+	std::vector<lt::announce_entry> trackers;
+	// duplicates must not count against the limit
+	trackers.emplace_back("http://example.com/announce?n=0");
+	for (std::size_t i = 0; i < tracker_list::max_trackers + 10; ++i)
+		trackers.emplace_back("http://example.com/announce?n=" + std::to_string(i));
+
+	tl.replace(trackers);
+	TEST_EQUAL(tl.size(), tracker_list::max_trackers);
+
+	// the first trackers are the ones kept
+	TEST_CHECK(tl.find_tracker("http://example.com/announce?n="
+				   + std::to_string(tracker_list::max_trackers - 1))
+		!= nullptr);
+	TEST_CHECK(tl.find_tracker(
+				   "http://example.com/announce?n=" + std::to_string(tracker_list::max_trackers))
+		== nullptr);
+}
+
 TORRENT_TEST(test_prioritize_udp_noop)
 {
 	tracker_list tl;
