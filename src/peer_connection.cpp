@@ -2920,8 +2920,8 @@ namespace {
 
 		// the check may be hashing this piece, and writing to it would break
 		// the async_hash() contract of disk_interface. Nothing is requested
-		// while checking; this comes from a peer that was connected before
-		// the metadata was received
+		// while checking, so this is a block requested before the metadata
+		// was received, or an unsolicited one
 		if (!t->are_files_checked())
 		{
 #if TORRENT_USE_ASSERTS
@@ -2935,6 +2935,8 @@ namespace {
 			{
 				// a requested block would also be in the piece picker
 				TORRENT_ASSERT(it->not_wanted);
+				if (!it->not_wanted && t->has_picker())
+					t->picker().abort_download(blk, peer_info_struct());
 				m_download_queue.erase(it);
 				if (m_download_queue.empty())
 					m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);

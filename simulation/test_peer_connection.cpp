@@ -582,6 +582,52 @@ TORRENT_TEST(piece_while_checking_is_discarded)
 	TEST_CHECK(!block_finished);
 }
 
+// A piece deadline set while the files are being checked must not issue
+// time-critical requests until the check is done, since the requested piece
+// data could not be written during the check
+TORRENT_TEST(time_critical_request_while_checking)
+{
+	built_torrent const bt = from_params(::create_test_torrent(10, lt::create_torrent::v1_only, 4));
+
+	bool checked = false;
+	bool requested_while_checking = false;
+	bool requested = false;
+	test_peer_magnet(
+		bt.hashes,
+		[&](fake_peer& p) {
+			// BEP 10 and the fast extension, for have_all
+			p.set_reserved_bits({0, 0, 0, 0, 0, 0x10, 0, 0x04});
+			send_metadata(p, bt.metadata);
+			p.send_have_all();
+			p.send_message(1); // unchoke
+		},
+		[&](lt::alert const* a) {
+			if (auto const* mr = lt::alert_cast<lt::metadata_received_alert>(a))
+			{
+				// partial_valid leaves the second half missing
+				mr->handle.set_piece_deadline(lt::piece_index_t{9}, 0);
+			}
+			if (lt::alert_cast<lt::block_downloading_alert>(a))
+			{
+				requested = true;
+				if (!checked)
+					requested_while_checking = true;
+			}
+			if (lt::alert_cast<lt::torrent_checked_alert>(a))
+				checked = true;
+		},
+		// delaying the hash of piece 0 keeps the check running across several
+		// second_tick()s, which is when time-critical pieces are requested
+		test_disk()
+			.set_files(existing_files_mode::partial_valid)
+			.set_slow_hash(lt::piece_index_t{0}, lt::seconds(10)));
+
+	TEST_CHECK(checked);
+	TEST_CHECK(!requested_while_checking);
+	// otherwise the peer could not have been sent requests at all
+	TEST_CHECK(requested);
+}
+
 // Sending a time-critical request moves its bytes between two queues. This
 // must not change its estimated completion time when the rate is unchanged.
 TORRENT_TEST(download_queue_time)
