@@ -26,6 +26,9 @@ see LICENSE file.
 #include <thread>
 #include <atomic>
 #include <memory>
+#include <string>
+#include <cstring>
+#include <utility>
 
 using namespace lt;
 using namespace std::placeholders;
@@ -38,6 +41,8 @@ struct udp_tracker
 	udp::socket m_socket{m_ios};
 	int m_port = 0;
 	bool m_abort = false;
+	// when not empty, announces are answered by an error with this message
+	std::string m_failure;
 
 	// declared after m_ios so it is joined before the io_context is destroyed
 	std::jthread m_thread;
@@ -101,6 +106,23 @@ struct udp_tracker
 				std::printf("%s: UDP announce [%d]\n", time_now_string().c_str()
 					, int(m_udp_announces));
 				ptr = buffer;
+				if (!m_failure.empty())
+				{
+					aux::write_uint32(3, ptr); // action = error
+					aux::write_uint32(transaction_id, ptr); // transaction_id
+					std::memcpy(ptr, m_failure.data(), m_failure.size());
+					ptr += m_failure.size();
+					m_socket.send_to(
+						boost::asio::buffer(buffer, static_cast<std::size_t>(ptr - buffer)),
+						*from,
+						0,
+						e);
+					if (e)
+						std::printf("%s: UDP send_to failed. ERROR: %s\n",
+							time_now_string().c_str(),
+							e.message().c_str());
+					break;
+				}
 				aux::write_uint32(1, ptr); // action = announce
 				aux::write_uint32(transaction_id, ptr); // transaction_id
 				aux::write_uint32(1800, ptr); // interval
@@ -148,7 +170,8 @@ struct udp_tracker
 			, std::bind(&udp_tracker::on_udp_receive, this, _1, _2, from, buffer, size));
 	}
 
-	explicit udp_tracker(address iface)
+	udp_tracker(address iface, std::string failure)
+		: m_failure(std::move(failure))
 	{
 		error_code ec;
 		m_socket.open(iface.is_v4() ? udp::v4() : udp::v6(), ec);
@@ -216,10 +239,10 @@ namespace {
 std::unique_ptr<udp_tracker> g_udp_tracker;
 }
 
-int start_udp_tracker(address iface)
+int start_udp_tracker(address iface, std::string failure)
 {
 	TORRENT_ASSERT(!g_udp_tracker);
-	g_udp_tracker = std::make_unique<udp_tracker>(iface);
+	g_udp_tracker = std::make_unique<udp_tracker>(iface, std::move(failure));
 	return g_udp_tracker->port();
 }
 

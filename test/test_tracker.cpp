@@ -583,6 +583,42 @@ void test_udp_tracker_bad_port(char const* const url)
 
 } // anonymous namespace
 
+TORRENT_TEST(udp_tracker_failure_message)
+{
+	int const udp_port = start_udp_tracker(address_v4::any(), "not welcome");
+
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "0.0.0.0:0");
+	lt::session s(pack);
+
+	add_torrent_params addp = ::create_torrent(nullptr, "temporary", 16 * 1024, 13, false);
+	addp.trackers.push_back("udp://127.0.0.1:" + std::to_string(udp_port) + "/announce");
+	addp.flags &= ~torrent_flags::paused;
+	addp.flags &= ~torrent_flags::auto_managed;
+	addp.save_path = ".";
+	s.add_torrent(addp);
+
+	// the announce is made from every listen socket. The ones that can't
+	// reach the tracker fail in other ways, possibly before the tracker
+	// responds
+	std::string failure_reason;
+	bool const failed = wait_for_alert(
+		s,
+		"s",
+		[&](alert const* a) {
+			auto const* te = alert_cast<tracker_error_alert>(a);
+			if (te == nullptr || te->error != error_code(errors::tracker_failure))
+				return false;
+			failure_reason = te->failure_reason();
+			return true;
+		},
+		seconds(10));
+	TEST_CHECK(failed);
+	TEST_EQUAL(failure_reason, std::string("not welcome"));
+
+	stop_udp_tracker();
+}
+
 TORRENT_TEST(udp_tracker_missing_port) { test_udp_tracker_bad_port("udp://127.0.0.1/announce"); }
 
 TORRENT_TEST(udp_tracker_empty_port) { test_udp_tracker_bad_port("udp://127.0.0.1:/announce"); }
