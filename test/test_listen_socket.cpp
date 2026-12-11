@@ -539,7 +539,7 @@ TORRENT_TEST(expand_unspecified_ula_other_device)
 
 TORRENT_TEST(expand_unspecified_ula_with_6to4)
 {
-	// 6to4 has its own label, it doesn't take the ULA's place
+	// 6to4 has its own policy prefix, it doesn't take the ULA's place
 	std::vector<ip_route> const routes = {
 		rt("::", "eth0", "fe80::1"),
 	};
@@ -554,7 +554,7 @@ TORRENT_TEST(expand_unspecified_ula_with_6to4)
 	TEST_CHECK((eps == eps_t{ ep("2002:c000:204::1", 6881, global), ep("fd00::2", 6881, global) }));
 }
 
-TORRENT_TEST(can_route_same_label)
+TORRENT_TEST(can_route_same_policy_prefix)
 {
 	aux::listen_socket_t s;
 	s.local_endpoint = tcp::endpoint(make_address("fd00::2"), 6881);

@@ -430,11 +430,12 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 		});
 	}
 
-	// RFC 6724 rule 6: it's still the source for its own label (a ULA for fc00::/7)
-	bool same_label(address const& local, address const& remote)
+	// RFC 6724 rule 6: still the source for its own prefix, e.g. a ULA for fc00::/7
+	bool same_policy_prefix(address const& local, address const& remote)
 	{
+		if (!remote.is_v6()) return false;
 		policy_prefix const* p = find_policy(local);
-		return p && p == find_policy(remote);
+		return p && has_prefix(remote.to_v6().to_bytes(), *p);
 	}
 
 	} // anonymous namespace
@@ -546,7 +547,7 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 		if (local_endpoint.address() == addr) return true;
 		if (local_endpoint.address().is_unspecified()) return true;
 		if (match_addr_mask(addr, local_endpoint.address(), netmask)) return true;
-		return !(flags & local_network) || same_label(local_endpoint.address(), addr);
+		return !(flags & local_network) || same_policy_prefix(local_endpoint.address(), addr);
 	}
 
 	void session_impl::init_peer_class_filter(bool unlimited_local)
@@ -5472,7 +5473,7 @@ namespace {
 				if (ls->flags & listen_socket_t::proxy
 					|| match_addr_mask(ls->local_endpoint.address(), remote_address, ls->netmask)
 					|| ((ls->flags & listen_socket_t::local_network)
-						&& same_label(ls->local_endpoint.address(), remote_address)))
+						&& same_policy_prefix(ls->local_endpoint.address(), remote_address)))
 				{
 					// is this better than the previous match?
 					match = ls;
