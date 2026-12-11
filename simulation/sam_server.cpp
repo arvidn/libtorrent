@@ -145,6 +145,16 @@ void sam_server::add_server_tunnel(std::string name, asio::ip::tcp::endpoint con
 	m_state->tunnels.push_back({std::move(name), make_destination().first, target});
 }
 
+void sam_server::fail_name_lookup(std::string name)
+{
+	m_state->failing_names.push_back(std::move(name));
+}
+
+int sam_server::name_lookups(std::string_view const name) const
+{
+	return int(std::count(m_state->name_lookups.begin(), m_state->name_lookups.end(), name));
+}
+
 std::optional<lt::sha256_hash> sam_server::destination(asio::ip::address const& client) const
 {
 	for (auto const& s : m_state->sessions)
@@ -278,6 +288,15 @@ void sam_connection::session_create(std::string_view const id)
 
 void sam_connection::naming_lookup(std::string_view const name)
 {
+	m_state->name_lookups.emplace_back(name);
+	if (std::find(m_state->failing_names.begin(), m_state->failing_names.end(), name)
+		!= m_state->failing_names.end())
+	{
+		send("NAMING REPLY RESULT=I2P_ERROR NAME=" + std::string(name)
+			+ " MESSAGE=\"lookup failed\"\n");
+		return;
+	}
+
 	sam_session const* s =
 		(name == "ME"_sv) ? m_state->find_session(m_session_id) : m_state->find_b32(name);
 
