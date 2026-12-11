@@ -58,7 +58,7 @@ PRIMARY_MEASURES = {"cycles"}
 # cache and branch misses, which depend on where code and data happen to
 # land, rather than on the code being measured. Such benchmarks should do
 # more work per iteration
-MIN_CYCLES = 1000
+MIN_CYCLES = 10000
 
 
 def main() -> int:
