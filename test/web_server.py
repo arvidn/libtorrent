@@ -106,6 +106,11 @@ class http_handler(BaseHTTPRequestHandler):
             self.send_header("Location", "/test_file")
             self.send_header("Connection", "close")
             self.end_headers()
+        elif self.path == '/redirect_upnp':
+            self.send_response(301)
+            self.send_header("Location", "/upnp.xml")
+            self.send_header("Connection", "close")
+            self.end_headers()
         elif self.path == '/infinite_redirect':
             self.send_response(301)
             self.send_header("Location", "/infinite_redirect")

@@ -18,7 +18,6 @@ see LICENSE file.
 #include "libtorrent/error_code.hpp"
 #include "libtorrent/aux_/deadline_timer.hpp"
 #include "libtorrent/aux_/enum_net.hpp"
-#include "libtorrent/aux_/resolver.hpp"
 #include "libtorrent/aux_/debug.hpp"
 #include "libtorrent/aux_/string_util.hpp"
 #include "libtorrent/aux_/portmap.hpp"
@@ -38,6 +37,7 @@ namespace aux {
 
 	struct http_connection;
 	class http_parser;
+	struct ip_literal_resolver;
 
 	struct socket_package
 	{
@@ -333,7 +333,8 @@ private:
 
 	io_context& m_io_service;
 
-	aux::resolver m_resolver;
+	// UPnP devices are only ever contacted by IP address, never by host name
+	std::unique_ptr<aux::ip_literal_resolver> m_resolver;
 
 	// the udp socket used to send and receive
 	// multicast messages on the network
