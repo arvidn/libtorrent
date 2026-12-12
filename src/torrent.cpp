@@ -3858,6 +3858,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		TORRENT_ASSERT(is_single_thread());
 		if (m_trackers.empty()) return;
 
+		normalize_url(url);
 		aux::announce_entry* ae = m_trackers.find_tracker(url);
 		if (ae == nullptr) ae = m_trackers.last_working();
 		if (ae == nullptr) ae = m_trackers.first();
@@ -4138,7 +4139,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 					continue;
 				// this is an i2p name, we need to use the SAM connection
 				// to do the name lookup
-				if (string_ends_with(i.hostname, ".i2p"))
+				if (string_ends_with_no_case(i.hostname, ".i2p"_sv))
 				{
 					ADD_OUTSTANDING_ASYNC("torrent::on_i2p_resolve");
 					r.i2pconn->async_name_lookup(i.hostname.c_str(),
@@ -4469,10 +4470,11 @@ bool trigger_announce(aux::session_interface& ses,
 	// this is the entry point for the client to force a re-announce. It's
 	// considered a client-initiated announce (as opposed to the regular ones,
 	// issued by libtorrent)
-	void torrent::force_tracker_request_url(time_point const t, std::string const& url
-		, reannounce_flags_t const flags)
+	void torrent::force_tracker_request_url(
+		time_point const t, std::string url, reannounce_flags_t const flags)
 	{
 		if (is_paused()) return;
+		normalize_url(url);
 		aux::announce_entry* e = m_trackers.find_tracker(url);
 		if (e == nullptr)
 		{

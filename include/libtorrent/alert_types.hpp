@@ -201,7 +201,8 @@ TORRENT_VERSION_NAMESPACE_4
 		// endpoint of the listen interface being announced
 		aux::noexcept_movable<tcp::endpoint> local_endpoint;
 
-		// returns a 0-terminated string of the tracker's URL
+		// returns a 0-terminated string of the tracker's URL, with the scheme
+		// and hostname lower-cased. See announce_entry::url.
 		char const* tracker_url() const;
 
 	private:

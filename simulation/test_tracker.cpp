@@ -2470,7 +2470,8 @@ TORRENT_TEST(clear_error)
 // - "fast" is then force-reannounced with the high_priority flag. Since
 //   its tracker isn't in flight anymore, this queues a new request for
 //   it, which should jump ahead of "low" in the queue.
-void test_force_reannounce_high_priority_skips_queue(bool const by_url)
+// url is the tracker to force-reannounce, or nullptr to pass its index
+void test_force_reannounce_high_priority_skips_queue(char const* const url)
 {
 	using sim::asio::ip::address_v4;
 	sim::default_config network_cfg;
@@ -2571,8 +2572,8 @@ void test_force_reannounce_high_priority_skips_queue(bool const by_url)
 				torrent_handle::ignore_min_interval | torrent_handle::high_priority;
 			torrent_handle fast = find_handle("fast-torrent");
 			TEST_CHECK(fast.is_valid());
-			if (by_url)
-				fast.force_reannounce(0, "http://3.0.0.1:8080/announce", flags);
+			if (url)
+				fast.force_reannounce(0, url, flags);
 			else
 				fast.force_reannounce(0, 0, flags);
 		});
@@ -2598,14 +2599,20 @@ void test_force_reannounce_high_priority_skips_queue(bool const by_url)
 
 TORRENT_TEST(force_reannounce_high_priority_skips_queue)
 {
-	test_force_reannounce_high_priority_skips_queue(false);
+	test_force_reannounce_high_priority_skips_queue(nullptr);
 }
 
 // this covers the same behavior via the tracker-url overload of
 // force_reannounce()
 TORRENT_TEST(force_reannounce_url_high_priority_skips_queue)
 {
-	test_force_reannounce_high_priority_skips_queue(true);
+	test_force_reannounce_high_priority_skips_queue("http://3.0.0.1:8080/announce");
+}
+
+// the scheme and hostname of the URL are case-insensitive
+TORRENT_TEST(force_reannounce_url_mixed_case)
+{
+	test_force_reannounce_high_priority_skips_queue("HTTP://3.0.0.1:8080/announce");
 }
 
 lt::add_torrent_params make_torrent(bool priv)

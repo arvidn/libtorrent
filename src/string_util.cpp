@@ -128,6 +128,11 @@ namespace libtorrent::aux {
 		return s1.size() >= s2.size() && std::equal(s2.rbegin(), s2.rend(), s1.rbegin());
 	}
 
+	bool string_ends_with_no_case(string_view s1, string_view s2)
+	{
+		return s1.size() >= s2.size() && string_equal_no_case(s1.substr(s1.size() - s2.size()), s2);
+	}
+
 	int search(span<char const> src, span<char const> target)
 	{
 		TORRENT_ASSERT(!src.empty());
@@ -452,10 +457,15 @@ namespace libtorrent::aux {
 	bool is_i2p_url(string_view url)
 	{
 		error_code ec;
-		string_view const hostname = parse_url_view(url, ec).hostname;
+		return is_i2p_hostname(parse_url_view(url, ec).hostname);
+	}
+
+	bool is_i2p_hostname(string_view const hostname)
+	{
 		// an IPv6 literal with a zone ID can be crafted to end in ".i2p", a
 		// colon can never appear in an i2p hostname
-		return hostname.find(':') == string_view::npos && string_ends_with(hostname, ".i2p");
+		return hostname.find(':') == string_view::npos
+			&& string_ends_with_no_case(hostname, ".i2p"_sv);
 	}
 
 	bool is_valid_i2p_name(string_view const name)
