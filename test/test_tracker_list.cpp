@@ -150,7 +150,7 @@ TORRENT_TEST(test_replace_sort_by_tier)
 	TEST_CHECK(i == tl.end());
 }
 
-TORRENT_TEST(test_prioritize_udp_noop)
+TORRENT_TEST(test_prioritize_udp_different_host)
 {
 	tracker_list tl;
 
@@ -179,16 +179,37 @@ TORRENT_TEST(test_prioritize_udp_noop)
 
 	tl.prioritize_udp_trackers();
 
-	// UDP trackers are prioritized over HTTP for the same hostname. These
-	// hostnames are all different, so no reordering happens
+	// the hostname doesn't matter
 	i = tl.begin();
+	TEST_EQUAL(i->url, "udp://example4.com/announce");
+	++i;
 	TEST_EQUAL(i->url, "http://example1.com/announce");
 	++i;
 	TEST_EQUAL(i->url, "http://example2.com/announce");
 	++i;
 	TEST_EQUAL(i->url, "http://example3.com/announce");
 	++i;
-	TEST_EQUAL(i->url, "udp://example4.com/announce");
+	TEST_CHECK(i == tl.end());
+}
+
+TORRENT_TEST(test_prioritize_udp_mixed_case_scheme)
+{
+	tracker_list tl;
+
+	std::vector<lt::announce_entry> trackers;
+	trackers.emplace_back("http://example1.com/announce");
+	trackers.emplace_back("UDP://example2.com/announce");
+	trackers.emplace_back("Udp://example3.com/announce");
+
+	tl.replace(trackers);
+	tl.prioritize_udp_trackers();
+
+	auto i = tl.begin();
+	TEST_EQUAL(i->url, "UDP://example2.com/announce");
+	++i;
+	TEST_EQUAL(i->url, "Udp://example3.com/announce");
+	++i;
+	TEST_EQUAL(i->url, "http://example1.com/announce");
 	++i;
 	TEST_CHECK(i == tl.end());
 }
@@ -225,11 +246,11 @@ TORRENT_TEST(test_prioritize_udp)
 	i = tl.begin();
 	TEST_EQUAL(i->url, "udp://example1.com/announce");
 	++i;
+	TEST_EQUAL(i->url, "http://example1.com/announce");
+	++i;
 	TEST_EQUAL(i->url, "http://example2.com/announce");
 	++i;
 	TEST_EQUAL(i->url, "http://example3.com/announce");
-	++i;
-	TEST_EQUAL(i->url, "http://example1.com/announce");
 	++i;
 	TEST_CHECK(i == tl.end());
 }
@@ -336,8 +357,7 @@ TORRENT_TEST(test_prioritize_udp_adjacent)
 	tl.replace(trackers);
 	tl.prioritize_udp_trackers();
 
-	// both udp trackers must be moved ahead of their http counterpart, also
-	// the one immediately following a tracker that was just moved
+	// also the udp tracker immediately following one that was just moved
 	check_order(tl,
 		{"udp://example1.com/announce",
 			"udp://example2.com/announce",
@@ -358,11 +378,12 @@ TORRENT_TEST(test_prioritize_udp_adjacent_reverse)
 	tl.replace(trackers);
 	tl.prioritize_udp_trackers();
 
+	// the relative order of udp and of http trackers is preserved
 	check_order(tl,
-		{"udp://example1.com/announce",
-			"udp://example2.com/announce",
-			"http://example2.com/announce",
-			"http://example1.com/announce"});
+		{"udp://example2.com/announce",
+			"udp://example1.com/announce",
+			"http://example1.com/announce",
+			"http://example2.com/announce"});
 }
 
 TORRENT_TEST(test_prioritize_udp_multiple_same_host)
@@ -377,26 +398,10 @@ TORRENT_TEST(test_prioritize_udp_multiple_same_host)
 	tl.replace(trackers);
 	tl.prioritize_udp_trackers();
 
-	// every udp tracker for the hostname goes ahead of the http tracker
 	check_order(tl,
 		{"udp://example1.com/announce",
 			"udp://example1.com:6969/announce",
 			"http://example1.com/announce"});
-}
-
-TORRENT_TEST(test_prioritize_udp_case_insensitive)
-{
-	tracker_list tl;
-
-	std::vector<lt::announce_entry> trackers;
-	trackers.emplace_back("http://Example1.COM/announce");
-	trackers.emplace_back("udp://example1.com/announce");
-
-	tl.replace(trackers);
-	tl.prioritize_udp_trackers();
-
-	// hostnames are case insensitive
-	check_order(tl, {"udp://example1.com/announce", "http://Example1.COM/announce"});
 }
 
 TORRENT_TEST(test_prioritize_udp_same_host_multiple_tiers)
@@ -417,8 +422,7 @@ TORRENT_TEST(test_prioritize_udp_same_host_multiple_tiers)
 	tl.replace(trackers);
 	tl.prioritize_udp_trackers();
 
-	// the udp trackers are moved ahead of the http tracker in their own tier
-	// only, not ahead of the same hostname in an earlier tier
+	// the udp trackers are only moved to the front of their own tier
 	check_order(tl,
 		{"http://example1.com/announce",
 			"udp://example1.com/announce",

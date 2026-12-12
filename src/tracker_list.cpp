@@ -10,11 +10,9 @@ see LICENSE file.
 
 #include <algorithm>
 #include <iterator> // for next()
-#include <utility> // for swap()
 
 #include "libtorrent/aux_/tracker_list.hpp"
 #include "libtorrent/announce_entry.hpp"
-#include "libtorrent/aux_/parse_url.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
 #include "libtorrent/aux_/string_util.hpp"
 
@@ -104,37 +102,22 @@ void tracker_list::prioritize_udp_trackers()
 {
 	INVARIANT_CHECK;
 
-	// trackers are only reordered within their tier, so the search for a
-	// matching http tracker is limited to the start of the current tier
-	auto tier_begin = m_trackers.begin();
-	for (auto i = m_trackers.begin(), end(m_trackers.end()); i != end; ++i)
+	// trackers are only reordered within their tier. insert_pos is the first
+	// non-udp tracker in the current tier
+	auto insert_pos = m_trackers.begin();
+	for (auto i = m_trackers.begin(), end(m_trackers.end()); i != end;)
 	{
-		if (i->tier != tier_begin->tier)
-			tier_begin = i;
-		if (string_view(i->url).substr(0, 6) != "udp://")
-			continue;
-		// now, look for trackers with the same hostname
-		// that is has higher priority than this one
-		// if we find one, swap with the udp-tracker
-		error_code ec;
-		string_view const udp_hostname = parse_url_view(i->url, ec).hostname;
-		for (auto j = tier_begin; j != i; ++j)
+		if (i->tier != insert_pos->tier)
+			insert_pos = i;
+		auto const next = std::next(i);
+		if (string_begins_no_case("udp://", i->url))
 		{
-			if (string_view(j->url).substr(0, 6) == "udp://")
-				continue;
-			string_view const hostname = parse_url_view(j->url, ec).hostname;
-			if (!string_equal_no_case(hostname, udp_hostname))
-				continue;
-			auto const next = std::next(i);
-			m_trackers.splice(j, m_trackers, i);
-			m_trackers.splice(next, m_trackers, j);
-			if (tier_begin == j)
-				tier_begin = i;
-			// the http tracker now occupies the slot the udp tracker was
-			// taken from, resume the scan after it
-			i = j;
-			break;
+			if (i == insert_pos)
+				++insert_pos;
+			else
+				m_trackers.splice(insert_pos, m_trackers, i);
 		}
+		i = next;
 	}
 }
 
