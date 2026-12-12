@@ -227,6 +227,7 @@ set(libtorrent_aux_include_files
 	peer_class_set.hpp
 	peer_connection.hpp
 	peer_list.hpp
+	pex_rate_limit.hpp
 	piece_block_progress.hpp
 	piece_picker.hpp
 	platform_util.hpp
