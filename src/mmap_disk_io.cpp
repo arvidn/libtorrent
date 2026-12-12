@@ -1391,7 +1391,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 
 		ADD_OUTSTANDING_ASYNC("mmap_disk_io::work");
 
-		aux::set_thread_name("lt-disk-thread");
+		aux::set_thread_name(&pool == &m_hash_threads ? "lt-hash-thread" : "lt-disk-thread");
 
 #ifdef _WIN32
 		using SetThreadInformation_t = BOOL (WINAPI*)(HANDLE, THREAD_INFORMATION_CLASS, LPVOID, DWORD);
