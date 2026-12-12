@@ -253,6 +253,7 @@ namespace boost {
 #if TORRENT_ABI_VERSION < 5
 	POLY(ip_ban_alert)
 #endif
+	POLY(ca_cert_alert)
 
 #if TORRENT_ABI_VERSION == 1
 	POLY(anonymous_mode_alert)
@@ -377,6 +378,7 @@ void bind_alert()
 		s.attr("piece_progress") = alert_category::piece_progress;
 		s.attr("upload") = alert_category::upload;
 		s.attr("block_progress") = alert_category::block_progress;
+		s.attr("ca_cert") = alert_category::ca_cert;
 		s.attr("all") = alert_category::all;
 	}
 
@@ -743,6 +745,11 @@ void bind_alert()
 	class_<ip_ban_alert, bases<alert>, noncopyable>("ip_ban_alert", no_init)
 		.add_property("banned_address", make_getter(&ip_ban_alert::banned_address, by_value()));
 #endif
+
+	class_<ca_cert_alert, bases<alert>, noncopyable>("ca_cert_alert", no_init)
+		.add_property("fingerprint", make_getter(&ca_cert_alert::fingerprint, by_value()))
+		.def("subject", &ca_cert_alert::subject)
+		.def("common_name", &ca_cert_alert::common_name);
 
 	class_<save_resume_data_alert, bases<torrent_alert>, noncopyable>(
 		"save_resume_data_alert", no_init

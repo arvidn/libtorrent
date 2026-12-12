@@ -722,6 +722,7 @@ class alert_category(metaclass=_BoostBaseClass):
     __instance_size__: int
     all: int
     block_progress: int
+    ca_cert: int
     connect: int
     dht: int
     dht_log: int
@@ -876,6 +877,12 @@ class block_uploaded_alert(peer_alert):
     def block_index(self) -> int: ...
     @property
     def piece_index(self) -> int: ...
+
+class ca_cert_alert(alert):
+    def common_name(self) -> str: ...
+    @property
+    def fingerprint(self) -> sha1_hash: ...
+    def subject(self) -> str: ...
 
 class cache_flushed_alert(torrent_alert): ...
 

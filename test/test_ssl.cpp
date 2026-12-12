@@ -737,8 +737,9 @@ void test_ssl_magnet(bool const seed_has_cert)
 		{
 			TEST_EQUAL(a2->type(), peer_disconnected_alert::alert_type);
 		}
-	} else {
-		wait_for_downloading(ses2, "ses2");
+	}
+	else
+	{
 		alert const* a2 = wait_for_alert(ses2
 			, torrent_finished_alert::alert_type, "ses2");
 		TEST_CHECK(a2);

@@ -77,7 +77,7 @@ namespace libtorrent {
 	constexpr int user_alert_id = 10000;
 
 	// this constant represents "max_alert_index" + 1
-	constexpr int num_alert_types = 108;
+	constexpr int num_alert_types = 109;
 
 	// internal
 	constexpr int abi_alert_count = 128;
@@ -3311,6 +3311,47 @@ struct TORRENT_EXPORT oversized_file_alert final : torrent_alert
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 
 #endif
+
+	// This alert is posted for every root CA certificate loaded from the
+	// operating system, used to authenticate TLS connections such as HTTPS
+	// trackers and web seeds. The certificates are loaded when the session
+	// starts, so to receive these alerts the
+	// ``alert_category::ca_cert`` category must be enabled in the
+	// alert_mask of the settings_pack passed to the session constructor.
+	//
+	// It is only posted when built against OpenSSL or wolfSSL. With
+	// OpenSSL, certificates in hashed directories (such as
+	// ``/etc/ssl/certs``) are loaded on demand, when verifying a connection,
+	// and are not reported.
+	struct TORRENT_EXPORT ca_cert_alert final : alert
+	{
+		// internal
+		TORRENT_UNEXPORT ca_cert_alert(aux::stack_allocator& alloc,
+			sha1_hash const& fingerprint,
+			string_view subject,
+			string_view common_name);
+		TORRENT_DEFINE_ALERT(ca_cert_alert, 108)
+
+		static constexpr alert_category_t static_category = alert_category::ca_cert;
+		std::string message() const override;
+
+		// the certificate's subject name, in the OpenSSL one-line format
+		char const* subject() const;
+
+		// the common name (CN) of the certificate's subject, UTF-8 encoded.
+		// This is an empty string if the subject has no common name.
+		char const* common_name() const;
+
+		// the SHA-1 hash of the DER encoded certificate. This is the
+		// fingerprint macOS uses to key trust settings, and the one Windows
+		// shows in certificate details.
+		sha1_hash fingerprint;
+
+	private:
+		std::reference_wrapper<aux::stack_allocator const> m_alloc;
+		aux::allocation_slot m_subject_idx;
+		aux::allocation_slot m_common_name_idx;
+	};
 
 	// internal
 	TORRENT_EXTRA_EXPORT char const* performance_warning_str(performance_alert::performance_warning_t i);
