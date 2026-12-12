@@ -455,8 +455,7 @@ namespace libtorrent::aux {
 		string_view const hostname = parse_url_view(url, ec).hostname;
 		// an IPv6 literal with a zone ID can be crafted to end in ".i2p", a
 		// colon can never appear in an i2p hostname
-		return hostname.find(':') == string_view::npos && hostname.size() >= 4
-			&& string_equal_no_case(hostname.substr(hostname.size() - 4), ".i2p");
+		return hostname.find(':') == string_view::npos && string_ends_with(hostname, ".i2p");
 	}
 
 	bool is_valid_i2p_name(string_view const name)
