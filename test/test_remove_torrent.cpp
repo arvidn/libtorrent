@@ -85,8 +85,11 @@ void test_remove_torrent(remove_flags_t const remove_options
 	}
 	else if (test == mid_download)
 	{
-		tor1.set_upload_limit(static_cast<int>(atp.ti->total_size()));
-		tor2.set_download_limit(static_cast<int>(atp.ti->total_size()));
+		// slow enough that a poll iteration stalled by printing a full alert
+		// queue (slow consoles on CI) still observes the torrent mid-download
+		int const limit = static_cast<int>(atp.ti->total_size() / 20);
+		tor1.set_upload_limit(limit);
+		tor2.set_download_limit(limit);
 	}
 
 	torrent_status st1;
@@ -99,8 +102,8 @@ void test_remove_torrent(remove_flags_t const remove_options
 
 		st1 = tor1.status();
 		std::cout << "st1.total_payload_upload: " << st1.total_payload_upload << '\n';
-		std::cout << "st2.num_pieces: " << st2.num_pieces << '\n';
 		st2 = tor2.status();
+		std::cout << "st2.num_pieces: " << st2.num_pieces << '\n';
 
 		if (test == mid_download && st2.num_pieces > 1)
 		{
