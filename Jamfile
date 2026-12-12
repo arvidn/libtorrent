@@ -286,6 +286,14 @@ rule warnings ( properties * )
 
 		result += <cxxflags>-Wno-thread-safety-negative ;
 		result += <cxxflags>-Wno-nrvo ;
+
+# libtorrent's allocation wrappers hand out plain char buffers, there is no
+# element type for a typed allocator to lose
+		result += <cxxflags>-Wno-allocator-wrappers ;
+
+# mixed-size adjacent bit-fields only cost object size under the Microsoft ABI,
+# they are not a correctness issue
+		result += <cxxflags>-Wno-ms-bitfield-padding ;
 	}
 
 	if <toolset>gcc in $(properties)
@@ -294,15 +302,6 @@ rule warnings ( properties * )
 		result += <cflags>-Wextra ;
 		result += <cflags>-Wpedantic ;
 		result += <cflags>-Wvla ;
-		result += <cxxflags>-Wno-error=noexcept-type ;
-		# these warnings seem to have a lot of false positives
-		result += <cxxflags>-Wno-error=stringop-overflow ;
-		if <target-os>windows in $(properties)
-		{
-			# mingw has false positives for this warning, on both 32 and 64
-			# bit targets
-			result += <cxxflags>-Wno-error=alloc-size-larger-than= ;
-		}
 	}
 
 	if <toolset>msvc in $(properties)
