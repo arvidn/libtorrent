@@ -488,6 +488,59 @@ TORRENT_TEST(expand_unspecified_loopback)
 }
 
 namespace {
+void test_expand_unspecified_v6(std::vector<ip_interface> const& ifs, eps_t const& expected
+	, std::vector<ip_route> const& routes = { rt("::", "eth0", "fe80::1") })
+{
+	eps_t eps = { ep("::", 6881) };
+
+	aux::expand_unspecified_address(ifs, routes, eps);
+
+	TEST_CHECK(eps == expected);
+}
+}
+
+TORRENT_TEST(expand_unspecified_ula_with_global)
+{
+	// the OS won't use the ULA for the internet with a global address on the same device
+	test_expand_unspecified_v6({ ifc("2001:db8::2", "eth0"), ifc("fd00::2", "eth0") }
+		, eps_t{ ep("2001:db8::2", 6881, global), ep("fd00::2", 6881, local) });
+}
+
+TORRENT_TEST(expand_unspecified_ula_only)
+{
+	// e.g. NAT66, the ULA is the only way out
+	test_expand_unspecified_v6({ ifc("fd00::2", "eth0") }
+		, eps_t{ ep("fd00::2", 6881, global) });
+}
+
+TORRENT_TEST(expand_unspecified_ula_other_device)
+{
+	// a ULA on a different device (e.g. a VPN doing NAT66) is left alone
+	test_expand_unspecified_v6({ ifc("2001:db8::2", "eth0"), ifc("fd00::2", "tun0") }
+		, eps_t{ ep("2001:db8::2", 6881, global), ep("fd00::2", 6881, global) }
+		, { rt("::", "eth0", "fe80::1"), rt("::", "tun0", "fe80::2") });
+}
+
+TORRENT_TEST(expand_unspecified_ula_with_6to4)
+{
+	// 6to4 has its own policy prefix, it doesn't take the ULA's place
+	test_expand_unspecified_v6({ ifc("2002:c000:204::1", "eth0"), ifc("fd00::2", "eth0") }
+		, eps_t{ ep("2002:c000:204::1", 6881, global), ep("fd00::2", 6881, global) });
+}
+
+TORRENT_TEST(can_route_same_policy_prefix)
+{
+	aux::listen_socket_t s;
+	s.local_endpoint = tcp::endpoint(make_address("fd00::2"), 6881);
+	s.netmask = make_address("ffff:ffff:ffff:ffff::");
+	s.flags = aux::listen_socket_t::local_network;
+
+	TEST_CHECK(s.can_route(make_address("fd00::3")));
+	TEST_CHECK(s.can_route(make_address("fd11::1")));
+	TEST_CHECK(!s.can_route(make_address("2001:db8::1")));
+}
+
+namespace {
 std::vector<aux::listen_endpoint_t> to_endpoint(listen_interface_t const& iface
 	, span<ip_interface const> const ifs)
 {
@@ -534,5 +587,21 @@ TORRENT_TEST(interface_to_endpoint)
 
 	TEST_CHECK((to_endpoint(ift("eth0", 1234), ifs2)
 		== eps{ep("10.0.1.1", 1234, "eth0", ls::was_expanded | ls::accept_incoming)}));
+}
+
+TORRENT_TEST(interface_to_endpoint_ula)
+{
+	std::vector<ip_interface> const ifs = {
+		ifc("2001:db8::2", "eth0")
+		, ifc("fd00::2", "eth0")
+		, ifc("fd00::3", "eth1")
+	};
+
+	TEST_CHECK((to_endpoint(ift("eth0", 1234), ifs)
+		== eps{ep("2001:db8::2", 1234, "eth0", ls::was_expanded | ls::accept_incoming)
+		, ep("fd00::2", 1234, "eth0", ls::was_expanded | ls::accept_incoming | ls::local_network)}));
+
+	TEST_CHECK((to_endpoint(ift("eth1", 1234), ifs)
+		== eps{ep("fd00::3", 1234, "eth1", ls::was_expanded | ls::accept_incoming)}));
 }
 
