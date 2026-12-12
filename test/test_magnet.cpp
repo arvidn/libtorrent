@@ -258,9 +258,8 @@ TORRENT_TEST(parse_web_seeds)
 
 TORRENT_TEST(parse_web_seed_control_characters)
 {
-	// the "ws" value is percent-decoded, so it can carry characters that are
-	// not valid in a URL. web_peer_connection writes the path into the request
-	// line as-is, so a CR LF would inject headers
+	// the "ws" value is percent-decoded when it is parsed, so it can carry
+	// characters that have to be encoded again to make a valid URL
 	add_torrent_params p =
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 						 "&ws=http%3A%2F%2Ffoo.com%2Fbar%0D%0AX-Evil%3A%201");

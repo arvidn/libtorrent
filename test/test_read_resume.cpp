@@ -702,8 +702,7 @@ TORRENT_TEST(read_resume_tracker_control_characters)
 	rd["file-version"] = 1;
 	rd["info-hash"] = "abcdefghijklmnopqrst";
 	entry::list_type tier;
-	// a tracker URL ends up in the request line verbatim, so a CR LF in it
-	// appends a second request of the attacker's choosing
+	// not a valid tracker URL, it is expected to be dropped
 	tier.emplace_back(
 		"http://127.0.0.1:8080/announce\r\n\r\nGET /admin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
 	tier.emplace_back("http://valid.com/announce");

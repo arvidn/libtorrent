@@ -334,10 +334,9 @@ namespace libtorrent {
 			{
 				error_code e;
 				std::string const webseed = unescape_string(value, e);
-				// percent-decoding can produce characters that are not valid in
-				// a URL, including CR and LF. web_peer_connection copies the
-				// path into the request line as-is, so escape it here, the same
-				// way the url-list of a .torrent is escaped when it is loaded
+				// the value is percent-decoded above, but url_seeds holds encoded
+				// URLs, so encode it again. this is the same treatment the
+				// url-list of a .torrent file gets when it is loaded
 				if (!e)
 					p.url_seeds.push_back(maybe_url_encode(webseed));
 			}

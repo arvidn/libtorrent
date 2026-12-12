@@ -359,10 +359,8 @@ namespace {
 				for (int j = 0; j < tier_list.list_size(); ++j)
 				{
 					string_view const url = tier_list.list_string_value_at(j);
-					// resume data is parsed input, like a .torrent or a magnet
-					// link, so hold its tracker URLs to the same standard. a URL
-					// with control characters in it would be copied into the
-					// request line as-is
+					// resume data is parsed input, like a .torrent file or a
+					// magnet link, so hold its tracker URLs to the same standard
 					if (!aux::is_valid_tracker_url(url))
 						continue;
 					ret.trackers.emplace_back(url);
@@ -389,9 +387,8 @@ namespace {
 			{
 				auto const url = url_list.list_string_value_at(i);
 				if (url.empty()) continue;
-				// escape the path, the same way the url-list of a .torrent is
-				// escaped when it is loaded. web_peer_connection copies it into
-				// the request line as-is
+				// url_seeds holds encoded URLs. this is the same treatment the
+				// url-list of a .torrent file gets when it is loaded
 				ret.url_seeds.push_back(maybe_url_encode(url));
 			}
 		}
