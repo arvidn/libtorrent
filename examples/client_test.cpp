@@ -744,6 +744,7 @@ void assign_setting(lt::settings_pack& settings, std::string const& key, char co
 				{"piece_progress"_sv, lt::alert_category::piece_progress},
 				{"upload"_sv, lt::alert_category::upload},
 				{"block_progress"_sv, lt::alert_category::block_progress},
+				{"ca_cert"_sv, lt::alert_category::ca_cert},
 				{"all"_sv, lt::alert_category::all},
 			};
 
@@ -1488,7 +1489,7 @@ alert mask flags:
 	error peer port_mapping storage tracker connect status ip_block
 	performance_warning dht session_log torrent_log peer_log incoming_request
 	dht_log dht_operation port_mapping_log picker_log file_progress piece_progress
-	upload block_progress all
+	upload block_progress ca_cert all
 
 examples:
   --alert_mask=error,port_mapping,tracker,connect,session_log

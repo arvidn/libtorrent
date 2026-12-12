@@ -442,6 +442,7 @@ set(sources
 	stat_cache.cpp
 	storage_utils.cpp
 	string_util.cpp
+	system_root_certs.cpp
 	time.cpp
 	timestamp_history.cpp
 	torrent.cpp

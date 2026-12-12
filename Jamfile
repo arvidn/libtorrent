@@ -979,6 +979,7 @@ SOURCES =
 	posix_part_file
 	posix_storage
 	ssl
+	system_root_certs
 	truncate
 	load_torrent
 	rtc_signaling
