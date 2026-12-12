@@ -681,7 +681,9 @@ TORRENT_TEST(trim)
 TORRENT_TEST(i2p_url)
 {
 	TEST_CHECK(is_i2p_url("http://a.i2p/a"));
-	TEST_CHECK(!is_i2p_url("http://a.I2P/a"));
+	TEST_CHECK(is_i2p_url("http://a.I2P/a"));
+	TEST_CHECK(is_i2p_url("HTTP://A.I2p/a"));
+	TEST_CHECK(!is_i2p_url("http://a.I2Q/a"));
 	TEST_CHECK(!is_i2p_url("http://c.i3p"));
 	TEST_CHECK(!is_i2p_url("http://i2p/foo bar"));
 	TEST_CHECK(!is_i2p_url("http://[::ffff:1.2.3.4%.i2p]/a"));

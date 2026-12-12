@@ -1074,3 +1074,31 @@ TORRENT_TEST(parse_url_view)
 	TEST_CHECK(!ec);
 	TEST_EQUAL(parse_url_view("http://host.com?x", ec).path, "?x");
 }
+
+namespace {
+std::string normalized(std::string url)
+{
+	normalize_url(url);
+	return url;
+}
+}
+
+TORRENT_TEST(normalize_url)
+{
+	// only the scheme and hostname are case-insensitive
+	TEST_EQUAL(normalized("HTTP://User:PW@Tracker.COM:80/Announce?Key=V"),
+		"http://User:PW@tracker.com:80/Announce?Key=V");
+	TEST_EQUAL(normalized("http://tracker.com/announce"), "http://tracker.com/announce");
+
+	TEST_EQUAL(
+		normalized("UDP://[2001:DB8::1]:6969/announce"), "udp://[2001:db8::1]:6969/announce");
+	TEST_EQUAL(normalized("udp://[2001:DB8::1]/announce"), "udp://[2001:db8::1]/announce");
+
+	// the zone ID of an IPv6 literal is preserved, encoded or not
+	TEST_EQUAL(normalized("UDP://[FE80::1%25EnP0s3]:6969/announce"),
+		"udp://[fe80::1%25EnP0s3]:6969/announce");
+	TEST_EQUAL(normalized("udp://[FE80::A%Eth0]/announce"), "udp://[fe80::a%Eth0]/announce");
+
+	// a '%' in a hostname that isn't an IPv6 literal is not a zone ID
+	TEST_EQUAL(normalized("http://A%2Eb.COM/x"), "http://a%2eb.com/x");
+}

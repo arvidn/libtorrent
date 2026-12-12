@@ -79,6 +79,10 @@ TORRENT_EXTRA_EXPORT bool is_valid_tracker_url(string_view url);
 // false if either URL fails to parse. Used to decide whether credentials
 // may be forwarded across an HTTP redirect.
 TORRENT_EXTRA_EXPORT bool same_origin(string_view a, string_view b);
+
+// the scheme and hostname are case-insensitive, lower-casing them lets
+// trackers be matched and compared with plain string comparisons
+TORRENT_EXTRA_EXPORT void normalize_url(std::string& url);
 }
 
 #endif
