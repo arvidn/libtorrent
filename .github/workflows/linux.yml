@@ -146,7 +146,7 @@ jobs:
           # declare cmake_minimum_required versions older than modern cmake allows
           CMAKE_POLICY_VERSION_MINIMUM: 3.5
         run: |
-          cmake -B build-cmake -GNinja -DCMAKE_BUILD_TYPE=Debug -Dbuild_tests=ON -Dbuild_examples=ON -Dbuild_tools=ON -Dwebtorrent=on -Dasserts=on -DCMAKE_CXX_STANDARD=17
+          cmake -B build-cmake -GNinja -DCMAKE_BUILD_TYPE=Debug -Dbuild_tests=ON -Dbuild_examples=ON -Dbuild_tools=ON -Dwebtorrent=on -Dasserts=on -DCMAKE_CXX_STANDARD=17 -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
       - name: cmake build
         run: cmake --build build-cmake
@@ -410,12 +410,12 @@ jobs:
       - name: build and run simulations
         run: |
           cd simulation
-          b2 debug-iterators=on invariant-checks=full asserts=on picker-debugging=on
+          b2 warnings-as-errors=on debug-iterators=on invariant-checks=full asserts=on picker-debugging=on
 
       - name: build simulations no deprecated
         run: |
           cd simulation
-          b2 testing.execute=off deprecated-functions=off
+          b2 warnings-as-errors=on testing.execute=off deprecated-functions=off
 
 
    disk-stress:

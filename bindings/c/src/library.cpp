@@ -79,7 +79,7 @@ int set_str_value(void* dst, int* size, std::string val)
 {
 	if (*size <= static_cast<int>(val.size())) return -2;
 	std::memcpy(dst, val.c_str(), val.size() + 1);
-	*size = val.size() + 1;
+	*size = static_cast<int>(val.size() + 1);
 	return 0;
 }
 
@@ -285,7 +285,7 @@ TORRENT_EXPORT int torrent_get_status(int tor, torrent_status* s, int struct_siz
 	std::string err_msg = ts.errc.message();
 	strncpy(s->error, err_msg.c_str(), sizeof(s->error) - 1);
 	s->error[sizeof(s->error) - 1] = '\0';
-	s->next_announce = lt::total_seconds(ts.next_announce);
+	s->next_announce = static_cast<int>(lt::total_seconds(ts.next_announce));
 	strncpy(s->current_tracker, ts.current_tracker.c_str(), sizeof(s->current_tracker)-1);
 	s->current_tracker[sizeof(s->current_tracker)-1] = '\0';
 	s->total_download = ts.total_download;
@@ -294,10 +294,10 @@ TORRENT_EXPORT int torrent_get_status(int tor, torrent_status* s, int struct_siz
 	s->total_payload_upload = ts.total_payload_upload;
 	s->total_failed_bytes = ts.total_failed_bytes;
 	s->total_redundant_bytes = ts.total_redundant_bytes;
-	s->download_rate = ts.download_rate;
-	s->upload_rate = ts.upload_rate;
-	s->download_payload_rate = ts.download_payload_rate;
-	s->upload_payload_rate = ts.upload_payload_rate;
+	s->download_rate = static_cast<float>(ts.download_rate);
+	s->upload_rate = static_cast<float>(ts.upload_rate);
+	s->download_payload_rate = static_cast<float>(ts.download_payload_rate);
+	s->upload_payload_rate = static_cast<float>(ts.upload_payload_rate);
 	s->num_seeds = ts.num_seeds;
 	s->num_peers = ts.num_peers;
 	s->num_complete = ts.num_complete;

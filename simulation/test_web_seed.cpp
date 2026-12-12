@@ -36,9 +36,6 @@ see LICENSE file.
 using namespace sim;
 using namespace lt;
 
-
-int const piece_size = 0x4000;
-
 add_torrent_params create_torrent(std::vector<lt::create_file_entry> files
 	, bool const v1_only = false)
 {
