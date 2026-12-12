@@ -18,7 +18,9 @@ see LICENSE file.
 #include "libtorrent/extensions.hpp"
 #include "setup_transfer.hpp"
 
+#include <condition_variable>
 #include <functional>
+#include <mutex>
 #include <thread>
 
 using namespace lt;
@@ -191,6 +193,71 @@ TORRENT_TEST(extensions)
 	TEST_EQUAL(plugin_alerts[0], 70);
 	TEST_EQUAL(plugin_alerts[1], 70);
 	TEST_EQUAL(plugin_alerts[2], 70);
+#endif
+}
+
+#ifndef TORRENT_DISABLE_EXTENSIONS
+namespace {
+
+std::mutex handshake_mutex;
+std::condition_variable handshake_cond;
+bool in_callback = false;
+bool extension_added = false;
+bool added_during_callback = false;
+
+// stays inside on_alert() long enough for another thread to try to add a
+// second plugin while the alert manager's mutex is held
+struct blocking_plugin : lt::plugin
+{
+	void on_alert(alert const*) override
+	{
+		{
+			std::lock_guard<std::mutex> l(handshake_mutex);
+			in_callback = true;
+		}
+		handshake_cond.notify_all();
+
+		std::unique_lock<std::mutex> l(handshake_mutex);
+		handshake_cond.wait_for(l, lt::seconds(1), [] { return extension_added; });
+		added_during_callback = extension_added;
+	}
+};
+
+} // anonymous namespace
+#endif
+
+// the alert manager holds its mutex across the extensions' on_alert() calls,
+// so add_extension() must take it too, or it splices a node into the list
+// another thread is walking
+TORRENT_TEST(add_extension_mutex)
+{
+#ifndef TORRENT_DISABLE_EXTENSIONS
+	aux::alert_manager mgr(100, alert_category::all);
+	mgr.add_extension(std::make_shared<blocking_plugin>());
+
+	std::thread adder([&mgr] {
+		{
+			std::unique_lock<std::mutex> l(handshake_mutex);
+			handshake_cond.wait(l, [] { return in_callback; });
+		}
+
+		// this blocks until the plugin callback above has returned and the
+		// alert manager's mutex is free again
+		mgr.add_extension(std::make_shared<test_plugin>(0));
+
+		{
+			std::lock_guard<std::mutex> l(handshake_mutex);
+			extension_added = true;
+		}
+		handshake_cond.notify_all();
+	});
+
+	mgr.emplace_alert<add_torrent_alert>(torrent_handle(), add_torrent_params(), error_code());
+	adder.join();
+
+	// this does not depend on how the two threads are scheduled. The flag can
+	// only be set if add_extension() completed while the mutex was held
+	TEST_EQUAL(added_during_callback, false);
 #endif
 }
 
