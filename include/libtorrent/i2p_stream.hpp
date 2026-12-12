@@ -424,7 +424,7 @@ private:
 			// wait for one more line containing
 			// the destination of the remote peer
 			m_command = cmd_incoming;
-			m_buffer.resize(1);
+			m_buffer.assign(1, '\0');
 			ADD_OUTSTANDING_ASYNC("i2p_stream::read_line");
 			async_read(m_sock, boost::asio::buffer(m_buffer), aux::wrap_allocator(
 				[this](error_code const& err, std::size_t, Handler hn) {
