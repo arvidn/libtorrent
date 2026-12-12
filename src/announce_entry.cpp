@@ -219,11 +219,47 @@ namespace aux {
 	void announce_infohash::reset()
 	{
 		start_sent = false;
+		stop_pending = false;
 		next_announce = time_point32::min();
 		min_announce = time_point32::min();
 	}
 
-	void announce_infohash::failed(int const backoff_ratio, seconds32 const retry_interval)
+	void announce_infohash::request_stop(time_point32 const now)
+	{
+		next_announce = now;
+		min_announce = now;
+		stop_pending = updating;
+	}
+
+	bool announce_infohash::succeeded(time_point32 const now,
+		seconds32 const interval,
+		seconds32 const min_interval,
+		event_t const event)
+	{
+		if (!start_sent && event == event_t::started)
+			start_sent = true;
+		next_announce = now + interval;
+		min_announce = now + min_interval;
+		updating = false;
+		fails = 0;
+		return consume_stop_pending(now);
+	}
+
+	bool announce_infohash::consume_stop_pending(time_point32 const now)
+	{
+		if (!stop_pending)
+			return false;
+		stop_pending = false;
+		if (!start_sent)
+			return false;
+		// the completed announce scheduled the next one for a later time,
+		// so the deferred stop would not be due unless reset
+		next_announce = now;
+		min_announce = now;
+		return true;
+	}
+
+	bool announce_infohash::failed(int const backoff_ratio, seconds32 const retry_interval)
 	{
 		// fails is only 7 bits
 		if (fails < (1 << 7) - 1) ++fails;
@@ -237,8 +273,11 @@ namespace aux {
 				, tracker_retry_delay_min
 					+ fail_square * tracker_retry_delay_min * backoff_ratio / 100
 			));
-		if (!is_working()) next_announce = aux::time_now32() + delay;
+		time_point32 const now = aux::time_now32();
+		if (!is_working())
+			next_announce = now + delay;
 		updating = false;
+		return consume_stop_pending(now);
 	}
 
 	bool announce_infohash::can_announce(time_point now, bool is_seed, std::uint8_t fail_limit) const
