@@ -16,6 +16,7 @@ see LICENSE file.
 #include "libtorrent/load_torrent.hpp"
 
 #include <libtorrent.h>
+#include <libtorrent_alerts.h>
 #include <stdarg.h>
 #include <unordered_map>
 
@@ -369,12 +370,13 @@ TORRENT_EXPORT int alert_torrent_handle(struct libtorrent_alert const* alert)
 {
 	auto const* a = reinterpret_cast<lt::alert const*>(alert);
 	int const type = a->type();
+	// when adding an alert, add it below if it derives from torrent_alert,
+	// then update this count
+	static_assert(lt::num_alert_types == 108, "update the list of torrent_alert types");
 	switch (type)
 	{
 		// torrent_alert
-#if TORRENT_ABI_VERSION == 1
-		case lt::torrent_added_alert::alert_type:
-#endif
+		case ALERT_TORRENT_ADDED:
 		case lt::torrent_removed_alert::alert_type:
 		case lt::read_piece_alert::alert_type:
 		case lt::file_completed_alert::alert_type:
@@ -399,17 +401,23 @@ TORRENT_EXPORT int alert_torrent_handle(struct libtorrent_alert const* alert)
 		case lt::metadata_failed_alert::alert_type:
 		case lt::metadata_received_alert::alert_type:
 		case lt::fastresume_rejected_alert::alert_type:
-#if TORRENT_ABI_VERSION <= 2
-		case lt::stats_alert::alert_type:
-#endif
+		case ALERT_STATS:
 		case lt::cache_flushed_alert::alert_type:
-#if TORRENT_ABI_VERSION == 1
-		case lt::anonymous_mode_alert::alert_type:
-#endif
+		case ALERT_ANONYMOUS_MODE:
 		case lt::torrent_error_alert::alert_type:
 		case lt::torrent_need_cert_alert::alert_type:
 		case lt::add_torrent_alert::alert_type:
 		case lt::torrent_log_alert::alert_type:
+		case lt::file_prio_alert::alert_type:
+		case lt::oversized_file_alert::alert_type:
+		case lt::torrent_conflict_alert::alert_type:
+		case lt::peer_info_alert::alert_type:
+		case lt::file_progress_alert::alert_type:
+		case lt::piece_info_alert::alert_type:
+		case lt::piece_availability_alert::alert_type:
+		case lt::tracker_list_alert::alert_type:
+		case lt::file_priorities_alert::alert_type:
+		case lt::file_status_alert::alert_type:
 		// peer_alert
 		case lt::peer_ban_alert::alert_type:
 		case lt::peer_unsnubbed_alert::alert_type:
