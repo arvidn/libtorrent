@@ -566,6 +566,7 @@ HEADERS = \
   aux_/buffer.hpp                   \
   aux_/byteswap.hpp                 \
   aux_/ceil_div.hpp                 \
+  aux_/cf_ref.hpp                   \
   aux_/bloom_filter.hpp             \
   aux_/bt_peer_connection.hpp       \
   aux_/container_wrapper.hpp        \

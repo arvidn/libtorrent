@@ -23,6 +23,7 @@ see LICENSE file.
 #include <unordered_map>
 #elif TORRENT_USE_SYSTEMCONFIGURATION || TORRENT_USE_SC_NETWORK_REACHABILITY
 #include <SystemConfiguration/SystemConfiguration.h>
+#include "libtorrent/aux_/cf_ref.hpp"
 #elif defined TORRENT_WINDOWS
 #include "libtorrent/aux_/throw.hpp"
 #include "libtorrent/aux_/disable_warnings_push.hpp"
@@ -42,51 +43,6 @@ namespace {
 
 #if (TORRENT_USE_SYSTEMCONFIGURATION || TORRENT_USE_SC_NETWORK_REACHABILITY) && \
 	!defined TORRENT_BUILD_SIMULATOR
-
-// common utilities for Mac and iOS
-template <typename T> void CFRefRetain(T h) { CFRetain(h); }
-template <typename T> void CFRefRelease(T h) { CFRelease(h); }
-
-template <typename T
-	, void (*Retain)(T) = CFRefRetain<T>, void (*Release)(T) = CFRefRelease<T>>
-struct CFRef
-{
-	CFRef() = default;
-	explicit CFRef(T h) : m_h(h) {} // take ownership
-	~CFRef() { release(); }
-
-	CFRef(CFRef&& rhs) : m_h(rhs.m_h) { rhs.m_h = nullptr; }
-	CFRef& operator=(CFRef&& rhs) &
-	{
-		if (m_h == rhs.m_h) return *this;
-		release();
-		m_h = rhs.m_h;
-		rhs.m_h = nullptr;
-		return *this;
-	}
-
-	CFRef(CFRef const& rhs) : m_h(rhs.m_h) { retain(); }
-	CFRef& operator=(CFRef const& rhs) &
-	{
-		if (m_h == rhs.m_h) return *this;
-		release();
-		m_h = rhs.m_h;
-		retain();
-		return *this;
-	}
-
-	CFRef& operator=(T h) & { m_h = h; return *this;}
-	CFRef& operator=(std::nullptr_t) & { release(); return *this;}
-
-	T get() const { return m_h; }
-	explicit operator bool() const { return m_h != nullptr; }
-
-private:
-	T m_h = nullptr; // handle
-
-	void retain() { if (m_h != nullptr) Retain(m_h); }
-	void release() { if (m_h != nullptr) Release(m_h); m_h = nullptr; }
-};
 
 void CFDispatchRetain(dispatch_queue_t q) { dispatch_retain(q); }
 void CFDispatchRelease(dispatch_queue_t q) { dispatch_release(q); }
@@ -206,7 +162,7 @@ struct ip_change_notifier_impl final : ip_change_notifier
 	explicit ip_change_notifier_impl(io_context& ios)
 		: m_ios(ios)
 	{
-		m_queue = dispatch_queue_create("libtorrent.IPChangeNotifierQueue", nullptr);
+		m_queue = CFDispatchRef{dispatch_queue_create("libtorrent.IPChangeNotifierQueue", nullptr)};
 		m_reach = create_reachability(
 			[](SCNetworkReachabilityRef /*target*/, SCNetworkReachabilityFlags /*flags*/, void *info)
 			{
@@ -306,7 +262,7 @@ struct ip_change_notifier_impl final : ip_change_notifier
 	explicit ip_change_notifier_impl(io_context& ios)
 		: m_ios(ios)
 	{
-		m_queue = dispatch_queue_create("libtorrent.IPChangeNotifierQueue", nullptr);
+		m_queue = CFDispatchRef{dispatch_queue_create("libtorrent.IPChangeNotifierQueue", nullptr)};
 		m_store = create_dynamic_store(
 			[](SCDynamicStoreRef /*store*/, CFArrayRef /*changedKeys*/, void *info)
 			{
