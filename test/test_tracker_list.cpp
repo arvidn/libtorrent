@@ -205,9 +205,9 @@ TORRENT_TEST(test_prioritize_udp_mixed_case_scheme)
 	tl.prioritize_udp_trackers();
 
 	auto i = tl.begin();
-	TEST_EQUAL(i->url, "UDP://example2.com/announce");
+	TEST_EQUAL(i->url, "udp://example2.com/announce");
 	++i;
-	TEST_EQUAL(i->url, "Udp://example3.com/announce");
+	TEST_EQUAL(i->url, "udp://example3.com/announce");
 	++i;
 	TEST_EQUAL(i->url, "http://example1.com/announce");
 	++i;
@@ -622,6 +622,66 @@ TORRENT_TEST(complete_sent)
 		for (auto const& aep : ae.endpoints)
 			for (auto const& a : aep.info_hashes)
 				TEST_EQUAL(a.complete_sent, true);
+}
+
+TORRENT_TEST(normalize_url)
+{
+	tracker_list tl;
+	tl.add_tracker(announce_entry("HTTP://User:PW@Tracker.COM:80/Announce?Key=V"));
+	auto const* ae = tl.first();
+	// only the scheme and hostname are case-insensitive
+	TEST_EQUAL(ae->url, "http://User:PW@tracker.com:80/Announce?Key=V");
+}
+
+TORRENT_TEST(normalize_url_ipv6)
+{
+	tracker_list tl;
+	tl.add_tracker(announce_entry("UDP://[2001:DB8::1]:6969/announce"));
+	auto const* ae = tl.first();
+	TEST_EQUAL(ae->url, "udp://[2001:db8::1]:6969/announce");
+}
+
+TORRENT_TEST(normalize_url_ipv6_zone_id)
+{
+	tracker_list tl;
+	tl.add_tracker(announce_entry("UDP://[FE80::1%25EnP0s3]:6969/announce"));
+	auto const* ae = tl.first();
+	TEST_EQUAL(ae->url, "udp://[fe80::1%25EnP0s3]:6969/announce");
+}
+
+#if TORRENT_USE_I2P
+TORRENT_TEST(i2p_case_insensitive)
+{
+	TEST_CHECK(announce_entry("http://tracker.I2P/announce").i2p);
+	TEST_CHECK(announce_entry(lt::announce_entry("HTTP://Tracker.I2p/a")).i2p);
+	TEST_CHECK(!announce_entry("http://tracker.com/x.I2P").i2p);
+}
+#endif
+
+TORRENT_TEST(find_tracker_case_insensitive)
+{
+	tracker_list tl;
+	tl.add_tracker(announce_entry("http://tracker.com/announce"));
+	TEST_CHECK(tl.find_tracker("HTTP://Tracker.Com/announce") == tl.first());
+	TEST_CHECK(tl.find_tracker("http://tracker.com/ANNOUNCE") == nullptr);
+}
+
+TORRENT_TEST(add_tracker_dedup_case)
+{
+	tracker_list tl;
+	TEST_CHECK(tl.add_tracker(announce_entry("http://tracker.com/announce")));
+	TEST_CHECK(!tl.add_tracker(announce_entry("HTTP://TRACKER.COM/announce")));
+	TEST_EQUAL(tl.size(), 1);
+}
+
+TORRENT_TEST(replace_dedup_case)
+{
+	tracker_list tl;
+	std::vector<lt::announce_entry> trackers;
+	trackers.emplace_back("http://tracker.com/announce");
+	trackers.emplace_back("http://TRACKER.com/announce");
+	tl.replace(trackers);
+	TEST_EQUAL(tl.size(), 1);
 }
 
 // TODO: reset
