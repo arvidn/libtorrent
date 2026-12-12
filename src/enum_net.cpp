@@ -507,6 +507,8 @@ namespace {
 #endif // TORRENT_USE_NETLINK
 #endif // !BUILD_SIMULATOR
 
+} // anonymous namespace
+
 #if TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
 #ifdef TORRENT_OS2
 int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
@@ -533,7 +535,7 @@ static_assert(
 	rt_sa_size(sizeof(sockaddr_in)) == sizeof(sockaddr_in), "sockaddr_in needs no padding");
 static_assert(rt_sa_size(28) == (rt_sa_align == 4 ? 28 : 32), "sockaddr_in6 padding");
 
-bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
+bool parse_sysctl_route(rt_msghdr* rtm, ip_route& route)
 {
 	sockaddr* rti_info[RTAX_MAX];
 	auto* sa = reinterpret_cast<sockaddr*>(rtm + 1);
@@ -549,20 +551,34 @@ bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 	}
 
 	sa = rti_info[RTAX_GATEWAY];
-	if (sa == nullptr || rti_info[RTAX_DST] == nullptr || rti_info[RTAX_NETMASK] == nullptr
-		|| !valid_addr_family(sa->sa_family))
+	if (sa == nullptr
+		|| rti_info[RTAX_DST] == nullptr
+		|| rti_info[RTAX_NETMASK] == nullptr)
 		return false;
 
-	rt_info->gateway = sockaddr_to_address(rti_info[RTAX_GATEWAY]);
-	rt_info->destination = sockaddr_to_address(rti_info[RTAX_DST]);
-	rt_info->netmask = sockaddr_to_address(
-		rti_info[RTAX_NETMASK], rt_info->destination.is_v4() ? AF_INET : AF_INET6);
-	if_indextoname(rtm->rtm_index, rt_info->name);
-	if (rti_info[RTAX_IFA])
-		rt_info->source_hint = sockaddr_to_address(rti_info[RTAX_IFA]);
+	if (!valid_addr_family(sa->sa_family))
+	{
+#ifdef __APPLE__
+		// IPv4 interface routes have a link-layer gateway and no next-hop IP.
+		// Exclude scoped defaults, host/neighbor entries and unusable routes.
+		constexpr int route_flags = RTF_UP | RTF_HOST | RTF_REJECT | RTF_BLACKHOLE | RTF_IFSCOPE;
+		if (sa->sa_family != AF_LINK || rti_info[RTAX_DST]->sa_family != AF_INET
+			|| (rtm->rtm_flags & route_flags) != RTF_UP)
+#endif
+			return false;
+	}
+
+	route.gateway = sockaddr_to_address(rti_info[RTAX_GATEWAY]);
+	route.destination = sockaddr_to_address(rti_info[RTAX_DST]);
+	route.netmask = sockaddr_to_address(rti_info[RTAX_NETMASK]
+		, route.destination.is_v4() ? AF_INET : AF_INET6);
+	if_indextoname(rtm->rtm_index, route.name);
+	if (rti_info[RTAX_IFA]) route.source_hint = sockaddr_to_address(rti_info[RTAX_IFA]);
 	return true;
 }
 #endif
+
+namespace {
 
 #if TORRENT_USE_IFADDRS && !defined TORRENT_BUILD_SIMULATOR
 	bool iface_from_ifaddrs(ifaddrs *ifa, ip_interface &rv)
@@ -1255,7 +1271,7 @@ bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 		}
 
 		ip_route r;
-		if (parse_route(s, rtm, &r)) ret.push_back(r);
+		if (parse_sysctl_route(rtm, r)) ret.push_back(r);
 	}
 #elif TORRENT_USE_GETIPFORWARDTABLE
 /*
