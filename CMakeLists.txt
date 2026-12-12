@@ -154,6 +154,7 @@ set(libtorrent_aux_include_files
 	buffer.hpp
 	byteswap.hpp
 	ceil_div.hpp
+	cf_ref.hpp
 	chained_buffer.hpp
 	choker.hpp
 	copy_ptr.hpp
