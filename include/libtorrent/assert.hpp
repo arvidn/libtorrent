@@ -44,10 +44,24 @@ namespace libtorrent {
 // internal
 TORRENT_EXPORT void assert_print(char const* fmt, ...) TORRENT_FORMAT(1,2);
 
-// internal
-TORRENT_EXPORT void assert_fail(const char* expr, int line
-	, char const* file, char const* function, char const* val, int kind = 0);
+// GCC's flow-sensitive warnings (-Warray-bounds, -Walloc-size-larger-than)
+// otherwise fire on the path past a failed assert, where the offending value
+// is known. Not for clang, where -Wunreachable-code would then fire after
+// TORRENT_ASSERT_FAIL().
+#if TORRENT_USE_ASSERTS && !defined TORRENT_PRODUCTION_ASSERTS && defined __GNUC__ \
+	&& !defined __clang__
+#define TORRENT_ASSERT_FAIL_NORETURN [[noreturn]]
+#else
+#define TORRENT_ASSERT_FAIL_NORETURN
+#endif
 
+// internal
+TORRENT_ASSERT_FAIL_NORETURN TORRENT_EXPORT void assert_fail(const char* expr,
+	int line,
+	char const* file,
+	char const* function,
+	char const* val,
+	int kind = 0);
 }
 
 #if TORRENT_USE_ASSERTS
