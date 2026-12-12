@@ -14,6 +14,7 @@ see LICENSE file.
 #include "libtorrent/aux_/tracker_list.hpp"
 #include "libtorrent/announce_entry.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
+#include "libtorrent/aux_/parse_url.hpp" // for normalize_url
 #include "libtorrent/aux_/string_util.hpp"
 
 namespace libtorrent::aux {
@@ -22,8 +23,15 @@ aux::announce_entry* tracker_list::find_tracker(std::string const& url)
 {
 	INVARIANT_CHECK;
 
+#if TORRENT_USE_ASSERTS
+	std::string normalized = url;
+	normalize_url(normalized);
+	TORRENT_ASSERT(normalized == url);
+#endif
+
 	auto const i = m_url_index.find(url);
-	if (i == m_url_index.end()) return nullptr;
+	if (i == m_url_index.end())
+		return nullptr;
 	TORRENT_ASSERT(m_storage.is_from(i->second));
 	return i->second;
 }

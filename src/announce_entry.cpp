@@ -12,6 +12,7 @@ see LICENSE file.
 #include "libtorrent/config.hpp"
 #include "libtorrent/announce_entry.hpp"
 #include "libtorrent/aux_/string_util.hpp" // for is_space
+#include "libtorrent/aux_/parse_url.hpp" // for normalize_url
 #include "libtorrent/aux_/time.hpp"
 #include "libtorrent/aux_/session_settings.hpp"
 #include "libtorrent/aux_/listen_socket_handle.hpp"
@@ -186,7 +187,9 @@ namespace aux {
 #if TORRENT_USE_I2P
 		, i2p(is_i2p_url(u))
 #endif
-	{}
+	{
+		normalize_url(url);
+	}
 
 	announce_entry::announce_entry(lt::announce_entry const& ae)
 		: url(ae.url)
@@ -200,6 +203,7 @@ namespace aux {
 #endif
 	{
 		if (source == 0) source = lt::announce_entry::source_client;
+		normalize_url(url);
 	}
 
 	announce_entry::announce_entry()

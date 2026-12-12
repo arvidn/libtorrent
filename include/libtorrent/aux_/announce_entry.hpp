@@ -161,7 +161,8 @@ namespace aux {
 		// next and prev pointers for the list of
 		boost::intrusive::list_member_hook<> list_hook;
 
-		// tracker URL as it appeared in the torrent file
+		// normalized by normalize_url(), tracker_list::find_tracker() relies
+		// on it
 		std::string url;
 
 		// the current ``&trackerid=`` argument passed to the tracker.

@@ -36,6 +36,7 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 	using iterator = typename trackers_t::iterator;
 	using const_iterator = typename trackers_t::const_iterator;
 
+	// url must be normalized with normalize_url()
 	aux::announce_entry* find_tracker(std::string const& url);
 
 	// returns true if the tracker was added, and false if it was already
