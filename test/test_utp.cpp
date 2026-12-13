@@ -17,8 +17,12 @@ see LICENSE file.
 #include "libtorrent/time.hpp"
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/aux_/utp_stream.hpp"
+#include "libtorrent/aux_/utp_socket_manager.hpp"
+#include "libtorrent/aux_/session_settings.hpp"
+#include "libtorrent/performance_counters.hpp"
 #include <tuple>
 #include <functional>
+#include <vector>
 
 #include "test.hpp"
 #include "setup_transfer.hpp"
@@ -144,4 +148,102 @@ TORRENT_TEST(compare_less_wrap)
 	TEST_CHECK(!compare_less_wrap(200, 100, 0xffff));
 	TEST_CHECK(compare_less_wrap(0xfff0, 0x000f, 0xffff)); // wrap
 	TEST_CHECK(!compare_less_wrap(0xfff0, 0xff00, 0xffff));
+}
+
+namespace {
+
+// drives the passive (accepting) side of a uTP handshake with hand-crafted
+// packets, capturing everything it sends
+struct utp_responder
+{
+	io_context ios;
+	aux::session_settings sett;
+	counters cnt;
+	std::vector<std::vector<char>> sent;
+	aux::utp_socket_manager sm{
+		[this](std::weak_ptr<aux::utp_socket_interface>,
+			udp::endpoint const&,
+			span<char const> p,
+			error_code&,
+			aux::udp_send_flags_t) { sent.emplace_back(p.begin(), p.end()); },
+		[this](aux::socket_type s) { accepted.push_back(std::move(s)); },
+		ios,
+		sett,
+		cnt,
+		nullptr};
+	std::vector<aux::socket_type> accepted;
+	udp::endpoint const ep{make_address_v4("10.0.0.1"), 6881};
+
+	// returns the packets sent in response
+	std::vector<std::vector<char>> incoming(int const type,
+		std::uint16_t const conn_id,
+		std::uint16_t const seq_nr,
+		std::uint16_t const ack_nr)
+	{
+		std::vector<char> buf(sizeof(aux::utp_header) + (type == aux::ST_DATA ? 4 : 0), 'x');
+		auto* h = reinterpret_cast<aux::utp_header*>(buf.data());
+		h->type_ver = std::uint8_t((type << 4) | 1);
+		h->extension = 0;
+		h->connection_id = conn_id;
+		h->timestamp_microseconds = 1;
+		h->timestamp_difference_microseconds = 0;
+		h->wnd_size = 0x100000;
+		h->seq_nr = seq_nr;
+		h->ack_nr = ack_nr;
+		sent.clear();
+		sm.incoming_packet({}, ep, buf);
+		sm.socket_drained();
+		return std::move(sent);
+	}
+};
+
+aux::utp_header const& header(std::vector<char> const& p)
+{
+	return *reinterpret_cast<aux::utp_header const*>(p.data());
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(utp_unconfirmed_requires_exact_ack)
+{
+	utp_responder r;
+	std::uint16_t const conn_id = 1000;
+	std::uint16_t const syn_seq = 0xfffe;
+
+	auto const syn_ack = r.incoming(aux::ST_SYN, conn_id, syn_seq, 0);
+	TEST_EQUAL(syn_ack.size(), 1);
+	TEST_EQUAL(r.accepted.size(), 1);
+	if (syn_ack.size() != 1)
+		return;
+	TEST_EQUAL(header(syn_ack[0]).get_type(), aux::ST_STATE);
+	TEST_EQUAL(int(header(syn_ack[0]).ack_nr), int(syn_seq));
+	std::uint16_t const ack = std::uint16_t(header(syn_ack[0]).seq_nr - 1);
+	std::uint16_t const data_conn_id = conn_id + 1;
+
+	// stale ACKs, which are tolerated on established connections, must not
+	// count as proof that the remote end received our SYN-ACK
+	for (int i = 1; i <= 3; ++i)
+	{
+		auto const resp = r.incoming(
+			aux::ST_DATA, data_conn_id, std::uint16_t(syn_seq + 1), std::uint16_t(ack - i));
+		TEST_CHECK(resp.empty());
+	}
+	TEST_CHECK(
+		r.incoming(aux::ST_DATA, data_conn_id, std::uint16_t(syn_seq + 1), std::uint16_t(ack + 1))
+			.empty());
+
+	auto const resp = r.incoming(aux::ST_DATA, data_conn_id, std::uint16_t(syn_seq + 1), ack);
+	TEST_EQUAL(resp.size(), 1);
+	if (resp.size() == 1)
+	{
+		TEST_EQUAL(header(resp[0]).get_type(), aux::ST_STATE);
+		TEST_EQUAL(int(header(resp[0]).ack_nr), int(std::uint16_t(syn_seq + 1)));
+	}
+
+	// once confirmed, stale ACKs are accepted again
+	auto const resp2 =
+		r.incoming(aux::ST_DATA, data_conn_id, std::uint16_t(syn_seq + 2), std::uint16_t(ack - 3));
+	TEST_EQUAL(resp2.size(), 1);
+	if (resp2.size() == 1)
+		TEST_EQUAL(int(header(resp2[0]).ack_nr), int(std::uint16_t(syn_seq + 2)));
 }

@@ -2606,10 +2606,15 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 			&& state_or_fin)
 		? m_seq_nr : (m_seq_nr - 1) & ACK_MASK;
 
+	// until the other end has proven it receives our packets, the ack_nr is
+	// the only thing preventing a spoofed source IP. Allowing stale ACKs here
+	// would only widen the range a blind attacker can hit.
+	std::uint16_t const min_ack_nr =
+		m_confirmed ? std::uint16_t((m_acked_seq_nr - dup_ack_limit) & ACK_MASK) : m_acked_seq_nr;
+
 	if ((state() != state_t::none || ph->get_type() != ST_SYN)
 		&& (compare_less_wrap(cmp_seq_nr, ph->ack_nr, ACK_MASK)
-			|| compare_less_wrap(ph->ack_nr, m_acked_seq_nr
-				- dup_ack_limit, ACK_MASK)))
+			|| compare_less_wrap(ph->ack_nr, min_ack_nr, ACK_MASK)))
 	{
 		UTP_LOG("%8p: ERROR: incoming packet ack_nr:%d our seq_nr:%d our "
 			"acked_seq_nr:%d (ignored)\n"
