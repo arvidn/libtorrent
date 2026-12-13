@@ -232,7 +232,7 @@ rule linking ( properties * )
 		result += <library>/try_signal//try_signal/<link>static ;
 		if <webtorrent>on in $(properties)
 		{
-			result += <library>/libdatachannel//libdatachannel/<link>static ;
+			result += <library>/libdatachannel//libdatachannel/<link>static/<warnings-as-errors>off ;
 		}
 	}
 
