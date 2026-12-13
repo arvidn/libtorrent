@@ -233,12 +233,33 @@ namespace libtorrent { namespace {
 				return true;
 			}
 
-			// we ignore the "dropped" field, because we don't need the
+			// we use the "dropped" field to make room in m_peers again, so a
+			// long lived connection can keep introducing peers as the ones it
+			// introduced earlier go away. we still don't need the
 			// ut_pex_peer_store and was_introduced_by() for i2p
-			// we also ignore the "added.f" (flags) field, since we don't have
+			// we ignore the "added.f" (flags) field, since we don't have
 			// any flags that apply to i2p peers (yet).
 
-			bdecode_node p = pex_msg.dict_find_string("added");
+			bdecode_node p = pex_msg.dict_find_string("dropped");
+
+			if (p)
+			{
+				int const num_peers = p.string_length() / 32;
+				char const* in = p.string_ptr();
+
+				for (int i = 0; i < num_peers; ++i)
+				{
+					sha256_hash remote;
+					std::copy(in, in + 32, remote.begin());
+					in += 32;
+
+					auto const j = std::lower_bound(m_peers.begin(), m_peers.end(), remote);
+					if (j != m_peers.end() && *j == remote)
+						m_peers.erase(j);
+				}
+			}
+
+			p = pex_msg.dict_find_string("added");
 
 			bool peers_added = false;
 #ifndef TORRENT_DISABLE_LOGGING
@@ -249,8 +270,7 @@ namespace libtorrent { namespace {
 				int const num_peers = p.string_length() / 32;
 				char const* in = p.string_ptr();
 
-				int const max_peers = m_torrent.settings().get_int(
-					settings_pack::max_pex_peers);
+				int const max_peers = m_torrent.settings().get_int(settings_pack::max_pex_peers);
 
 				for (int i = 0; i < num_peers; ++i)
 				{
@@ -258,11 +278,13 @@ namespace libtorrent { namespace {
 					std::copy(in, in + 32, remote.begin());
 					in += 32;
 
-					if (int(m_peers.size()) >= max_peers) break;
+					if (int(m_peers.size()) >= max_peers)
+						break;
 
 					auto const j = std::lower_bound(m_peers.begin(), m_peers.end(), remote);
 					// do we already know about this peer?
-					if (j != m_peers.end() && *j == remote) continue;
+					if (j != m_peers.end() && *j == remote)
+						continue;
 					m_peers.insert(j, remote);
 
 					m_torrent.add_i2p_peer(remote, peer_info::pex, pex_flags_t{});
@@ -415,9 +437,10 @@ namespace libtorrent { namespace {
 		// TODO: factor this out into "sliding window"? It's shared with ut_pex
 		aux::array<time_point, 6> m_last_pex;
 
-		// the i2p destinations this peer has told us about, sorted. Used to
-		// skip peers we already know and to cap how many destinations a single
-		// peer can introduce, the way ut_pex caps its peer lists
+		// the i2p destinations this peer currently has us introduced to,
+		// sorted. Used to skip peers we already know and to cap how many
+		// destinations a single peer can introduce, the way ut_pex caps its
+		// peer lists. Destinations in a "dropped" field are removed again
 		std::vector<sha256_hash> m_peers;
 
 		time_point m_last_msg;
