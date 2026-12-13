@@ -1,3 +1,7 @@
+1.2.21 not released
+
+	* raise UDP socket receive buffer and cap uTP receive window to it
+
 1.2.20 released
 
 	* validate add_torrent_params::save_path at run-time
