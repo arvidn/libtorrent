@@ -2824,6 +2824,9 @@ retry:
 			if (should_log())
 				session_log("i2p SAM connection failure: %s", e.message().c_str());
 #endif
+			// otherwise open_new_incoming_i2p_connection() would never accept
+			// again, not even on a new SAM session
+			m_i2p_listen_socket.reset();
 			return;
 		}
 
