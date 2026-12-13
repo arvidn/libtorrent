@@ -2314,8 +2314,9 @@ namespace {
 					{
 						if (contains(ignored_pieces, k))
 						{
-							--prefer_contiguous_blocks;
-							if (prefer_contiguous_blocks == 0
+							if (prefer_contiguous_blocks > 0)
+								--prefer_contiguous_blocks;
+							if (prefer_contiguous_blocks <= 0
 								&& num_blocks <= 0) break;
 							continue;
 						}
@@ -2333,7 +2334,8 @@ namespace {
 							TORRENT_ASSERT(is_piece_free(k, pieces));
 							interesting_blocks.emplace_back(k, j);
 							--num_blocks;
-							--prefer_contiguous_blocks;
+							if (prefer_contiguous_blocks > 0)
+								--prefer_contiguous_blocks;
 							if (prefer_contiguous_blocks <= 0
 								&& num_blocks <= 0) break;
 						}
@@ -2697,7 +2699,7 @@ get_out:
 		// pick a new piece
 		int payload_blocks = blocks_in_piece(piece) - pad_bytes_in_piece(piece) / block_size();
 
-		if (prefer_contiguous_blocks == 0)
+		if (prefer_contiguous_blocks <= 0)
 		{
 			if (payload_blocks > num_blocks)
 				payload_blocks = num_blocks;
@@ -2718,7 +2720,7 @@ get_out:
 				if (contains(ignore, k))
 				{
 					--prefer_contiguous_blocks;
-					if (prefer_contiguous_blocks == 0
+					if (prefer_contiguous_blocks <= 0
 						&& num_blocks <= 0) break;
 					continue;
 				}
@@ -2733,7 +2735,7 @@ get_out:
 					interesting_blocks.emplace_back(k, j);
 					--num_blocks;
 					--prefer_contiguous_blocks;
-					if (prefer_contiguous_blocks == 0
+					if (prefer_contiguous_blocks <= 0
 						&& num_blocks <= 0) break;
 				}
 			}
@@ -2775,7 +2777,7 @@ get_out:
 
 		// no need in picking from the largest contiguous block run unless
 		// we're interested in it. In fact, we really want the opposite.
-		if (prefer_contiguous_blocks == 0) first_block = 0;
+		if (prefer_contiguous_blocks <= 0) first_block = 0;
 
 		// peers on parole are only allowed to pick blocks from
 		// pieces that only they have downloaded/requested from
@@ -2844,7 +2846,7 @@ get_out:
 	piece_picker::expand_piece(piece_index_t const piece, int const contiguous_blocks
 		, typed_bitfield<piece_index_t> const& have, picker_options_t const options) const
 	{
-		if (contiguous_blocks == 0) return {piece, next(piece)};
+		if (contiguous_blocks <= 0) return {piece, next(piece)};
 
 		// round to even pieces and expand in order to get the number of
 		// contiguous pieces we want
