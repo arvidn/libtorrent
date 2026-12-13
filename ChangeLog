@@ -1,5 +1,6 @@
 2.0.17 not released
 
+	* raise UDP socket receive buffer and cap uTP receive window to it
 	* on macOS, load trusted root certificates from the system keychain
 	* fix use-after-free in http_connection
 	* improve detection of existing files
