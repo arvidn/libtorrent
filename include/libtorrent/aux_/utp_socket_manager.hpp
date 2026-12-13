@@ -44,7 +44,7 @@ namespace aux {
 		virtual ~utp_socket_interface() = default;
 	};
 
-	struct utp_socket_manager
+	struct TORRENT_EXTRA_EXPORT utp_socket_manager
 	{
 		using send_fun_t = std::function<void(std::weak_ptr<utp_socket_interface>
 			, udp::endpoint const&
