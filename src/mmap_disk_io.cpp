@@ -170,7 +170,7 @@ private:
 	void execute_job(aux::mmap_disk_job* j);
 	void immediate_execute();
 	void abort_jobs();
-	void abort_hash_jobs(storage_index_t storage);
+	void abort_hash_jobs(std::shared_ptr<aux::mmap_storage> const& st);
 
 	// returns the maximum number of threads
 	// the actual number of threads may be less
@@ -299,7 +299,13 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		return {idx, *this};
 	}
 
-	void mmap_disk_io::remove_torrent(storage_index_t const idx) { m_torrents.remove(idx); }
+	void mmap_disk_io::remove_torrent(storage_index_t const idx)
+	{
+		// the torrent is stopped by now, and the stop fence waited for all
+		// writes to complete
+		TORRENT_ASSERT(!m_store_buffer.has_storage(idx));
+		m_torrents.remove(idx);
+	}
 
 #if TORRENT_USE_ASSERTS
 	mmap_disk_io::~mmap_disk_io()
@@ -382,15 +388,16 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 	void mmap_disk_io::perform_job(aux::mmap_disk_job* j, jobqueue_t& completed_jobs)
 	{
 		TORRENT_ASSERT(j->next == nullptr);
-		TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+		TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
+		TORRENT_ASSERT(j->storage);
 
 #if DEBUG_DISK_THREAD
 		{
 			std::unique_lock<std::mutex> l(m_job_mutex);
 
-			DLOG("perform_job job: %s outstanding: %d\n"
-				, print_job(*j).c_str()
-				, j->storage ? j->storage->num_outstanding_jobs() : -1);
+			DLOG("perform_job job: %s outstanding: %d\n",
+				print_job(*j).c_str(),
+				j->storage->num_outstanding_jobs());
 		}
 #endif
 
@@ -570,7 +577,21 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		TORRENT_ASSERT(r.length <= default_block_size);
 		TORRENT_ASSERT(r.length > 0);
 		TORRENT_ASSERT(r.start >= 0);
-		TORRENT_ASSERT(r.start + r.length <= m_torrents[storage]->files().piece_size(r.piece));
+
+		std::shared_ptr<aux::mmap_storage> st = m_torrents.find(storage);
+		if (!st)
+		{
+			aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::read>(flags,
+				nullptr,
+				std::move(handler),
+				disk_buffer_holder{},
+				std::uint16_t(r.length),
+				r.piece,
+				r.start);
+			m_completed_jobs.abort_job(m_ios, j);
+			return;
+		}
+		TORRENT_ASSERT(r.start + r.length <= st->files().piece_size(r.piece));
 
 		storage_error ec;
 		if (r.length <= 0 || r.start < 0)
@@ -638,9 +659,8 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 				// only one side of the read request was found in the store
 				// buffer, and we need to issue a partial read for the remaining
 				// bytes
-				aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::partial_read>(
-					flags,
-					m_torrents[storage]->shared_from_this(),
+				aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::partial_read>(flags,
+					st,
 					std::move(handler),
 					std::move(buffer),
 					std::uint16_t((ret == 1) ? 0 : len1), // buffer_offset
@@ -675,9 +695,8 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 			}
 		}
 
-		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::read>(
-			flags,
-			m_torrents[storage]->shared_from_this(),
+		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::read>(flags,
+			std::move(st),
 			std::move(handler),
 			disk_buffer_holder{},
 			std::uint16_t(r.length), // buffer_size
@@ -696,22 +715,32 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		disk_buffer_holder buffer(m_buffer_pool, m_buffer_pool.allocate_buffer("store buffer"));
 		if (!buffer) aux::throw_ex<std::bad_alloc>();
 		std::memcpy(buffer.data(), buf, aux::numeric_cast<std::size_t>(r.length));
+		// the last block of a file in a v2 torrent is short, but a read may
+		// extend into the pad space following it, which must read as zeros
+		std::memset(buffer.data() + r.length,
+			0,
+			aux::numeric_cast<std::size_t>(default_block_size - r.length));
 
 		TORRENT_ASSERT(r.start % default_block_size == 0);
 		TORRENT_ASSERT(r.length <= default_block_size);
-		TORRENT_ASSERT(r.start + r.length <= m_torrents[storage]->files().piece_size(r.piece));
+		std::shared_ptr<aux::mmap_storage> st = m_torrents.find(storage);
+		TORRENT_ASSERT(!st || r.start + r.length <= st->files().piece_size(r.piece));
 
 		auto data_ptr = buffer.data();
 
-		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::write>(
-			flags,
-			m_torrents[storage]->shared_from_this(),
+		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::write>(flags,
+			std::move(st),
 			std::move(handler),
 			std::move(buffer),
 			r.piece,
 			r.start,
-			std::uint16_t(r.length)
-		);
+			std::uint16_t(r.length));
+
+		if (!j->storage)
+		{
+			m_completed_jobs.abort_job(m_ios, j);
+			return false;
+		}
 
 		bool const back_pressure = m_store_buffer.insert(
 			{j->storage->storage_index(), r.piece, r.start}, data_ptr, std::move(o));
@@ -725,13 +754,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 	{
 		TORRENT_ASSERT(valid_flags(flags));
 		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::hash>(
-			flags,
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler),
-			piece,
-			v2,
-			sha1_hash{}
-		);
+			flags, m_torrents.find(storage), std::move(handler), piece, v2, sha1_hash{});
 		add_job(j);
 	}
 
@@ -741,13 +764,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 	{
 		TORRENT_ASSERT(valid_flags(flags));
 		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::hash2>(
-			flags,
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler),
-			piece,
-			offset,
-			sha256_hash{}
-		);
+			flags, m_torrents.find(storage), std::move(handler), piece, offset, sha256_hash{});
 		add_job(j);
 	}
 
@@ -755,13 +772,11 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		, std::string p, move_flags_t const flags
 		, std::function<void(status_t, std::string const&, storage_error const&)> handler)
 	{
-		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::move_storage>(
-			{},
-			m_torrents[storage]->shared_from_this(),
+		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::move_storage>({},
+			m_torrents.find(storage),
 			std::move(handler),
 			std::move(p), // path
-			flags
-		);
+			flags);
 
 		add_fence_job(j);
 	}
@@ -770,20 +785,16 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		, std::function<void()> handler)
 	{
 		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::release_files>(
-			{},
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler)
-		);
+			{}, m_torrents.find(storage), std::move(handler));
 
 		add_fence_job(j);
 	}
 
-	void mmap_disk_io::abort_hash_jobs(storage_index_t const storage)
+	void mmap_disk_io::abort_hash_jobs(std::shared_ptr<aux::mmap_storage> const& st)
 	{
 		// abort outstanding hash jobs belonging to this torrent
 		std::unique_lock<std::mutex> l(m_job_mutex);
 
-		auto st = m_torrents[storage]->shared_from_this();
 		// hash jobs
 		m_hash_threads.visit_jobs([&](aux::disk_job* gj)
 		{
@@ -802,13 +813,10 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		, remove_flags_t const options
 		, std::function<void(storage_error const&)> handler)
 	{
-		abort_hash_jobs(storage);
+		auto st = m_torrents.find(storage);
+		abort_hash_jobs(st);
 		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::delete_files>(
-			{},
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler),
-			options
-		);
+			{}, std::move(st), std::move(handler), options);
 		add_fence_job(j);
 	}
 
@@ -817,16 +825,8 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		, aux::vector<std::string, file_index_t> links
 		, std::function<void(status_t, storage_error const&)> handler)
 	{
-		aux::vector<std::string, file_index_t>* links_vector = nullptr;
-		if (!links.empty()) links_vector = new aux::vector<std::string, file_index_t>(std::move(links));
-
 		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::check_fastresume>(
-			{},
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler),
-			links_vector,
-			resume_data
-		);
+			{}, m_torrents.find(storage), std::move(handler), std::move(links), resume_data);
 
 		add_fence_job(j);
 	}
@@ -836,26 +836,18 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		, std::function<void(std::string const&, file_index_t, storage_error const&)> handler)
 	{
 		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::rename_file>(
-			{},
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler),
-			index,
-			std::move(name)
-		);
+			{}, m_torrents.find(storage), std::move(handler), index, std::move(name));
 		add_fence_job(j);
 	}
 
 	void mmap_disk_io::async_stop_torrent(storage_index_t const storage
 		, std::function<void()> handler)
 	{
-		auto st = m_torrents[storage]->shared_from_this();
-		abort_hash_jobs(storage);
+		auto st = m_torrents.find(storage);
+		abort_hash_jobs(st);
 
-		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::stop_torrent>(
-			{},
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler)
-		);
+		aux::mmap_disk_job* j =
+			m_job_pool.allocate_job<aux::job::stop_torrent>({}, std::move(st), std::move(handler));
 		add_fence_job(j);
 	}
 
@@ -865,11 +857,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 			, aux::vector<download_priority_t, file_index_t>)> handler)
 	{
 		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::file_priority>(
-			{},
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler),
-			std::move(prios)
-		);
+			{}, m_torrents.find(storage), std::move(handler), std::move(prios));
 
 		add_fence_job(j);
 	}
@@ -878,11 +866,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		, piece_index_t const index, std::function<void(piece_index_t)> handler)
 	{
 		aux::mmap_disk_job* j = m_job_pool.allocate_job<aux::job::clear_piece>(
-			{},
-			m_torrents[storage]->shared_from_this(),
-			std::move(handler),
-			index
-		);
+			{}, m_torrents.find(storage), std::move(handler), index);
 
 		// regular jobs are not guaranteed to be executed in-order
 		// since clear piece must guarantee that all write jobs that
@@ -1123,11 +1107,10 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		add_torrent_params tmp;
 		if (rd == nullptr) rd = &tmp;
 
-		std::unique_ptr<aux::vector<std::string, file_index_t>> links(a.links);
 		// check if the fastresume data is up to date
 		// if it is, use it and return true. If it
 		// isn't return false and the full check
-		// will be run. If the links pointer is non-empty, it has the same number
+		// will be run. If the links vector is non-empty, it has the same number
 		// of elements as there are files. Each element is either empty or contains
 		// the absolute path to a file identical to the corresponding file in this
 		// torrent. The storage must create hard links (or copy) those files. If
@@ -1141,8 +1124,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 
 		// we must call verify_resume_data() unconditionally of the setting below, in
 		// order to set up the links (if present)
-		bool const verify_success = j->storage->verify_resume_data(*rd
-			, links ? *links : aux::vector<std::string, file_index_t>(), j->error);
+		bool const verify_success = j->storage->verify_resume_data(*rd, a.links, j->error);
 
 		// j->error may have been set at this point, by verify_resume_data()
 		// it's important to not have it cleared out subsequent calls, as long
@@ -1236,8 +1218,9 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 	{
 		// if this happens, it means we started to shut down
 		// the disk threads too early. We have to post all jobs
-		// before the disk threads are shut down
-		if (m_abort)
+		// before the disk threads are shut down. A job without a storage was
+		// posted for an index that does not refer to one
+		if (m_abort || !j->storage)
 		{
 			m_completed_jobs.abort_job(m_ios, j);
 			return;
@@ -1247,14 +1230,13 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 			, print_job(*j).c_str()
 			, j->storage->num_outstanding_jobs());
 
-		TORRENT_ASSERT(j->storage);
 		m_stats_counters.inc_stats_counter(aux::fenced_job_counter(j->get_type()));
 
 		int ret = j->storage->raise_fence(j, m_stats_counters);
 		if (ret == aux::disk_job_fence::fence_post_fence)
 		{
 			std::unique_lock<std::mutex> l(m_job_mutex);
-			TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+			TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 			m_generic_threads.push_back(j);
 			l.unlock();
 
@@ -1282,8 +1264,9 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 #endif
 		// if this happens, it means we started to shut down
 		// the disk threads too early. We have to post all jobs
-		// before the disk threads are shut down
-		if (m_abort)
+		// before the disk threads are shut down. A job without a storage was
+		// posted for an index that does not refer to one
+		if (m_abort || !j->storage)
 		{
 			m_completed_jobs.abort_job(m_ios, j);
 			return;
@@ -1291,26 +1274,27 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 
 		TORRENT_ASSERT(!(j->flags & aux::mmap_disk_job::in_progress));
 
-		DLOG("add_job: %s (outstanding: %d)\n"
-			, print_job(*j).c_str()
-			, j->storage ? j->storage->num_outstanding_jobs() : 0);
+		DLOG("add_job: %s (outstanding: %d)\n",
+			print_job(*j).c_str(),
+			j->storage->num_outstanding_jobs());
 
 		// is the fence up for this storage?
 		// jobs that are instantaneous are not affected by the fence, is_blocked()
 		// will take ownership of the job and queue it up, in case the fence is up
 		// if the fence flag is set, this job just raised the fence on the storage
 		// and should be scheduled
-		if (j->storage && j->storage->is_blocked(j, m_stats_counters))
+		if (j->storage->is_blocked(j, m_stats_counters))
 		{
-			DLOG("blocked job: %s (torrent: %d total: %d)\n"
-				, print_job(*j).c_str(), j->storage ? j->storage->num_blocked() : 0
-				, int(m_stats_counters[counters::blocked_disk_jobs]));
+			DLOG("blocked job: %s (torrent: %d total: %d)\n",
+				print_job(*j).c_str(),
+				j->storage->num_blocked(),
+				int(m_stats_counters[counters::blocked_disk_jobs]));
 			return;
 		}
 
 		std::unique_lock<std::mutex> l(m_job_mutex);
 
-		TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+		TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 
 		auto& q = pool_for_job(j);
 		q.push_back(j);
@@ -1403,7 +1387,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 			auto* const j = static_cast<aux::mmap_disk_job*>(pool.pop_front());
 			l.unlock();
 
-			TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+			TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 			execute_job(j);
 
 			l.lock();
@@ -1508,16 +1492,14 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		for (auto i = jobs.iterate(); i.get(); i.next())
 		{
 			auto* j = static_cast<aux::mmap_disk_job*>(i.get());
-			TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+			TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 
 			if (j->flags & aux::disk_job::fence)
 			{
 				m_stats_counters.inc_stats_counter(aux::fenced_job_counter(j->get_type()), -1);
 			}
 
-			TORRENT_ASSERT(j->storage);
-			if (j->storage)
-				ret += j->storage->job_complete(j, new_jobs);
+			ret += j->storage->job_complete(j, new_jobs);
 
 			TORRENT_ASSERT(ret == new_jobs.size());
 			TORRENT_ASSERT(!(j->flags & aux::disk_job::in_progress));
@@ -1560,7 +1542,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 				while (!new_jobs.empty())
 				{
 					auto* j = static_cast<aux::mmap_disk_job*>(new_jobs.pop_front());
-					TORRENT_ASSERT((j->flags & aux::disk_job::in_progress) || !j->storage);
+					TORRENT_ASSERT(j->flags & aux::disk_job::in_progress);
 					j->ret = disk_status::fatal_disk_error;
 					j->error = storage_error(boost::asio::error::operation_aborted);
 					completed.push_back(j);

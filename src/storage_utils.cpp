@@ -26,6 +26,8 @@ see LICENSE file.
 
 #if TORRENT_HAS_SYMLINK
 #include <unistd.h> // for symlink()
+#include <fcntl.h> // for openat()
+#include "libtorrent/aux_/file_descriptor.hpp"
 #endif
 
 #include <set>
@@ -639,31 +641,57 @@ std::int64_t get_filesize(stat_cache& stat, file_index_t const file_index
 		return true;
 	}
 
-	bool has_any_file(
-		filenames const& fs
-		, std::string const& save_path
-		, stat_cache& cache
-		, storage_error& ec)
+	bool has_any_file(filenames const& fs,
+		std::string const& save_path,
+		std::string const& part_file_path,
+		stat_cache& cache,
+		storage_error& ec)
 	{
+		storage_error first_error;
 		for (auto const i : fs.file_range())
 		{
-			std::int64_t const sz = cache.get_filesize(
-				i, fs, save_path, ec.ec);
+			// pad files are never stored on disk
+			if (fs.pad_file_at(i))
+				continue;
 
-			if (sz < 0)
+			error_code err;
+			std::int64_t const sz = cache.get_filesize(i, fs, save_path, err);
+
+			if (sz > 0)
+				return true;
+
+			// some files not existing is expected and not an error. Failing to
+			// stat a file doesn't say anything about the other files, so keep
+			// looking. The caller takes "false" to mean there's nothing on
+			// disk to check
+			if (sz < 0 && !first_error && err != boost::system::errc::no_such_file_or_directory)
 			{
-				if (ec && ec.ec != boost::system::errc::no_such_file_or_directory)
-				{
-					ec.file(i);
-					ec.operation = operation_t::file_stat;
-					cache.clear();
-					return false;
-				}
-				// some files not existing is expected and not an error
-				ec.ec.clear();
+				first_error.ec = err;
+				first_error.file(i);
+				first_error.operation = operation_t::file_stat;
 			}
+		}
 
-			if (sz > 0) return true;
+		// the part file holds pieces overlapping priority-0 files, so it may be
+		// the only data on disk
+		error_code part_error;
+		file_status s;
+		stat_file(part_file_path, &s, part_error);
+		if (!part_error)
+			return true;
+
+		if (!first_error && part_error != boost::system::errc::no_such_file_or_directory)
+		{
+			first_error.ec = part_error;
+			first_error.file(torrent_status::error_file_partfile);
+			first_error.operation = operation_t::file_stat;
+		}
+
+		// the error is only reported if we didn't find any file
+		if (first_error)
+		{
+			ec = first_error;
+			cache.clear();
 		}
 		return false;
 	}
@@ -683,14 +711,13 @@ std::int64_t get_filesize(stat_cache& stat, file_index_t const file_index
 		return int(size);
 	}
 
-	void initialize_storage(filenames const& fs
-		, std::string const& save_path
-		, stat_cache& sc
-		, aux::vector<download_priority_t, file_index_t> const& file_priority
-		, std::function<void(file_index_t, storage_error&)> create_file
-		, std::function<void(std::string const&, std::string const&, storage_error&)> create_link
-		, std::function<void(file_index_t, std::int64_t)> oversized_file
-		, storage_error& ec)
+	void initialize_storage(filenames const& fs,
+		std::string const& save_path,
+		stat_cache& sc,
+		aux::vector<download_priority_t, file_index_t> const& file_priority,
+		std::function<void(file_index_t, storage_error&)> create_empty,
+		std::function<void(file_index_t, std::int64_t)> oversized_file,
+		storage_error& ec)
 	{
 		// create zero-sized files
 		for (auto const file_index : fs.file_range())
@@ -730,37 +757,108 @@ std::int64_t get_filesize(stat_cache& stat, file_index_t const file_index
 			// never truncate it to 0.
 			if (fs_file_size == 0)
 			{
-				// create symlinks
-				if (fs.file_flags(file_index) & file_storage::flag_symlink)
-				{
-#if TORRENT_HAS_SYMLINK
-					std::string const path = fs.file_path(file_index, save_path);
-					// we make the symlink target relative to the link itself
-					std::string const target = lexically_relative(
-						parent_path(fs.file_path(file_index)), fs.symlink(file_index));
-					create_link(target, path, ec);
-					if (ec.ec)
-					{
-						ec.file(file_index);
-						return;
-					}
-#else
-					TORRENT_UNUSED(create_link);
-#endif
-				}
-				else if (err == boost::system::errc::no_such_file_or_directory)
-				{
-					// just creating the file is enough to make it zero-sized. If
-					// there's a race here and some other process truncates the file,
-					// it's not a problem, we won't access empty files ever again
-					ec.ec.clear();
-					create_file(file_index, ec);
-					if (ec) return;
-				}
+				create_empty(file_index, ec);
+				if (ec)
+					return;
 			}
 			ec.ec.clear();
 		}
 	}
+
+	void create_empty_entry(filenames const& fs,
+		file_index_t const file_index,
+		std::string const& save_path,
+		storage_error& ec)
+	{
+		TORRENT_ASSERT(fs.file_size(file_index) == 0);
+		std::string const path = fs.file_path(file_index, save_path);
+		if (fs.file_flags(file_index) & file_storage::flag_symlink)
+		{
+#if TORRENT_HAS_SYMLINK
+			// we make the symlink target relative to the link itself
+			std::string const target =
+				lexically_relative(parent_path(fs.file_path(file_index)), fs.symlink(file_index));
+			create_symlink(target, path, ec);
+			// create_symlink() refuses links whose target would not
+			// resolve to the intended file. Skip it, rather than failing
+			if (ec.ec == boost::system::errc::too_many_symbolic_link_levels)
+				ec = storage_error();
+			if (ec)
+				ec.file(file_index);
+#endif
+			return;
+		}
+
+		// whatever is at the path may be a symlink from a session with symlink
+		// support, or an unrelated file. Never truncate it or anything it
+		// points to
+		create_directories(parent_path(path), ec.ec);
+		if (ec)
+		{
+			ec.file(file_index);
+			ec.operation = operation_t::mkdir;
+			return;
+		}
+		file_flags_t const flags = fs.file_flags(file_index);
+		open_mode_t mode{};
+		if (flags & file_storage::flag_executable)
+			mode |= open_mode::executable;
+		if (flags & file_storage::flag_hidden)
+			mode |= open_mode::hidden;
+		create_empty_file(path, mode, ec.ec);
+		if (ec)
+		{
+			ec.file(file_index);
+			ec.operation = operation_t::file_open;
+		}
+	}
+
+#if TORRENT_HAS_SYMLINK
+	bool target_traverses_symlink(string_view const target, string_view const link)
+	{
+		string_view const link_dir = rsplit_path(link).first;
+		string_view top = link_dir;
+		auto t = lsplit_path(target);
+		for (; t.first == ".."; t = lsplit_path(t.second))
+		{
+			if (top.empty())
+				return true;
+			top = rsplit_path(top).first;
+		}
+#if TORRENT_USE_ASSERTS
+		// symlink paths are sanitized and never contain "..", the only ones
+		// are the leading ones that make the target relative to the link
+		for (; !t.first.empty(); t = lsplit_path(t.second))
+			TORRENT_ASSERT(t.first != "..");
+#endif
+		if (top.size() == link_dir.size())
+			return false;
+
+		// opening each directory relative to its parent resolves one path
+		// element per level, stat() on each level would resolve the whole path
+		std::string const base = !top.empty() ? std::string(top)
+			: link_dir.front() == '/'		  ? std::string("/")
+											  : std::string(".");
+		file_descriptor dir = ::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (dir.fd() < 0)
+			return true;
+
+		string_view rest = link_dir.substr(top.size());
+		while (!rest.empty())
+		{
+			string_view name;
+			std::tie(name, rest) = lsplit_path(rest);
+			if (name.empty())
+				continue;
+			dir = ::openat(dir.fd(),
+				std::string(name).c_str(),
+				O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			if (dir.fd() < 0)
+				return true;
+		}
+		return false;
+	}
+#endif
 
 	void create_symlink(std::string const& target, std::string const& link, storage_error& ec)
 	{
@@ -768,8 +866,16 @@ std::int64_t get_filesize(stat_cache& stat, file_index_t const file_index
 		create_directories(parent_path(link), ec.ec);
 		if (ec)
 		{
-			ec.ec = error_code(errno, generic_category());
 			ec.operation = operation_t::mkdir;
+			return;
+		}
+		// this must run after creating the directories, to check the ones the
+		// link will actually be created in
+		if (target_traverses_symlink(target, link))
+		{
+			ec.ec = boost::system::errc::make_error_code(
+				boost::system::errc::too_many_symbolic_link_levels);
+			ec.operation = operation_t::symlink;
 			return;
 		}
 		if (::symlink(target.c_str(), link.c_str()) != 0)

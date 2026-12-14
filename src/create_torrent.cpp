@@ -34,6 +34,7 @@ see LICENSE file.
 #include <optional>
 #include <memory>
 #include <cinttypes>
+#include <set>
 
 using namespace std::placeholders;
 
@@ -81,8 +82,16 @@ namespace {
 		if (!pred(f)) return;
 		error_code ec;
 		file_status s;
-		stat_file(f, &s, ec, (flags & create_torrent::symlinks) ? dont_follow_links : file_status_flag_t{});
+		stat_file(f, &s, ec, dont_follow_links);
 		if (ec) return;
+
+		if ((s.mode & file_status::symlink) && !(flags & create_torrent::symlinks))
+		{
+			// following directory symlinks may recurse forever
+			stat_file(f, &s, ec);
+			if (ec || (s.mode & file_status::directory))
+				return;
+		}
 
 		// recurse into directories
 		bool recurse = bool(s.mode & file_status::directory);
@@ -150,9 +159,16 @@ namespace {
 		if (!pred(f)) return;
 		error_code ec;
 		file_status s;
-		stat_file(f, &s, ec, (flags & create_torrent::symlinks)
-			? dont_follow_links : file_status_flag_t{});
+		stat_file(f, &s, ec, dont_follow_links);
 		if (ec) return;
+
+		if ((s.mode & file_status::symlink) && !(flags & create_torrent::symlinks))
+		{
+			// following directory symlinks may recurse forever
+			stat_file(f, &s, ec);
+			if (ec || (s.mode & file_status::directory))
+				return;
+		}
 
 		// recurse into directories
 		bool recurse = bool(s.mode & file_status::directory);
@@ -314,10 +330,13 @@ namespace aux {
 		, int const piece_length
 		, bool const backwards_compatible)
 	{
-		// sort files by path/name
-		std::sort(files.begin(), files.end()
-			, [](create_file_entry const& lhs, create_file_entry const& rhs)
-			{ return lhs.filename < rhs.filename; });
+		// sort files by path, one path element at a time, the same order as
+		// the v2 file tree
+		std::sort(files.begin(),
+			files.end(),
+			[](create_file_entry const& lhs, create_file_entry const& rhs) {
+				return path_compare(lhs.filename, {}, rhs.filename, {}) < 0;
+			});
 
 		std::int64_t off = 0;
 
@@ -872,6 +891,24 @@ namespace {
 			elems = lsplit_path(elems.second))
 			path_elements.add(elems.first);
 	}
+
+	// the first instance of a URL wins, regardless of tier
+	std::vector<std::pair<std::string, int> const*> sorted_trackers(
+		std::vector<std::pair<std::string, int>> const& trackers)
+	{
+		std::vector<std::pair<std::string, int> const*> urls;
+		urls.reserve(trackers.size());
+		{
+			std::set<string_view> seen;
+			for (auto const& u : trackers)
+				if (seen.insert(u.first).second)
+					urls.push_back(&u);
+		}
+		std::stable_sort(urls.begin(), urls.end(), [](auto const* lhs, auto const* rhs) {
+			return lhs->second < rhs->second;
+		});
+		return urls;
+	}
 }
 
 TORRENT_VERSION_NAMESPACE_4
@@ -914,25 +951,26 @@ TORRENT_VERSION_NAMESPACE_4
 
 			dict torrent_file(ret);
 
-			if (!m_urls.empty())
-				torrent_file.add("announce", m_urls.front().first);
+			auto const urls = sorted_trackers(m_urls);
+			if (!urls.empty())
+				torrent_file.add("announce", urls.front()->first);
 
-			if (m_urls.size() > 1)
+			if (urls.size() > 1)
 			{
 				torrent_file.add_key("announce-list");
 				list announce_list(ret);
 				list tier_list(ret);
 
-				int current_tier = m_urls.front().second;
-				for (auto const& url : m_urls)
+				int current_tier = urls.front()->second;
+				for (auto const* url : urls)
 				{
-					if (url.second != current_tier)
+					if (url->second != current_tier)
 					{
 						ret.push_back('e');
 						ret.push_back('l');
-						current_tier = url.second;
+						current_tier = url->second;
 					}
-					tier_list.add(url.first);
+					tier_list.add(url->first);
 				}
 			}
 
@@ -987,9 +1025,13 @@ TORRENT_VERSION_NAMESPACE_4
 						sorted_files.push_back(i);
 					}
 
-					std::sort(sorted_files.begin(), sorted_files.end()
-						, [&](file_index_t lhs, file_index_t rhs)
-						{ return m_files[lhs].filename < m_files[rhs].filename; });
+					std::sort(sorted_files.begin(),
+						sorted_files.end(),
+						[&](file_index_t lhs, file_index_t rhs) {
+							return path_compare(
+									   m_files[lhs].filename, {}, m_files[rhs].filename, {})
+								< 0;
+						});
 
 					std::vector<string_view> current_path;
 					for (file_index_t i : sorted_files)
@@ -1259,7 +1301,10 @@ TORRENT_VERSION_NAMESPACE_4
 
 		entry dict;
 
-		if (!m_urls.empty()) dict["announce"] = m_urls.front().first;
+		auto const urls = sorted_trackers(m_urls);
+
+		if (!urls.empty())
+			dict["announce"] = urls.front()->first;
 
 		if (!m_nodes.empty())
 		{
@@ -1274,20 +1319,20 @@ TORRENT_VERSION_NAMESPACE_4
 			}
 		}
 
-		if (m_urls.size() > 1)
+		if (urls.size() > 1)
 		{
 			entry::list_type trackers;
 			entry::list_type tier;
-			int current_tier = m_urls.front().second;
-			for (auto const& url : m_urls)
+			int current_tier = urls.front()->second;
+			for (auto const* url : urls)
 			{
-				if (url.second != current_tier)
+				if (url->second != current_tier)
 				{
-					current_tier = url.second;
+					current_tier = url->second;
 					trackers.emplace_back(std::move(tier));
 					tier.clear();
 				}
-				tier.emplace_back(url.first);
+				tier.emplace_back(url->first);
 			}
 			trackers.emplace_back(std::move(tier));
 			dict["announce-list"] = std::move(trackers);
@@ -1520,15 +1565,8 @@ TORRENT_VERSION_NAMESPACE_4
 	void create_torrent::add_tracker(string_view url, int const tier)
 	{
 		if (url.empty()) return;
-		using announce_entry = std::pair<std::string, int>;
-		auto const i = std::find_if(m_urls.begin(), m_urls.end()
-			, [&url](announce_entry const& ae) { return ae.first == url; });
-		if (i != m_urls.end()) return;
+		// deduplicating and ordering by tier is deferred to generate()
 		m_urls.emplace_back(url, tier);
-
-		std::sort(m_urls.begin(), m_urls.end()
-			, [](announce_entry const& lhs, announce_entry const& rhs)
-			{ return lhs.second < rhs.second; });
 	}
 
 	void create_torrent::set_root_cert(string_view cert)

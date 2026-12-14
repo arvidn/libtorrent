@@ -1750,9 +1750,15 @@ bool utp_socket_impl::send_pkt(int const flags)
 	}
 
 	h->timestamp_difference_microseconds = m_reply_micro;
-	h->wnd_size = static_cast<std::uint32_t>(std::max(
-		m_receive_buffer_capacity - m_buffered_incoming_bytes
-		- m_receive_buffer_size, 0));
+	// advertising more than the kernel can queue for the shared UDP socket
+	// causes drops whenever the network thread is slow to drain it, which
+	// the sender interprets as congestion. Buffered bytes have already left
+	// the kernel, so they don't count against the cap. Enforcement of our
+	// window uses m_receive_buffer_capacity, so the cap may change at any time.
+	int window = m_receive_buffer_capacity - m_buffered_incoming_bytes - m_receive_buffer_size;
+	if (auto const s = m_sock.lock())
+		window = std::min(window, s->max_receive_window());
+	h->wnd_size = static_cast<std::uint32_t>(std::max(window, 0));
 	h->ack_nr = m_ack_nr;
 
 	// if this is a FIN packet, override the type

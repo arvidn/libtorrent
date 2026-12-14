@@ -19,6 +19,7 @@ see LICENSE file.
 #include <vector>
 #include <functional>
 #include <cstdint>
+#include <limits>
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/logic/tribool.hpp>
@@ -50,7 +51,6 @@ see LICENSE file.
 #include "libtorrent/performance_counters.hpp" // for counters
 #include "libtorrent/aux_/alert_manager.hpp" // for alert_manager
 #include "libtorrent/ip_filter.hpp"
-#include "libtorrent/kademlia/node_id.hpp"
 #include "libtorrent/close_reason.hpp"
 #include "libtorrent/aux_/has_block.hpp"
 #include "libtorrent/aux_/time.hpp"
@@ -81,6 +81,11 @@ namespace libtorrent::aux {
 namespace {
 	// the limits of the download queue size
 	constexpr int min_request_queue = 2;
+
+	// the per socket-type peer counters are indexed by socket_type_t
+	static_assert(counters::num_ssl_utp_peers - counters::num_tcp_peers
+			== static_cast<int>(socket_type_t::utp_ssl),
+		"peer counters must match the order of socket_type_t");
 
 	bool pending_block_in_buffer(pending_block const& pb)
 	{
@@ -230,7 +235,7 @@ namespace {
 		TORRENT_ASSERT(is_single_thread());
 		int ret = m_settings.get_int(settings_pack::peer_timeout);
 #if TORRENT_USE_I2P
-		if (m_peer_info && m_peer_info->is_i2p_addr)
+		if (is_i2p(m_socket))
 		{
 			// quadruple the timeout for i2p peers
 			ret *= 4;
@@ -1327,19 +1332,6 @@ namespace {
 			}
 #endif
 
-#ifndef TORRENT_DISABLE_DHT
-			ih.for_each([&](sha1_hash const& e, protocol_version)
-			{
-				if (dht::verify_secret_id(e))
-				{
-					// this means the hash was generated from our generate_secret_id()
-					// as part of DHT traffic. The fact that we got an incoming
-					// connection on this info-hash, means the other end, making this
-					// connection fished it out of the DHT chatter. That's suspicious.
-					m_ses.ban_ip(m_remote.address());
-				}
-			});
-#endif
 			disconnect(errors::invalid_info_hash, operation_t::bittorrent, failure);
 			return;
 		}
@@ -1347,6 +1339,23 @@ namespace {
 		// if this peer supports v2 and metadata is valid, this better be a v2 torrent
 		TORRENT_ASSERT(!t->valid_metadata() || t->info_hash().has_v2()
 			|| !(peer_info_struct() && peer_info_struct()->protocol_v2));
+
+#if TORRENT_USE_I2P
+		bool const i2p = aux::is_i2p(m_socket);
+#else
+		bool const i2p = false;
+#endif
+		if (i2p ? !t->allow_i2p_peers() : !t->allow_clearnet_peers())
+		{
+#ifndef TORRENT_DISABLE_LOGGING
+			peer_log(peer_log_alert::info,
+				peer_log_alert::attach,
+				i2p ? "rejected i2p connection to torrent not allowing i2p peers"
+					: "rejected regular connection to torrent not allowing clearnet peers");
+#endif
+			disconnect(errors::peer_banned, operation_t::bittorrent, peer_error);
+			return;
+		}
 
 		if (t->is_paused()
 			&& t->is_auto_managed()
@@ -1369,21 +1378,6 @@ namespace {
 			disconnect(errors::torrent_paused, operation_t::bittorrent, peer_error);
 			return;
 		}
-
-#if TORRENT_USE_I2P
-		if (!aux::is_i2p(m_socket)
-			&& t->is_i2p()
-			&& !m_settings.get_bool(settings_pack::allow_i2p_mixed))
-		{
-			// the torrent is an i2p torrent, the peer is a regular peer
-			// and we don't allow mixed mode. Disconnect the peer.
-#ifndef TORRENT_DISABLE_LOGGING
-			peer_log(peer_log_alert::info, peer_log_alert::attach, "rejected regular connection to i2p torrent");
-#endif
-			disconnect(errors::peer_banned, operation_t::bittorrent, peer_error);
-			return;
-		}
-#endif // TORRENT_USE_I2P
 
 		TORRENT_ASSERT(m_torrent.expired());
 
@@ -2898,6 +2892,45 @@ namespace {
 			return;
 		}
 
+		if (t->is_aborted() || t->is_deleted())
+		{
+#if TORRENT_USE_ASSERTS
+			TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
+			m_received_in_piece = 0;
+#endif
+			// the block stays queued, clear_download_queue() releases it from
+			// the picker. incoming_piece_fragment() already deducted these bytes
+			m_outstanding_bytes += p.length;
+			return;
+		}
+
+		// the check may be hashing this piece, and writing to it would break
+		// the async_hash() contract of disk_interface. Nothing is requested
+		// while checking, so this is a block requested before the metadata
+		// was received, or an unsolicited one
+		if (!t->are_files_checked())
+		{
+#if TORRENT_USE_ASSERTS
+			TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
+			m_received_in_piece = 0;
+#endif
+			piece_block const blk(p.piece, p.start / t->block_size());
+			auto const it =
+				std::find_if(m_download_queue.begin(), m_download_queue.end(), aux::has_block(blk));
+			if (it != m_download_queue.end())
+			{
+				// a requested block would also be in the piece picker
+				TORRENT_ASSERT(it->not_wanted);
+				if (!it->not_wanted && t->has_picker())
+					t->picker().abort_download(blk, peer_info_struct());
+				m_download_queue.erase(it);
+				if (m_download_queue.empty())
+					m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
+			}
+			t->add_redundant_bytes(p.length, aux::waste_reason::piece_unknown);
+			return;
+		}
+
 		time_point const now = clock_type::now();
 
 		t->need_picker();
@@ -3004,8 +3037,6 @@ namespace {
 		if (m_download_queue.empty())
 			m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
 
-		if (t->is_deleted()) return;
-
 		std::uint8_t const picker_gen = t->picker_generation();
 		bool const exceeded = m_disk_thread.async_write(t->storage(),
 			p,
@@ -3067,20 +3098,6 @@ namespace {
 //		std::fprintf(stderr, "peer_connection mark_as_writing peer: %p piece: %d block: %d\n"
 //			, peer_info_struct(), block_finished.piece_index, block_finished.block_index);
 		picker.mark_as_writing(block_finished, peer_info_struct());
-
-		// this is for a future per-block request feature
-#if 0
-		if (t->info_hashes().has_v2())
-		{
-			t->picker().started_hash_job(p.piece);
-			m_disk_thread.async_hash2(t->storage(), p.piece, p.start, {}
-				, [conn = self(), p](piece_index_t, sha256_hash const& h, storage_error const& e)
-			{
-				conn->wrap(&peer_connection::on_hash2_complete, e, p, h);
-			});
-			m_ses.deferred_submit_jobs();
-		}
-#endif
 
 		TORRENT_ASSERT(picker.num_peers(block_finished) == 0);
 		// if we requested this block from other peers, cancel it now
@@ -3382,6 +3399,12 @@ namespace {
 		peer_log(peer_log_alert::incoming_message, peer_log_alert::dht_port, "p: %d", listen_port);
 #endif
 #ifndef TORRENT_DISABLE_DHT
+#if TORRENT_USE_I2P
+		// we don't know the IP address of an i2p peer. m_remote is the SAM
+		// bridge, which isn't running a DHT node
+		if (is_i2p(m_socket))
+			return;
+#endif
 		m_ses.add_dht_node({m_remote.address(), std::uint16_t(listen_port)});
 #else
 		TORRENT_UNUSED(listen_port);
@@ -4597,6 +4620,7 @@ namespace {
 		{
 			TORRENT_ASSERT(m_download_queue.empty());
 			TORRENT_ASSERT(m_request_queue.empty());
+			TORRENT_ASSERT(m_requests.empty());
 			m_ses.close_connection(this);
 		}
 
@@ -6104,7 +6128,8 @@ namespace {
 		int const quota_left = m_quota[download_channel];
 		int const max_receive = std::min(buffer_size, quota_left);
 
-		if (max_receive == 0) return;
+		if (max_receive <= 0)
+			return;
 
 		span<char> const vec = m_recv_buffer.reserve(max_receive);
 		TORRENT_ASSERT(!(m_channel_state[download_channel] & peer_info::bw_network));
@@ -6140,6 +6165,15 @@ namespace {
 	void peer_connection::send_buffer(span<char const> buf)
 	{
 		TORRENT_ASSERT(is_single_thread());
+
+		// the send buffer tracks sizes as int. This buffer, the current
+		// capacity and the minimum 128 byte allocation below must all fit
+		if (std::int64_t(buf.size()) + m_send_buffer.capacity() + 128
+			> std::numeric_limits<int>::max())
+		{
+			disconnect(errors::packet_too_large, operation_t::alloc_sndbuf, failure);
+			return;
+		}
 
 		int const free_space = std::min(
 			m_send_buffer.space_in_last_buffer(), int(buf.size()));
@@ -6275,6 +6309,11 @@ namespace {
 				, "%d bytes", buffer_size);
 #endif
 
+			// the buffer is full, so reserve() grows it by buffer_size
+			buffer_size = std::min(buffer_size,
+				m_settings.get_int(settings_pack::max_peer_recv_buffer_size)
+					- m_recv_buffer.capacity());
+
 			request_bandwidth(download_channel, buffer_size);
 
 			int const quota_left = m_quota[download_channel];
@@ -6333,7 +6372,7 @@ namespace {
 			? 100 : 0;
 		m_recv_buffer.normalize(force_shrink);
 
-		if (m_recv_buffer.max_receive() == 0)
+		if (m_recv_buffer.max_receive() <= 0)
 		{
 			// the message we're receiving is larger than our receive
 			// buffer, we must grow.
@@ -6344,6 +6383,15 @@ namespace {
 			peer_log(peer_log_alert::incoming, peer_log_alert::grow_buffer, "%d bytes"
 				, m_recv_buffer.capacity());
 #endif
+
+			if (m_recv_buffer.max_receive() <= 0)
+			{
+				// the buffer has reached its limit, it's full, and the upper
+				// layer needs more data before it can consume any of it. We
+				// would never read from this socket again
+				disconnect(errors::packet_too_large, operation_t::bittorrent, peer_error);
+				return;
+			}
 		}
 
 		TORRENT_ASSERT(m_recv_buffer.pos_at_end());

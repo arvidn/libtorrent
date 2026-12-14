@@ -11,14 +11,21 @@ see LICENSE file.
 
 #if TORRENT_USE_I2P
 
+#include "settings.hpp"
+#include "setup_transfer.hpp"
+
 #include "libtorrent/i2p_stream.hpp"
 #include "libtorrent/io_context.hpp"
 #include "libtorrent/socket.hpp"
 #include "libtorrent/error_code.hpp"
 #include "libtorrent/span.hpp"
+#include "libtorrent/session.hpp"
+#include "libtorrent/settings_pack.hpp"
+#include "libtorrent/alert_types.hpp"
 
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -374,18 +381,18 @@ TORRENT_TEST(closed_sam_socket_fails_name_lookups)
 	TEST_EQUAL(r3.use_count(), 1);
 }
 
-TORRENT_TEST(oversized_name_lookup_fails_queued_name_lookups)
+TORRENT_TEST(invalid_name_lookup_keeps_session)
 {
 	io_context ios;
 
-	// a SAM bridge that sets up the session and then only reads, to detect
-	// the client closing the connection
+	// a SAM bridge that sets up the session and answers one name lookup
 	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
 	tcp::socket sam_conn(ios);
 	std::array<char, 1024> buf;
-	std::array<std::string, 3> const replies{{"HELLO REPLY RESULT=OK\n",
+	std::array<std::string, 4> const replies{{"HELLO REPLY RESULT=OK\n",
 		"SESSION STATUS RESULT=OK\n",
-		"NAMING REPLY RESULT=OK NAME=ME VALUE=local-dest\n"}};
+		"NAMING REPLY RESULT=OK NAME=ME VALUE=local-dest\n",
+		"NAMING REPLY RESULT=OK NAME=bar.i2p VALUE=bar-dest\n"}};
 	std::size_t next_reply = 0;
 	std::string pending;
 	std::function<void(error_code const&, std::size_t)> const serve = [&](error_code const& ec,
@@ -423,27 +430,202 @@ TORRENT_TEST(oversized_name_lookup_fails_queued_name_lookups)
 			open_ec = ec;
 		});
 
-	// doesn't fit in a SAM command, failing without any I/O
+	// rejected without any I/O, the session must survive for later lookups
 	std::string const long_name(2000, 'a');
 	auto const r1 = std::make_shared<lookup_result>();
 	auto const r2 = std::make_shared<lookup_result>();
+	auto const r3 = std::make_shared<lookup_result>();
 	conn.async_name_lookup(long_name.c_str(), record(r1));
-	conn.async_name_lookup("bar.i2p", record(r2));
+	conn.async_name_lookup("a.i2p\nSTREAM ACCEPT ID=foo", record(r2));
+	conn.async_name_lookup("bar.i2p", record(r3));
+
+	run_until(ios, r3->called);
+
+	error_code const invalid_name(i2p_error::invalid_key);
+	TEST_EQUAL(next_reply, replies.size());
+	TEST_CHECK(!open_ec);
+	TEST_CHECK(conn.is_open());
+	TEST_CHECK(r1->called);
+	TEST_CHECK(r2->called);
+	TEST_EQUAL(r1->ec, invalid_name);
+	TEST_EQUAL(r2->ec, invalid_name);
+	TEST_CHECK(!r3->ec);
+	TEST_EQUAL(r1.use_count(), 1);
+	TEST_EQUAL(r2.use_count(), 1);
+	TEST_EQUAL(r3.use_count(), 1);
+
+	error_code ignore;
+	conn.close(ignore);
+	sam_conn.close(ignore);
+	sam.close(ignore);
+	run_to_completion(ios);
+}
+
+TORRENT_TEST(unterminated_sam_reply_fails_open)
+{
+	io_context ios;
+
+	// a SAM bridge whose HELLO reply never ends
+	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
+	tcp::socket sam_conn(ios);
+	std::array<char, 1024> buf;
+	bool closed = false;
+	std::function<void(error_code const&, std::size_t)> const drain = [&](error_code const& ec,
+																		  std::size_t) {
+		if (ec)
+		{
+			closed = true;
+			error_code ignore;
+			sam_conn.close(ignore);
+			return;
+		}
+		sam_conn.async_read_some(boost::asio::buffer(buf), drain);
+	};
+	std::string const reply(100000, 'A');
+	sam.async_accept(sam_conn, [&](error_code const& ec) {
+		if (ec)
+			return;
+		// the client's HELLO is a single short write
+		sam_conn.async_read_some(boost::asio::buffer(buf), [&](error_code const& e, std::size_t) {
+			if (e)
+				return drain(e, 0);
+			boost::asio::async_write(sam_conn, boost::asio::buffer(reply), drain);
+		});
+	});
+
+	i2p_connection conn(ios);
+	error_code open_ec;
+	conn.open(
+		"127.0.0.1", sam.local_endpoint().port(), i2p_session_options{}, [&](error_code const& ec) {
+			open_ec = ec;
+		});
+
+	auto const r1 = std::make_shared<lookup_result>();
+	conn.async_name_lookup("foo.i2p", record(r1));
 
 	run_to_completion(ios);
 
-	error_code const size_error(boost::asio::error::message_size);
-	TEST_EQUAL(next_reply, replies.size());
-	TEST_CHECK(!open_ec);
+	error_code const parse_error(i2p_error::parse_failed, i2p_category());
+	TEST_EQUAL(open_ec, parse_error);
+	TEST_CHECK(closed);
 	TEST_CHECK(!conn.is_open());
 	TEST_CHECK(r1->called);
-	TEST_CHECK(r2->called);
-	TEST_EQUAL(r1->ec, size_error);
-	TEST_EQUAL(r2->ec, size_error);
+	TEST_EQUAL(r1->ec, parse_error);
 	TEST_EQUAL(r1.use_count(), 1);
-	TEST_EQUAL(r2.use_count(), 1);
 }
 
-#else
+namespace {
+
+// reads one line from the session, without the newline
+std::string read_sam_line(tcp::socket& s)
+{
+	std::string ret;
+	for (;;)
+	{
+		char c;
+		error_code ec;
+		boost::asio::read(s, boost::asio::buffer(&c, 1), ec);
+		if (ec || c == '\n')
+			return ret;
+		ret += c;
+	}
+}
+
+void write_sam_line(tcp::socket& s, std::string const& line)
+{
+	error_code ec;
+	boost::asio::write(s, boost::asio::buffer(line), ec);
+	TEST_CHECK(!ec);
+}
+
+bool starts_with(std::string const& s, char const* prefix)
+{
+	return s.compare(0, std::strlen(prefix), prefix) == 0;
+}
+
+// waits for the session to connect to the SAM bridge
+bool accept_sam(io_context& ios, tcp::acceptor& sam, tcp::socket& s)
+{
+	bool accepted = false;
+	sam.async_accept(s, [&](error_code const& ec) { accepted = !ec; });
+	auto const deadline = std::chrono::steady_clock::now() + 10s;
+	ios.restart();
+	while (!accepted && ios.run_one_until(deadline))
+	{}
+	if (!accepted)
+	{
+		error_code ignore;
+		sam.cancel(ignore);
+		ios.restart();
+		ios.poll();
+	}
+	return accepted;
+}
+
+void serve_sam_session(io_context& ios, tcp::acceptor& sam, tcp::socket& s)
+{
+	TEST_CHECK(accept_sam(ios, sam, s));
+	TEST_CHECK(starts_with(read_sam_line(s), "HELLO"));
+	write_sam_line(s, "HELLO REPLY RESULT=OK VERSION=3.1\n");
+	TEST_CHECK(starts_with(read_sam_line(s), "SESSION CREATE"));
+	write_sam_line(s, "SESSION STATUS RESULT=OK\n");
+	TEST_CHECK(starts_with(read_sam_line(s), "NAMING LOOKUP NAME=ME"));
+	write_sam_line(s, "NAMING REPLY RESULT=OK NAME=ME VALUE=local-dest\n");
+}
+
+// returns whether the session asked to accept incoming connections
+bool serve_sam_accept(io_context& ios, tcp::acceptor& sam, tcp::socket& s)
+{
+	if (!accept_sam(ios, sam, s))
+		return false;
+	TEST_CHECK(starts_with(read_sam_line(s), "HELLO"));
+	write_sam_line(s, "HELLO REPLY RESULT=OK VERSION=3.1\n");
+	return starts_with(read_sam_line(s), "STREAM ACCEPT");
+}
+
+} // anonymous namespace
+
+// when the SAM bridge goes away (e.g. the i2p router is restarted), the
+// pending STREAM ACCEPT fails. Once the session is pointed at the bridge
+// again, it must accept incoming connections on the new SAM session
+TORRENT_TEST(accept_after_sam_bridge_restart)
+{
+	io_context ios;
+	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
+
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "127.0.0.1:0");
+	pack.set_str(settings_pack::i2p_hostname, "127.0.0.1");
+	pack.set_int(settings_pack::i2p_port, sam.local_endpoint().port());
+	lt::session ses(pack);
+
+	tcp::socket ctrl1(ios);
+	tcp::socket accept1(ios);
+	serve_sam_session(ios, sam, ctrl1);
+	TEST_CHECK(serve_sam_accept(ios, sam, accept1));
+
+	// the router goes away
+	error_code ignore;
+	accept1.close(ignore);
+	ctrl1.close(ignore);
+	auto const accept_failed = [](alert const* a) {
+		auto const* la = alert_cast<listen_failed_alert>(a);
+		return la && la->socket_type == socket_type_t::i2p && la->op == operation_t::sock_accept;
+	};
+	TEST_CHECK(wait_for_alert(ses, "ses", accept_failed, seconds(10)));
+
+	// the router is back, the application reconnects the session
+	settings_pack p;
+	p.set_str(settings_pack::i2p_hostname, "");
+	ses.apply_settings(p);
+	p.set_str(settings_pack::i2p_hostname, "127.0.0.1");
+	ses.apply_settings(p);
+
+	tcp::socket ctrl2(ios);
+	tcp::socket accept2(ios);
+	serve_sam_session(ios, sam, ctrl2);
+	TEST_CHECK(serve_sam_accept(ios, sam, accept2));
+}
+
 TORRENT_TEST(dummy) {}
 #endif

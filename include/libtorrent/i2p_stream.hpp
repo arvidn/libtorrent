@@ -161,6 +161,10 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 	}
 
 private:
+	// a NAMING REPLY or an incoming connection's destination line carries a
+	// whole destination, plus some protocol text
+	static constexpr int max_line_length = int(aux::max_i2p_destination_len) + 512;
+
 	// formats a SAM command into m_buffer, ready to be handed to async_write().
 	// The command has to live in a member, and not in a local buffer, since it
 	// must stay valid until the asynchronous write completes, which is after
@@ -169,7 +173,8 @@ private:
 	// the SAM bridge can't parse.
 	bool format_command(char const* fmt, ...) TORRENT_FORMAT(2, 3)
 	{
-		int const capacity = 1024;
+		// fits STREAM CONNECT with the longest destination we accept
+		int const capacity = int(aux::max_i2p_destination_len) + 512;
 		m_buffer.resize(capacity);
 		std::va_list args;
 		va_start(args, fmt);
@@ -230,7 +235,7 @@ private:
 		if (handle_error(e, h)) return;
 
 		ADD_OUTSTANDING_ASYNC("i2p_stream::read_line");
-		m_buffer.resize(1);
+		m_buffer.assign(1, '\0');
 		async_read(m_sock, boost::asio::buffer(m_buffer), aux::wrap_allocator(
 			[this](error_code const& ec, std::size_t, Handler hn) {
 				read_line(ec, std::move(hn));
@@ -249,6 +254,11 @@ private:
 		// look for \n which means end of the response
 		if (m_buffer[read_pos - 1] != '\n')
 		{
+			if (read_pos >= max_line_length)
+			{
+				handle_error(error_code(i2p_error::parse_failed, i2p_category()), h);
+				return;
+			}
 			ADD_OUTSTANDING_ASYNC("i2p_stream::read_line");
 			// read another byte from the socket
 			m_buffer.resize(read_pos + 1);
@@ -414,7 +424,7 @@ private:
 			// wait for one more line containing
 			// the destination of the remote peer
 			m_command = cmd_incoming;
-			m_buffer.resize(1);
+			m_buffer.assign(1, '\0');
 			ADD_OUTSTANDING_ASYNC("i2p_stream::read_line");
 			async_read(m_sock, boost::asio::buffer(m_buffer), aux::wrap_allocator(
 				[this](error_code const& err, std::size_t, Handler hn) {
@@ -429,6 +439,11 @@ private:
 	{
 		TORRENT_ASSERT(m_magic == 0x1337);
 		m_state = read_connect_response;
+		if (m_dest.size() > aux::max_i2p_destination_len || !aux::is_valid_i2p_name(m_dest))
+		{
+			handle_error(i2p_error::invalid_key, h);
+			return;
+		}
 		if (!format_command("STREAM CONNECT ID=%s DESTINATION=%s\n", m_id, m_dest.c_str()))
 		{
 			handle_error(boost::asio::error::message_size, h);
@@ -588,6 +603,16 @@ public:
 		{
 			post(m_io_service, [h = std::move(handler)]() mutable {
 				h(error_code(errors::no_i2p_router), nullptr);
+			});
+			return;
+		}
+		// lookups share the session's SAM control socket, failing them there
+		// would tear down the whole i2p session
+		string_view const n(name);
+		if (n.size() > aux::max_i2p_name_len || !aux::is_valid_i2p_name(n))
+		{
+			post(m_io_service, [h = std::move(handler)]() mutable {
+				h(error_code(i2p_error::invalid_key), nullptr);
 			});
 			return;
 		}

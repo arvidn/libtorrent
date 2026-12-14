@@ -821,6 +821,15 @@ namespace libtorrent::aux {
 		TORRENT_ASSERT(int(m_priority_boundaries.size()) >= priority);
 
 		auto const range = priority_range(priority);
+		// a corrupt bucket would turn into an out-of-bounds index below.
+		// Rebuilding the piece list from m_piece_map recovers from it
+		TORRENT_ASSERT(range.first <= range.second);
+		TORRENT_ASSERT(range.second <= m_pieces.end_index());
+		if (range.first > range.second || range.second > m_pieces.end_index())
+		{
+			m_dirty = true;
+			return;
+		}
 		prio_index_t new_index = (range.second == range.first)
 			? range.first
 			: prio_index_t(
@@ -1043,6 +1052,15 @@ namespace libtorrent::aux {
 		TORRENT_ASSERT(m_piece_map[m_pieces[elem_index]].priority(this) == priority);
 
 		auto const range = priority_range(priority);
+		TORRENT_ASSERT(range.first <= elem_index);
+		TORRENT_ASSERT(elem_index < range.second);
+		TORRENT_ASSERT(range.second <= m_pieces.end_index());
+		if (elem_index < range.first || elem_index >= range.second
+			|| range.second > m_pieces.end_index())
+		{
+			m_dirty = true;
+			return;
+		}
 		prio_index_t const other_index(
 			int(random(aux::numeric_cast<std::uint32_t>(static_cast<int>(range.second - range.first) - 1)))
 			+ static_cast<int>(range.first));
@@ -1619,6 +1637,7 @@ namespace libtorrent::aux {
 			<< index << ")" << std::endl;
 #endif
 
+		int const prev_priority = p.priority(this);
 		bool have_piece = p.flushed();
 		if (!have_piece)
 		{
@@ -1645,10 +1664,18 @@ namespace libtorrent::aux {
 			}
 		}
 
-		p.set_not_flushed();
+		// unless we have the piece, p.index is its position in the piece list
+		if (p.flushed())
+			p.set_not_flushed();
 
 		if (m_dirty) return;
-		if (p.priority(this) >= 0) add(index);
+		int const new_priority = p.priority(this);
+		if (new_priority == prev_priority)
+			return;
+		if (prev_priority == -1)
+			add(index);
+		else
+			update(prev_priority, p.index);
 	}
 
 	// this is used to indicate that we successfully have
@@ -2315,9 +2342,10 @@ namespace {
 					{
 						if (contains(ignored_pieces, k))
 						{
-							--prefer_contiguous_blocks;
-							if (prefer_contiguous_blocks == 0
-								&& num_blocks <= 0) break;
+							if (prefer_contiguous_blocks > 0)
+								--prefer_contiguous_blocks;
+							if (prefer_contiguous_blocks <= 0 && num_blocks <= 0)
+								break;
 							continue;
 						}
 						ignored_pieces.push_back(k);
@@ -2334,7 +2362,8 @@ namespace {
 							TORRENT_ASSERT(is_piece_free(k, pieces));
 							interesting_blocks.emplace_back(k, j);
 							--num_blocks;
-							--prefer_contiguous_blocks;
+							if (prefer_contiguous_blocks > 0)
+								--prefer_contiguous_blocks;
 							if (prefer_contiguous_blocks <= 0
 								&& num_blocks <= 0) break;
 						}
@@ -2703,7 +2732,7 @@ get_out:
 		// pick a new piece
 		int payload_blocks = payload_blocks_in_piece(piece);
 
-		if (prefer_contiguous_blocks == 0)
+		if (prefer_contiguous_blocks <= 0)
 		{
 			if (payload_blocks > num_blocks)
 				payload_blocks = num_blocks;
@@ -2724,8 +2753,8 @@ get_out:
 				if (contains(ignore, k))
 				{
 					--prefer_contiguous_blocks;
-					if (prefer_contiguous_blocks == 0
-						&& num_blocks <= 0) break;
+					if (prefer_contiguous_blocks <= 0 && num_blocks <= 0)
+						break;
 					continue;
 				}
 				ignore.push_back(k);
@@ -2739,8 +2768,8 @@ get_out:
 					interesting_blocks.emplace_back(k, j);
 					--num_blocks;
 					--prefer_contiguous_blocks;
-					if (prefer_contiguous_blocks == 0
-						&& num_blocks <= 0) break;
+					if (prefer_contiguous_blocks <= 0 && num_blocks <= 0)
+						break;
 				}
 			}
 		}
@@ -2780,7 +2809,8 @@ get_out:
 
 		// no need in picking from the largest contiguous block run unless
 		// we're interested in it. In fact, we really want the opposite.
-		if (prefer_contiguous_blocks == 0) first_block = 0;
+		if (prefer_contiguous_blocks <= 0)
+			first_block = 0;
 
 		// peers on parole are only allowed to pick blocks from
 		// pieces that only they have downloaded/requested from
@@ -2844,7 +2874,8 @@ get_out:
 	piece_picker::expand_piece(piece_index_t const piece, int const contiguous_blocks
 		, typed_bitfield<piece_index_t> const& have, picker_options_t const options) const
 	{
-		if (contiguous_blocks == 0) return {piece, next(piece)};
+		if (contiguous_blocks <= 0)
+			return {piece, next(piece)};
 
 		// round to even pieces and expand in order to get the number of
 		// contiguous pieces we want

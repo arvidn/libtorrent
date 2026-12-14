@@ -259,6 +259,32 @@ TORRENT_TEST(parse_interval)
 	TEST_EQUAL(resp.min_interval.count(), 10);
 }
 
+// the intervals are 32 bit second counts, which are added to the current
+// time. Values that don't fit, or that would overflow that addition, are
+// expected to be limited to a week
+TORRENT_TEST(parse_interval_out_of_range)
+{
+	// 2^32 + 1 and INT_MAX
+	char const response[] = "d8:intervali4294967297e12:min intervali2147483647e5:peers0:e";
+	error_code ec;
+	aux::tracker_response resp = aux::parse_tracker_response(response, ec, {}, sha1_hash());
+
+	TEST_EQUAL(ec, error_code());
+	TEST_EQUAL(resp.interval.count(), 7 * 24 * 60 * 60);
+	TEST_EQUAL(resp.min_interval.count(), 7 * 24 * 60 * 60);
+}
+
+TORRENT_TEST(parse_negative_interval)
+{
+	char const response[] = "d8:intervali-1e12:min intervali-4294967297e5:peers0:e";
+	error_code ec;
+	aux::tracker_response resp = aux::parse_tracker_response(response, ec, {}, sha1_hash());
+
+	TEST_EQUAL(ec, error_code());
+	TEST_EQUAL(resp.interval.count(), 0);
+	TEST_EQUAL(resp.min_interval.count(), 0);
+}
+
 TORRENT_TEST(parse_warning)
 {
 	char const response[] = "d5:peers0:15:warning message12:test messagee";
@@ -532,6 +558,40 @@ TORRENT_TEST(udp_tracker_v6)
 	}
 }
 
+namespace {
+
+void test_udp_tracker_bad_port(char const* const url)
+{
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, test_listen_interface());
+	lt::session s(pack);
+
+	add_torrent_params addp = ::create_torrent(nullptr, "temporary", 16 * 1024, 13, false);
+	addp.trackers.push_back(url);
+	addp.flags &= ~torrent_flags::paused;
+	addp.flags &= ~torrent_flags::auto_managed;
+	addp.save_path = ".";
+	s.add_torrent(addp);
+
+	alert const* a = wait_for_alert(s, tracker_error_alert::alert_type, "s");
+	TEST_CHECK(a != nullptr);
+	if (auto const* te = alert_cast<tracker_error_alert>(a))
+		TEST_EQUAL(te->error, error_code(errors::invalid_port));
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(udp_tracker_missing_port) { test_udp_tracker_bad_port("udp://127.0.0.1/announce"); }
+
+TORRENT_TEST(udp_tracker_empty_port) { test_udp_tracker_bad_port("udp://127.0.0.1:/announce"); }
+
+TORRENT_TEST(udp_tracker_port_zero) { test_udp_tracker_bad_port("udp://127.0.0.1:0/announce"); }
+
+TORRENT_TEST(udp_tracker_port_out_of_range)
+{
+	test_udp_tracker_bad_port("udp://127.0.0.1:65536/announce");
+}
+
 TORRENT_TEST(http_peers)
 {
 	int const http_port = start_web_server();
@@ -684,6 +744,29 @@ TORRENT_TEST(parse_websocket_tracker_response)
 			TEST_EQUAL(parsed.resp->downloaded, -1);
 		}
 	}
+}
+
+TORRENT_TEST(parse_websocket_tracker_interval_out_of_range)
+{
+	// 2^32 + 1 and INT_MAX
+	char const response[] =
+		R"({"action":"announce","interval":4294967297,"min_interval":2147483647,"info_hash":"xxxxxxxxxxxxxxxxxxxx"})";
+
+	error_code ec;
+	auto ret = aux::parse_websocket_tracker_response(string_view(response), ec);
+
+	TEST_EQUAL(ec, error_code{});
+	TEST_CHECK(std::holds_alternative<aux::websocket_tracker_response>(ret));
+	if (!std::holds_alternative<aux::websocket_tracker_response>(ret))
+		return;
+
+	auto const parsed = std::get<aux::websocket_tracker_response>(ret);
+	TEST_CHECK(parsed.resp);
+	if (!parsed.resp)
+		return;
+
+	TEST_EQUAL(parsed.resp->interval.count(), 7 * 24 * 60 * 60);
+	TEST_EQUAL(parsed.resp->min_interval.count(), 7 * 24 * 60 * 60);
 }
 
 TORRENT_TEST(parse_websocket_tracker_response_offer)
@@ -1077,6 +1160,81 @@ TORRENT_TEST(websocket_tracker_bare_failure_keeps_connection)
 	}
 	stop_websocket_server();
 }
+
+namespace {
+
+lt::settings_pack websocket_tracker_proxy_settings(
+	bool const proxy_peers, bool const proxy_trackers)
+{
+	settings_pack pack = websocket_tracker_settings();
+	// nothing listens here, these tests don't need a working proxy
+	pack.set_int(settings_pack::proxy_type, settings_pack::socks5);
+	pack.set_str(settings_pack::proxy_hostname, "127.0.0.1");
+	pack.set_int(settings_pack::proxy_port, 1);
+	pack.set_bool(settings_pack::proxy_peer_connections, proxy_peers);
+	pack.set_bool(settings_pack::proxy_tracker_connections, proxy_trackers);
+	return pack;
+}
+
+void test_websocket_tracker_skipped_with_proxy(bool const proxy_peers, bool const proxy_trackers)
+{
+	int const port = start_websocket_server();
+	{
+		lt::session s(websocket_tracker_proxy_settings(proxy_peers, proxy_trackers));
+		torrent_handle const h =
+			add_websocket_tracker_torrent(s, "tmp_ws_proxy_tracker", websocket_tracker_url(port));
+
+		auto const counts = count_tracker_alerts(s, seconds(3));
+		TEST_EQUAL(counts.replies, 0);
+		TEST_EQUAL(counts.errors, 0);
+		TEST_CHECK(h.status().current_tracker.empty());
+	}
+	stop_websocket_server();
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(websocket_tracker_skipped_with_peer_proxy)
+{
+	test_websocket_tracker_skipped_with_proxy(true, false);
+}
+
+TORRENT_TEST(websocket_tracker_skipped_with_tracker_proxy)
+{
+	test_websocket_tracker_skipped_with_proxy(false, true);
+}
+
+#if TORRENT_USE_I2P
+// a websocket tracker on an i2p destination is skipped, rather than attempted
+// and failed
+TORRENT_TEST(websocket_tracker_i2p_skipped)
+{
+	lt::session s(websocket_tracker_settings());
+	torrent_handle const h =
+		add_websocket_tracker_torrent(s, "tmp_ws_i2p_tracker", "ws://tracker.i2p/announce");
+
+	auto const counts = count_tracker_alerts(s, seconds(3));
+	TEST_EQUAL(counts.replies, 0);
+	TEST_EQUAL(counts.errors, 0);
+	TEST_CHECK(h.status().current_tracker.empty());
+}
+#endif
+
+// a configured proxy that's used for neither peers nor trackers doesn't
+// disable websocket trackers
+TORRENT_TEST(websocket_tracker_used_with_unused_proxy)
+{
+	int const port = start_websocket_server();
+	{
+		lt::session s(websocket_tracker_proxy_settings(false, false));
+		add_websocket_tracker_torrent(s, "tmp_ws_noproxy_tracker", websocket_tracker_url(port));
+
+		auto const counts = count_tracker_alerts(s, seconds(3));
+		TEST_EQUAL(counts.replies, 2);
+		TEST_EQUAL(counts.errors, 0);
+	}
+	stop_websocket_server();
+}
 #endif
 
 namespace {
@@ -1241,5 +1399,71 @@ TORRENT_TEST(stop_tracker_timeout_zero_timeout)
 	std::printf("\n\nexpect to NOT get a request with &event=stopped\n\n");
 	test_stop_tracker_timeout(0);
 }
+
+#if TORRENT_USE_SSL && defined TORRENT_SSL_PEERS
+// the event=stopped announce outlives the torrent and its SSL context. A
+// redirect to https after the torrent is gone needs a new SSL socket, which
+// must not be created from the torrent's freed context
+TORRENT_TEST(ssl_torrent_stopped_redirect)
+{
+	int const port = start_web_server(false, false, true, -1);
+
+	settings_pack p = settings();
+	p.set_str(settings_pack::listen_interfaces, "127.0.0.1:0s");
+	p.set_bool(settings_pack::enable_dht, false);
+	p.set_bool(settings_pack::enable_lsd, false);
+	p.set_bool(settings_pack::enable_upnp, false);
+	p.set_bool(settings_pack::enable_natpmp, false);
+
+	lt::session s(p);
+
+	error_code ec;
+	remove_all("tmp5_tracker", ec);
+	create_directory("tmp5_tracker", ec);
+	ofstream file(combine_path("tmp5_tracker", "temporary").c_str());
+	add_torrent_params tp = ::create_torrent(&file,
+		"temporary",
+		16 * 1024,
+		13,
+		false,
+		{},
+		combine_path("..", combine_path("ssl", "root_ca_cert.pem")));
+	file.close();
+	TEST_CHECK(!tp.ti->ssl_cert().empty());
+
+	tp.flags &= ~torrent_flags::paused;
+	tp.flags &= ~torrent_flags::auto_managed;
+	tp.flags |= torrent_flags::seed_mode;
+	tp.save_path = "tmp5_tracker";
+	tp.trackers.push_back(
+		"http://127.0.0.1:" + std::to_string(port) + "/announce_stopped_redirect");
+	torrent_handle h = s.add_torrent(tp);
+
+	wait_for_alert(s, tracker_reply_alert::alert_type, "s");
+
+	s.remove_torrent(h);
+	h = torrent_handle();
+
+	// keep the session running past the redirect
+	int stopped = 0;
+	time_point const end_time = clock_type::now() + seconds(4);
+	for (time_point now = clock_type::now(); now < end_time; now = clock_type::now())
+	{
+		s.wait_for_alert(end_time - now);
+		std::vector<alert*> alerts;
+		s.pop_alerts(&alerts);
+		for (auto const* a : alerts)
+		{
+			std::printf("[%s] %s\n", a->what(), a->message().c_str());
+			if (a->type() == log_alert::alert_type
+				&& a->message().find("&event=stopped") != std::string::npos)
+				++stopped;
+		}
+	}
+	TEST_CHECK(stopped > 0);
+
+	stop_web_server();
+}
+#endif
 #endif
 #endif

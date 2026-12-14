@@ -322,6 +322,13 @@ namespace {
 	void bt_peer_connection::write_dht_port()
 	{
 #ifndef TORRENT_DISABLE_DHT
+#if TORRENT_USE_I2P
+		// our DHT node lives on the regular internet. Its port is of no use
+		// to an i2p peer, other than to help find the IP address behind our
+		// i2p destination
+		if (is_i2p(get_socket()))
+			return;
+#endif
 		if (m_supports_dht_port && m_ses.has_dht())
 		{
 			int const port = m_ses.external_udp_port(local_endpoint().address());
@@ -724,8 +731,12 @@ namespace {
 		std::memset(ptr, 0, 8);
 
 #ifndef TORRENT_DISABLE_DHT
-		// indicate that we support the DHT messages
-		*(ptr + 7) |= 0x01;
+		// indicate that we support the DHT messages. Not over i2p, where we
+		// neither send nor can use the DHT port message
+#if TORRENT_USE_I2P
+		if (!is_i2p(get_socket()))
+#endif
+			*(ptr + 7) |= 0x01;
 #endif
 
 		// we support extensions
@@ -1660,7 +1671,11 @@ namespace {
 				p->supports_utp = true;
 				// #error make sure we make this a connection candidate
 				// in case it has too many failures for instance
-				t->connect_to_peer(p, true);
+
+				// ep is the NAT mapping the introducer sees, which is neither
+				// the peer's listen port nor trustworthy enough to store, so
+				// connect to it without touching the entry's port
+				t->connect_to_peer(p, ep, true);
 				// mark this connection to be in holepunch mode
 				// so that it will retry faster and stick to uTP while it's
 				// retrying
@@ -2063,9 +2078,15 @@ namespace {
 		// upload_only
 		if (bdecode_node const m = root.dict_find_dict("m"))
 		{
-			m_upload_only_id = std::uint8_t(m.dict_find_int_value("upload_only", 0));
-			m_holepunch_id = std::uint8_t(m.dict_find_int_value("ut_holepunch", 0));
-			m_dont_have_id = std::uint8_t(m.dict_find_int_value("lt_donthave", 0));
+			// extension message IDs are a single byte on the wire. An ID
+			// that doesn't fit is treated as the extension being disabled
+			auto const ext_id = [&m](string_view const name) {
+				std::int64_t const id = m.dict_find_int_value(name, 0);
+				return (id > 0 && id <= 255) ? std::uint8_t(id) : std::uint8_t(0);
+			};
+			m_upload_only_id = ext_id("upload_only");
+			m_holepunch_id = ext_id("ut_holepunch");
+			m_dont_have_id = ext_id("lt_donthave");
 		}
 
 		// there is supposed to be a remote listen port
@@ -2226,7 +2247,7 @@ namespace {
 			int const counter = (packet_type <= msg_dht_port)
 				? counters::num_incoming_choke + packet_type
 				: (packet_type <= msg_allowed_fast)
-				? counters::num_incoming_suggest + packet_type
+				? counters::num_incoming_suggest + packet_type - msg_suggest_piece
 				: counters::num_incoming_extended;
 
 			stats_counters().inc_stats_counter(counter);
@@ -2456,8 +2477,12 @@ namespace {
 		TORRENT_ASSERT(t);
 
 		// if we're using a proxy, our listen port won't be useful
-		// anyway.
-		if (is_outgoing())
+		// anyway. Over i2p it isn't useful either, and must not be disclosed
+		if (is_outgoing()
+#if TORRENT_USE_I2P
+			&& !is_i2p(get_socket())
+#endif
+		)
 		{
 			auto const port = m_ses.listen_port(
 				t->is_ssl_torrent() ? aux::transport::ssl : aux::transport::plaintext
@@ -3458,24 +3483,23 @@ namespace {
 
 			t = associated_torrent().lock();
 
+			sha1_hash const peer_hash(recv_buffer.subspan(8, 20));
+
 			// ok, now we have got enough of the handshake. Is this connection
 			// attached to a torrent?
 			if (!t)
 			{
 				// now, we have to see if there's a torrent with the
 				// info_hash we got from the peer
-				sha1_hash info_hash;
-				std::copy(recv_buffer.begin() + 8, recv_buffer.begin() + 28
-					, info_hash.data());
-
-				attach_to_torrent(info_hash_t(info_hash));
+				attach_to_torrent(info_hash_t(peer_hash));
 				if (is_disconnecting()) return;
 
 				t = associated_torrent().lock();
 				TORRENT_ASSERT(t);
 
 				// this must go after the connection is attached to a torrent because that is what
-				// adds the peer info for incoming connections
+				// adds the peer info for incoming connections. The peer's own
+				// handshake overrides whatever gossip claimed about v2 support
 				if (recv_buffer[7] & 0x10)
 				{
 					if (t->valid_metadata() && !t->info_hash().has_v2())
@@ -3486,6 +3510,11 @@ namespace {
 					}
 					peer_info_struct()->protocol_v2 = true;
 				}
+				else if (!t->info_hash().has_v2()
+					|| peer_hash != t->info_hash().get(protocol_version::V2))
+				{
+					peer_info_struct()->protocol_v2 = false;
+				}
 			}
 			else
 			{
@@ -3493,14 +3522,12 @@ namespace {
 				// also check for all zero info hash in the torrent to make sure
 				// the client isn't attempting to use a protocol version the torrent
 				// doesn't support
-				if (std::equal(recv_buffer.begin() + 8, recv_buffer.begin() + 28
-					, t->info_hash().get(protocol_version::V2).data())
-					&& t->info_hash().has_v2())
+				if (t->info_hash().has_v2()
+					&& peer_hash == t->info_hash().get(protocol_version::V2))
 				{
 					peer_info_struct()->protocol_v2 = true;
 				}
-				else if (!std::equal(recv_buffer.begin() + 8, recv_buffer.begin() + 28
-						, associated_info_hash().data())
+				else if (peer_hash != associated_info_hash()
 					|| associated_info_hash().is_all_zeros())
 				{
 #ifndef TORRENT_DISABLE_LOGGING
@@ -3508,6 +3535,12 @@ namespace {
 #endif
 					disconnect(errors::invalid_info_hash, operation_t::bittorrent, failure);
 					return;
+				}
+				else
+				{
+					// the peer answered with the v1 hash, so whatever gossip
+					// claimed about v2 support was wrong
+					peer_info_struct()->protocol_v2 = false;
 				}
 
 #ifndef TORRENT_DISABLE_LOGGING

@@ -188,9 +188,11 @@ namespace libtorrent { namespace {
 			bdecode_node const messages = h.dict_find_dict("m");
 			if (!messages) return false;
 
-			int const index = int(messages.dict_find_int_value(extension_name, -1));
-			if (index == -1) return false;
-			m_message_index = index;
+			// extension message IDs are a single byte on the wire
+			std::int64_t const index = messages.dict_find_int_value(extension_name, -1);
+			if (index < 0 || index > 255)
+				return false;
+			m_message_index = int(index);
 			return true;
 		}
 
@@ -432,8 +434,7 @@ namespace libtorrent {
 	std::shared_ptr<torrent_plugin> create_i2p_pex_plugin(torrent_handle const& th, client_data_t)
 	{
 		aux::torrent* t = th.native_handle().get();
-		// only add extension to i2p torrents
-		if (t->torrent_file().priv() || !t->is_i2p())
+		if (t->torrent_file().priv() || !t->allow_i2p_peers())
 			return {};
 		return std::make_shared<i2p_pex_plugin>(*t);
 	}

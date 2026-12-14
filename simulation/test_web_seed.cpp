@@ -23,6 +23,7 @@ see LICENSE file.
 #include "simulator/http_proxy.hpp"
 #include "settings.hpp"
 #include "libtorrent/create_torrent.hpp"
+#include "libtorrent/load_torrent.hpp"
 #include "simulator/simulator.hpp"
 #include "setup_swarm.hpp"
 #include "utils.hpp"
@@ -34,9 +35,6 @@ see LICENSE file.
 
 using namespace sim;
 using namespace lt;
-
-
-int const piece_size = 0x4000;
 
 add_torrent_params create_torrent(std::vector<lt::create_file_entry> files
 	, bool const v1_only = false)
@@ -290,6 +288,75 @@ TORRENT_TEST(unaligned_file_redirect)
 	);
 
 	TEST_EQUAL(seeding, true);
+}
+
+namespace {
+
+// the web seed redirects num_redirects times, to a new URL on the same server
+// each time, before arriving at the file. Returns whether the torrent
+// completed, and sets num_requests to the number of redirects the server
+// sent
+bool test_redirect_chain(int const num_redirects, int& num_requests)
+{
+	using namespace lt;
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("1", 0xc030);
+	lt::add_torrent_params params = ::create_torrent(std::move(files));
+	params.url_seeds.push_back("http://2.2.2.2:8080/redirect0");
+
+	bool seeding = false;
+	num_requests = 0;
+
+	lt::file_storage const& fs = params.ti->layout();
+
+	run_test([&params](lt::session& ses) { ses.async_add_torrent(params); },
+		[&](lt::session&, lt::alert const* alert) {
+			if (lt::alert_cast<lt::torrent_finished_alert>(alert))
+				seeding = true;
+		},
+		[&](sim::simulation& sim, lt::session&) {
+			sim::asio::io_context web_server(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http(web_server, 8080);
+			for (int i = 0; i < num_redirects; ++i)
+			{
+				std::string const target = (i + 1 < num_redirects)
+					? "http://2.2.2.2:8080/redirect" + std::to_string(i + 1)
+					: "http://2.2.2.2:8080/file";
+				http.register_handler("/redirect" + std::to_string(i),
+					[target, &num_requests](
+						std::string, std::string, std::map<std::string, std::string>&) {
+						++num_requests;
+						std::string const header = "Location: " + target + "\r\n";
+						char const* extra_headers[4] = {header.c_str(), "", "", ""};
+						return sim::send_response(301, "Moved Permanently", 0, extra_headers);
+					});
+			}
+			serve_content_for(http, "/file", fs, file_index_t(0));
+
+			sim.run();
+		});
+
+	return seeding;
+}
+
+} // anonymous namespace
+
+// every redirect leaves a web seed behind, with no files. Those are not
+// supposed to count against max_web_seed_connections (3 by default), keeping
+// the web seed at the end of the chain from being used
+TORRENT_TEST(redirect_chain)
+{
+	int num_requests = 0;
+	TEST_CHECK(test_redirect_chain(4, num_requests));
+	TEST_EQUAL(num_requests, 4);
+}
+
+// there's a limit to how many redirects we follow from a web seed
+TORRENT_TEST(redirect_chain_limit)
+{
+	int num_requests = 0;
+	TEST_CHECK(!test_redirect_chain(20, num_requests));
+	TEST_EQUAL(num_requests, 6);
 }
 
 // test redirecting *unaligned* but padded files to separate servers
@@ -594,6 +661,48 @@ TORRENT_TEST(web_seed_http_proxy_hostnames_bogon_filter)
 	test_web_seed_http_proxy_hostnames(proxy_hostnames | block_bogon_range);
 }
 
+void test_redirect_length(std::size_t const url_size, bool const expect_follow)
+{
+	using namespace lt;
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("file1", 0xc000);
+	lt::add_torrent_params params = ::create_torrent(std::move(files));
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+
+	std::string const base = "http://3.3.3.3:4444";
+	std::string const path = "/" + std::string(url_size - base.size() - 1, 'a');
+
+	bool rejected = false;
+	int followed = 0;
+	run_test([&params](lt::session& ses) { ses.async_add_torrent(params); },
+		[&rejected](lt::session&, lt::alert const* alert) {
+			auto const* pe = lt::alert_cast<lt::peer_error_alert>(alert);
+			if (pe && pe->error == errors::invalid_redirection)
+				rejected = true;
+		},
+		[&](sim::simulation& sim, lt::session&) {
+			sim::asio::io_context web_server1(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http1(web_server1, 8080);
+			http1.register_redirect("/file1", base + path);
+
+			sim::asio::io_context web_server2(sim, make_address_v4("3.3.3.3"));
+			sim::http_server http2(web_server2, 4444);
+			http2.register_handler(
+				path, [&followed](std::string, std::string, std::map<std::string, std::string>&) {
+					++followed;
+					return sim::send_response(404, "Not Found", 0);
+				});
+
+			sim.run();
+		});
+	TEST_EQUAL(rejected, !expect_follow);
+	TEST_EQUAL(followed > 0, expect_follow);
+}
+
+TORRENT_TEST(redirect_max_url_length) { test_redirect_length(4096, true); }
+
+TORRENT_TEST(redirect_url_too_long) { test_redirect_length(4097, false); }
+
 // this is expected to fail, since the files are not aligned and redirected to
 // separate servers, without pad files
 TORRENT_TEST(multi_file_unaligned_redirect)
@@ -793,6 +902,75 @@ TORRENT_TEST(urlseed_timeout)
 		}
 	);
 	TEST_EQUAL(timeout, true);
+}
+
+// a response header larger than max_peer_recv_buffer_size fails the
+// connection
+TORRENT_TEST(large_response_header)
+{
+	bool too_large = false;
+	run_test(
+		[](lt::session& ses) {
+			std::vector<lt::create_file_entry> files;
+			files.emplace_back("large_header", 0x8000);
+			lt::add_torrent_params params = ::create_torrent(std::move(files));
+			params.url_seeds.push_back("http://2.2.2.2:8080/");
+			ses.async_add_torrent(params);
+		},
+		[&too_large](lt::session&, lt::alert const* alert) {
+			auto const* pe = lt::alert_cast<lt::peer_error_alert>(alert);
+			if (pe && pe->error == errors::packet_too_large)
+				too_large = true;
+		},
+		[](sim::simulation& sim, lt::session&) {
+			sim::asio::io_context web_server(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http(web_server, 8080);
+
+			http.register_handler(
+				"/large_header", [](std::string, std::string, std::map<std::string, std::string>&) {
+					return "HTTP/1.1 200 OK\r\nX-Pad: " + std::string(3 * 1024 * 1024, 'A');
+				});
+			sim.run();
+		});
+	TEST_CHECK(too_large);
+}
+
+// a chunk header larger than max_peer_recv_buffer_size fails the connection
+TORRENT_TEST(large_chunk_header)
+{
+	bool too_large = false;
+	run_test(
+		[](lt::session& ses) {
+			lt::settings_pack pack;
+			pack.set_int(settings_pack::max_peer_recv_buffer_size, 100000);
+			ses.apply_settings(pack);
+
+			std::vector<lt::create_file_entry> files;
+			files.emplace_back("large_chunk", 0x4000);
+			lt::add_torrent_params params = ::create_torrent(std::move(files));
+			params.url_seeds.push_back("http://2.2.2.2:8080/");
+			ses.async_add_torrent(params);
+		},
+		[&too_large](lt::session&, lt::alert const* alert) {
+			auto const* pe = lt::alert_cast<lt::peer_error_alert>(alert);
+			if (pe && pe->error == errors::packet_too_large)
+				too_large = true;
+		},
+		[](sim::simulation& sim, lt::session&) {
+			sim::asio::io_context web_server(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http(web_server, 8080);
+
+			http.register_handler(
+				"/large_chunk", [](std::string, std::string, std::map<std::string, std::string>&) {
+					return "HTTP/1.1 206 Partial Content\r\n"
+						   "Content-Range: bytes 0-16383/16384\r\n"
+						   "Transfer-Encoding: chunked\r\n\r\n"
+						   "4000;"
+						+ std::string(400000, 'A');
+				});
+			sim.run();
+		});
+	TEST_CHECK(too_large);
 }
 
 // check for correct handle of unexpected http status response.
@@ -1093,3 +1271,122 @@ TORRENT_TEST(ssrf_mitigation_redirect)
 	TEST_CHECK(test_ssrf("http://192.168.1.14:8080/1", "http://192.168.1.13:8080/1?query_string=1", false));
 	TEST_CHECK(!test_ssrf("http://192.168.1.14:8080/1", "http://local-network.com:8080/1?query_string=1", true));
 }
+
+#if TORRENT_USE_I2P
+namespace {
+
+// tracker and web seed are embedded in the .torrent file itself
+lt::add_torrent_params with_url_seed(char const* tracker)
+{
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("file1", 1);
+	lt::create_torrent ct(std::move(files));
+	ct.add_tracker(tracker);
+	ct.add_url_seed("http://2.2.2.2:8080/");
+	ct.set_hash(lt::piece_index_t(0), lt::sha1_hash::max());
+	lt::add_torrent_params ret = lt::load_torrent_buffer(lt::bencode(ct.generate()));
+	ret.flags &= ~lt::torrent_flags::auto_managed;
+	ret.flags &= ~lt::torrent_flags::paused;
+	ret.save_path = ".";
+	return ret;
+}
+
+// returns whether the web seed at 2.2.2.2 received a request
+bool test_i2p_web_seed(lt::add_torrent_params params,
+	bool const allow_i2p_mixed,
+	bool const add_url_seed_later = false)
+{
+	bool requested = false;
+	run_test(
+		[&](lt::session& ses) {
+			settings_pack pack;
+			pack.set_bool(settings_pack::allow_i2p_mixed, allow_i2p_mixed);
+			ses.apply_settings(pack);
+			ses.async_add_torrent(params);
+		},
+		[&](lt::session&, lt::alert const* a) {
+			if (!add_url_seed_later)
+				return;
+			if (auto const* at = lt::alert_cast<lt::add_torrent_alert>(a))
+				at->handle.add_url_seed("http://2.2.2.2:8080/");
+		},
+		[&](sim::simulation& sim, lt::session&) {
+			sim::asio::io_context web_server(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http(web_server, 8080);
+			http.register_handler(
+				"/file1", [&](std::string, std::string, std::map<std::string, std::string>&) {
+					requested = true;
+					return sim::send_response(404, "Not Found", 0);
+				});
+			sim.run();
+		},
+		lt::seconds(15));
+	return requested;
+}
+
+lt::add_torrent_params i2p_web_seed_torrent()
+{
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("file1", 1);
+	return ::create_torrent(std::move(files));
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(web_seed_in_torrent_regular)
+{
+	auto params = with_url_seed("http://tracker.com:8080/announce");
+	TEST_CHECK(test_i2p_web_seed(params, false));
+}
+
+TORRENT_TEST(web_seed_in_torrent_i2p_tracker)
+{
+	auto params = with_url_seed("http://tracker.i2p/announce");
+	TEST_CHECK(params.flags & lt::torrent_flags::i2p_torrent);
+	TEST_CHECK(!test_i2p_web_seed(params, false));
+}
+
+TORRENT_TEST(web_seed_in_torrent_i2p_tracker_mixed)
+{
+	auto params = with_url_seed("http://tracker.i2p/announce");
+	TEST_CHECK(test_i2p_web_seed(params, true));
+}
+
+TORRENT_TEST(web_seed_in_torrent_i2p_flag)
+{
+	// the i2p_torrent flag alone, the torrent file has a regular tracker
+	auto params = with_url_seed("http://tracker.com:8080/announce");
+	TEST_CHECK(!(params.flags & lt::torrent_flags::i2p_torrent));
+	params.flags |= lt::torrent_flags::i2p_torrent;
+	TEST_CHECK(!test_i2p_web_seed(params, false));
+}
+
+TORRENT_TEST(web_seed_in_atp_i2p_flag)
+{
+	auto params = i2p_web_seed_torrent();
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+	params.flags |= lt::torrent_flags::i2p_torrent;
+	TEST_CHECK(!test_i2p_web_seed(params, false));
+}
+
+TORRENT_TEST(web_seed_in_atp_i2p_flag_mixed)
+{
+	auto params = i2p_web_seed_torrent();
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+	params.flags |= lt::torrent_flags::i2p_torrent;
+	TEST_CHECK(test_i2p_web_seed(params, true));
+}
+
+TORRENT_TEST(web_seed_added_later_i2p_flag)
+{
+	auto params = i2p_web_seed_torrent();
+	params.flags |= lt::torrent_flags::i2p_torrent;
+	TEST_CHECK(!test_i2p_web_seed(params, false, true));
+}
+
+TORRENT_TEST(web_seed_added_later_regular)
+{
+	auto params = i2p_web_seed_torrent();
+	TEST_CHECK(test_i2p_web_seed(params, false, true));
+}
+#endif // TORRENT_USE_I2P

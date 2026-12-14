@@ -553,7 +553,7 @@ cpp
 tos
 BP
 qB
-LT2120
+LT2130
 iocontrol
 getname
 getpeername
@@ -679,3 +679,5 @@ fn
 sz
 sl
 hasher256
+clearnet
+Clearnet

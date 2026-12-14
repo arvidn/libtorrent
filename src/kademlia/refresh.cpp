@@ -37,9 +37,7 @@ bool bootstrap::invoke(observer_ptr o)
 	// in case our node id changes during the bootstrap, make sure to always use
 	// the current node id (rather than the target stored in the traversal
 	// algorithm)
-	node_id target = get_node().nid();
-	make_id_secret(target);
-	a["info_hash"] = target.to_string();
+	a["info_hash"] = get_node().nid().to_string();
 
 	if (o->flags & observer::flag_initial)
 	{

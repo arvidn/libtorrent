@@ -29,6 +29,7 @@ see LICENSE file.
 #include "libtorrent/write_resume_data.hpp" // for write_torrent_file
 #include "libtorrent/add_torrent_params.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <fstream>
@@ -1212,6 +1213,40 @@ TORRENT_TEST(canonicalize_path)
 	TEST_EQUAL(fs.file_path(3_file), combine_path("b", combine_path("3", "a")));
 }
 
+// a directory sorts before a file whose name starts with the directory's name.
+// the v1 file list must have the same order as the v2 file tree
+TORRENT_TEST(canonicalize_path_prefix)
+{
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("test/Stems.zip", 0x3000);
+	files.emplace_back("test/Stems/a", 0x3000);
+
+	lt::create_torrent ct(std::move(files), 0x4000);
+	for (lt::piece_index_t i : ct.piece_range())
+		ct.set_hash(i, lt::sha1_hash::max());
+	for (auto const f : ct.file_range())
+		if (!(ct.file_at(f).flags & lt::file_storage::flag_pad_file))
+			for (auto const p : ct.file_piece_range(f))
+				ct.set_hash2(f, p, lt::sha256_hash::max());
+
+	std::vector<char> const buf = lt::bencode(ct.generate());
+	auto const ti = lt::load_torrent_buffer(buf).ti;
+	lt::file_storage const& fs = ti->layout();
+
+	TEST_CHECK(ti->info_hashes().has_v1());
+	TEST_CHECK(ti->info_hashes().has_v2());
+	TEST_EQUAL(fs.num_files(), 4);
+
+	using lt::combine_path;
+
+	TEST_EQUAL(fs.file_path(0_file), combine_path("test", combine_path("Stems", "a")));
+	TEST_EQUAL(fs.pad_file_at(1_file), true);
+	TEST_EQUAL(fs.file_path(2_file), combine_path("test", "Stems.zip"));
+	TEST_EQUAL(fs.pad_file_at(3_file), true);
+
+	TEST_CHECK(buf == ct.generate_buf());
+}
+
 TORRENT_TEST(file_num_blocks)
 {
 	std::vector<lt::create_file_entry> files;
@@ -1429,4 +1464,43 @@ TORRENT_TEST(canonalize_tree_no_tail_padding)
 	TEST_EQUAL(new_files[5_file].filename, "test" SEPARATOR ".pad" SEPARATOR "1");
 	TEST_EQUAL(new_files[6_file].filename, "test/2/2-small");
 	TEST_EQUAL(total, 0x10000 - 1);
+}
+
+TORRENT_TEST(tracker_tiers)
+{
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("foobar", 12345);
+	lt::create_torrent t(std::move(files), 0x10000);
+	for (lt::piece_index_t i : t.piece_range())
+		t.set_hash(i, lt::sha1_hash::max());
+
+	t.add_tracker("http://c.com/announce"s, 1);
+	t.add_tracker("http://b.com/announce"s, 0);
+	t.add_tracker("http://e.com/announce"s, 1);
+	t.add_tracker("http://a.com/announce"s, 0);
+	t.add_tracker("http://d.com/announce"s, 1);
+	// duplicates are ignored, even if they specify a different tier
+	t.add_tracker("http://c.com/announce"s, 0);
+	t.add_tracker("http://b.com/announce"s, 0);
+	t.add_tracker(""s, 0);
+
+	lt::entry const e = t.generate();
+	TEST_EQUAL(e["announce"].string(), "http://b.com/announce"s);
+
+	// torrent_info shuffles each tier, so inspect the generated entry
+	std::vector<std::vector<std::string>> const expected = {
+		{"http://b.com/announce"s, "http://a.com/announce"s},
+		{"http://c.com/announce"s, "http://e.com/announce"s, "http://d.com/announce"s},
+	};
+	auto const& tiers = e["announce-list"].list();
+	TEST_EQUAL(tiers.size(), expected.size());
+	for (std::size_t i = 0; i < std::min(tiers.size(), expected.size()); ++i)
+	{
+		std::vector<std::string> urls;
+		for (auto const& u : tiers[i].list())
+			urls.push_back(u.string());
+		TEST_CHECK(urls == expected[i]);
+	}
+
+	TEST_CHECK(lt::bencode(e) == t.generate_buf());
 }

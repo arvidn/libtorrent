@@ -104,19 +104,23 @@ void run_test(std::string const& url, int size, int status, int connected
 		<< " error: " << (ec?ec->message():"no error") << std::endl;
 
 #if TORRENT_USE_SSL
-	aux::ssl::context ssl_ctx(aux::ssl::context::tls_client);
-	ssl_ctx.set_verify_mode(aux::ssl::context::verify_none);
-	ssl_ctx.set_options(aux::ssl::no_legacy_tls_versions);
+	auto const ssl_ctx = std::make_shared<aux::ssl::context>(aux::ssl::context::tls_client);
+	ssl_ctx->set_verify_mode(aux::ssl::context::verify_none);
+	ssl_ctx->set_options(aux::ssl::no_legacy_tls_versions);
 #endif
 
-	std::shared_ptr<aux::http_connection> h = std::make_shared<aux::http_connection>(ios
-		, res, &::http_handler_test, 1024*1024, &::http_connect_handler_test
-		, aux::http_filter_handler()
-		, aux::hostname_filter_handler()
+	std::shared_ptr<aux::http_connection> h = std::make_shared<aux::http_connection>(ios,
+		res,
+		&::http_handler_test,
+		1024 * 1024,
+		&::http_connect_handler_test,
+		aux::http_filter_handler(),
+		aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
-		, &ssl_ctx
+			,
+		ssl_ctx
 #endif
-		);
+	);
 	h->get(url, seconds(5), &ps, 5, "test/user-agent", std::nullopt, aux::resolver_flags{}, auth);
 	ios.restart();
 	ios.run();
@@ -305,7 +309,7 @@ TORRENT_TEST(get_body_after_receive_buffer_grows)
 		aux::hostname_filter_handler()
 #if TORRENT_USE_SSL
 			,
-		nullptr
+		std::weak_ptr<aux::ssl::context>{}
 #endif
 	);
 	h->get("http://127.0.0.1:" + std::to_string(port) + "/", seconds(5));

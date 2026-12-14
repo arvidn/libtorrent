@@ -1678,6 +1678,10 @@ namespace {
 			// a symlink once
 			std::set<std::string> traversed;
 
+			// the maximum number of symlinks sanitize_symlinks() will follow when
+			// resolving the target of a single symlink
+			int hops_left = 8;
+
 			// this is where we check every path element for existence. If it's not
 			// among the concrete paths, it may be a symlink, which is also OK
 			// note that we won't iterate through this for the last step, where the
@@ -1694,6 +1698,8 @@ namespace {
 				auto const iter = dir_links.find(branch_temp);
 				if (iter == dir_links.end()) goto failed;
 				if (traversed.count(branch_temp)) goto failed;
+				if (hops_left-- == 0)
+					goto failed;
 				traversed.insert(std::move(branch_temp));
 
 				// this path element is a symlink. substitute the branch so far by

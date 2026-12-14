@@ -48,14 +48,16 @@ void test_lsd()
 	pack.set_bool(settings_pack::enable_lsd, true);
 	pack.set_bool(settings_pack::enable_upnp, false);
 	pack.set_bool(settings_pack::enable_natpmp, false);
-	pack.set_str(settings_pack::listen_interfaces, test_listen_interface());
+	// LSD needs the non-loopback interfaces as well. Port zero still lets
+	// the OS avoid collisions with other test processes.
+	pack.set_str(settings_pack::listen_interfaces, "0.0.0.0:0");
 #if TORRENT_ABI_VERSION == 1
 	pack.set_bool(settings_pack::rate_limit_utp, true);
 #endif
 
 	lt::session ses1(pack);
 
-	pack.set_str(settings_pack::listen_interfaces, test_listen_interface());
+	pack.set_str(settings_pack::listen_interfaces, "0.0.0.0:0");
 	lt::session ses2(pack);
 
 	torrent_handle tor1;
