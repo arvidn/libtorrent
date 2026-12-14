@@ -1015,7 +1015,9 @@ if(webtorrent)
     else()
         target_link_libraries(torrent-rasterbar PUBLIC datachannel-static)
     endif()
-    target_compile_definitions(torrent-rasterbar PRIVATE BOOST_JSON_HEADER_ONLY)
+    target_include_directories(torrent-rasterbar PRIVATE
+        deps/nlohmann-json/include
+    )
 endif()
 
 if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")

@@ -28,10 +28,7 @@ see LICENSE file.
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/system/system_error.hpp>
-#include <boost/json.hpp>
-#ifdef BOOST_JSON_HEADER_ONLY
-#include <boost/json/src.hpp>
-#endif
+#include <nlohmann/json.hpp>
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 
 #include <algorithm>
@@ -52,12 +49,11 @@ using namespace std::placeholders;
 using namespace std::chrono_literals;
 namespace errc = boost::system::errc;
 namespace error = boost::asio::error;
-namespace json = boost::json;
+using json = nlohmann::json;
 
 namespace {
 
-// Overload for JSON strings
-std::string utf8_latin1(json::string const& sv)
+std::string utf8_latin1(std::string const& sv)
 {
 	return aux::utf8_latin1(std::string_view{sv.data(), sv.size()});
 }
@@ -280,7 +276,7 @@ void websocket_tracker_connection::do_send(tracker_request const& req)
 	m_req = req;
 	m_offer_quota[req.info_hash] = req.num_want;
 
-	json::object payload;
+	json payload;
 	payload["action"] = "announce";
 	payload["info_hash"] = latin1_utf8(req.info_hash);
 	payload["uploaded"] = req.uploaded;
@@ -303,18 +299,18 @@ void websocket_tracker_connection::do_send(tracker_request const& req)
 
 	payload["peer_id"] = latin1_utf8(req.pid);
 
-	json::array &offers_array = payload["offers"].emplace_array();
+	json& offers_array = payload["offers"] = json::array();
 	for (auto const& offer : req.offers)
 	{
-		json::object payload_offer;
+		json payload_offer;
 		payload_offer["offer_id"] = latin1_utf8(offer.id);
-		json::object &obj = payload_offer["offer"].emplace_object();
+		json& obj = payload_offer["offer"];
 		obj["type"] = "offer";
 		obj["sdp"] = offer.sdp;
-		offers_array.emplace_back(std::move(payload_offer));
+		offers_array.push_back(std::move(payload_offer));
 	}
 
-	m_write_data = json::serialize(payload);
+	m_write_data = payload.dump();
 
 #ifndef TORRENT_DISABLE_LOGGING
 	if (auto cb = requester())
@@ -332,17 +328,17 @@ void websocket_tracker_connection::do_send(tracker_answer const& ans)
 {
 	if (!is_open()) return;
 
-	json::object payload;
+	json payload;
 	payload["action"] = "announce";
 	payload["info_hash"] = latin1_utf8(ans.info_hash);
 	payload["offer_id"] = latin1_utf8(ans.answer.offer_id);
 	payload["to_peer_id"] = latin1_utf8(ans.answer.pid);
 	payload["peer_id"] =  latin1_utf8(ans.pid);
-	json::object &obj = payload["answer"].emplace_object();
+	json& obj = payload["answer"];
 	obj["type"] = "answer";
 	obj["sdp"] = ans.answer.sdp;
 
-	m_write_data = json::serialize(payload);
+	m_write_data = payload.dump();
 
 #ifndef TORRENT_DISABLE_LOGGING
 	if (auto cb = requester())
@@ -576,7 +572,12 @@ void websocket_tracker_connection::fail(error_code const& ec, operation_t const 
 TORRENT_EXTRA_EXPORT std::variant<websocket_tracker_response, std::string>
 parse_websocket_tracker_response(span<char const> message, error_code& ec) try
 {
-	json::object payload = json::parse({message.data(), size_t(message.size())}).as_object();
+	json payload = json::parse(message.data(), message.data() + message.size());
+	if (!payload.is_object())
+	{
+		ec = error_code(errors::invalid_tracker_response);
+		return "no info hash in message";
+	}
 
 	auto it_info_hash = payload.find("info_hash");
 	if (it_info_hash == payload.end())
@@ -584,10 +585,10 @@ parse_websocket_tracker_response(span<char const> message, error_code& ec) try
 		// Trackers may send a failure reason when they cannot parse a request.
 		// Without an info_hash, the response cannot be correlated to an announce.
 		if (auto it = payload.find("failure reason");
-			it != payload.end() && it->value().is_string())
+			it != payload.end() && it->is_string())
 		{
 			websocket_tracker_response response;
-			auto const& reason = it->value().as_string();
+			auto const& reason = it->get_ref<std::string const&>();
 			response.failure_reason.assign(reason.data(), reason.size());
 			return response;
 		}
@@ -596,7 +597,7 @@ parse_websocket_tracker_response(span<char const> message, error_code& ec) try
 		return "no info hash in message";
 	}
 
-	auto const raw_info_hash = utf8_latin1(it_info_hash->value().as_string());
+	auto const raw_info_hash = utf8_latin1(it_info_hash->get_ref<std::string const&>());
 	if (raw_info_hash.size() != 20)
 	{
 		ec = error_code(errors::invalid_tracker_response);
@@ -608,15 +609,15 @@ parse_websocket_tracker_response(span<char const> message, error_code& ec) try
 
 	if (auto it = payload.find("offer"); it != payload.end())
 	{
-		json::object& payload_offer = it->value().as_object();
-		auto const& sdp = payload_offer["sdp"].as_string();
+		auto& payload_offer = it.value().get_ref<json::object_t&>();
+		auto const& sdp = payload_offer["sdp"].get_ref<std::string const&>();
 		if (sdp.size() > aux::RTC_MAX_SDP_SIZE)
 		{
 			ec = error_code(errors::invalid_tracker_response);
 			return "offer SDP too large";
 		}
-		auto id = utf8_latin1(payload["offer_id"].as_string());
-		auto pid = utf8_latin1(payload["peer_id"].as_string());
+		auto id = utf8_latin1(payload["offer_id"].get_ref<std::string const&>());
+		auto pid = utf8_latin1(payload["peer_id"].get_ref<std::string const&>());
 		if (id.size() != aux::RTC_OFFER_ID_LEN)
 		{
 			ec = error_code(errors::invalid_tracker_response);
@@ -635,15 +636,15 @@ parse_websocket_tracker_response(span<char const> message, error_code& ec) try
 
 	if (auto it = payload.find("answer"); it != payload.end())
 	{
-		json::object& payload_answer = it->value().as_object();
-		auto const& sdp = payload_answer["sdp"].as_string();
+		auto& payload_answer = it.value().get_ref<json::object_t&>();
+		auto const& sdp = payload_answer["sdp"].get_ref<std::string const&>();
 		if (sdp.size() > aux::RTC_MAX_SDP_SIZE)
 		{
 			ec = error_code(errors::invalid_tracker_response);
 			return "answer SDP too large";
 		}
-		auto id = utf8_latin1(payload["offer_id"].as_string());
-		auto pid = utf8_latin1(payload["peer_id"].as_string());
+		auto id = utf8_latin1(payload["offer_id"].get_ref<std::string const&>());
+		auto pid = utf8_latin1(payload["peer_id"].get_ref<std::string const&>());
 		if (id.size() != aux::RTC_OFFER_ID_LEN)
 		{
 			ec = error_code(errors::invalid_tracker_response);
@@ -662,7 +663,7 @@ parse_websocket_tracker_response(span<char const> message, error_code& ec) try
 
 	if (auto it = payload.find("failure reason"); it != payload.end())
 	{
-		auto const& reason = it->value().as_string();
+		auto const& reason = it->get_ref<std::string const&>();
 		response.failure_reason.assign(reason.data(), reason.size());
 	}
 
@@ -674,43 +675,33 @@ parse_websocket_tracker_response(span<char const> message, error_code& ec) try
 			// the intervals are 32 bit second counts that are added to the
 			// current time. Limit them to a week, to not overflow
 			resp.interval = seconds32{std::clamp(
-				it->value().as_int64(), std::int64_t(0), std::int64_t(7 * 24 * 60 * 60))};
+				it->get<std::int64_t>(), std::int64_t(0), std::int64_t(7 * 24 * 60 * 60))};
 		else
 			resp.interval = seconds32{120};
 
 		if (auto it = payload.find("min_interval"); it != payload.end())
 			resp.min_interval = seconds32{std::clamp(
-				it->value().as_int64(), std::int64_t(0), std::int64_t(7 * 24 * 60 * 60))};
+				it->get<std::int64_t>(), std::int64_t(0), std::int64_t(7 * 24 * 60 * 60))};
 		else
 			resp.min_interval = seconds32{60};
 
 		if (auto it = payload.find("complete"); it != payload.end())
-			resp.complete = int(it->value().as_int64());
+			resp.complete = int(it->get<std::int64_t>());
 		else
 			resp.complete = -1;
 
 		if (auto it = payload.find("incomplete"); it != payload.end())
-			resp.incomplete = int(it->value().as_int64());
+			resp.incomplete = int(it->get<std::int64_t>());
 		else
 			resp.incomplete = -1;
 
 		if (auto it = payload.find("downloaded"); it != payload.end())
-			resp.downloaded = int(it->value().as_int64());
+			resp.downloaded = int(it->get<std::int64_t>());
 		else
 			resp.downloaded = -1;
 	}
 
 	return response;
-}
-catch(boost::system::system_error const& e)
-{
-	ec = error_code(errors::invalid_tracker_response);
-	return e.code().message();
-}
-catch(std::system_error const& e)
-{
-	ec = error_code(errors::invalid_tracker_response);
-	return e.code().message();
 }
 catch(std::exception const& e)
 {
