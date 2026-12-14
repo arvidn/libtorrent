@@ -7,6 +7,7 @@ exclude: |
         LICENSE|
         docs/hunspell/.*|
         src/ed25519/.*|
+        deps/nlohmann-json/.*|
         include/libtorrent/aux_/route\.h|
         test/.*\.xml|
         test/ssl/.*\.pem

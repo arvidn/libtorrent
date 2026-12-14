@@ -803,6 +803,10 @@ DATACHANNEL = $(shell cd deps/libdatachannel && { git ls-files --recurse-submodu
   | grep -E "\.(c|cpp|h|hpp|cmake|in)$$|(^|/)(Jamfile|CMakeLists\.txt|LICENSE(\.[A-Za-z0-9]+)?|LICENSES/.*|COPYING|NOTICE|README(\.[A-Za-z0-9]+)?|CHANGES?(LOG)?(\.[A-Za-z0-9]+)?)$$" ; \
   git ls-files --recurse-submodules deps/libjuice/test ; } | sort -u)
 
+NLOHMANN_JSON = \
+  LICENSE.MIT \
+  include/nlohmann/json.hpp
+
 SIM_SOURCES = \
   Jamfile \
   create_torrent.cpp \
@@ -1239,6 +1243,7 @@ dist: FORCE
 	rsync -R $(addprefix deps/try_signal/,${TRY_SIGNAL}) libtorrent-rasterbar-${VERSION}
 	rsync -R $(addprefix deps/asio-gnutls/,${ASIO_GNUTLS}) libtorrent-rasterbar-${VERSION}
 	rsync -R $(addprefix deps/libdatachannel/,${DATACHANNEL}) libtorrent-rasterbar-${VERSION}
+	rsync -R $(addprefix deps/nlohmann-json/,${NLOHMANN_JSON}) libtorrent-rasterbar-${VERSION}
 	rsync -R $(addprefix simulation/libsimulator/,${LIBSIM_EXTRA}) libtorrent-rasterbar-${VERSION}
 	rsync -R $(addprefix simulation/libsimulator/test/,${LIBSIM_TESTS}) libtorrent-rasterbar-${VERSION}
 	rsync -R $(addprefix simulation/libsimulator/include/simulator/,${LIBSIM_HEADERS}) libtorrent-rasterbar-${VERSION}
