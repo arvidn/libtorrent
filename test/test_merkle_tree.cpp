@@ -766,6 +766,76 @@ TORRENT_TEST(add_hashes_full_tree_existing_valid_blocks_partial_piece)
 	}
 }
 
+// a piece whose block hashes are already verified must not be reported as
+// passed again: neither when a block-layer answer arrives a second time (a
+// second peer answering the same request, or the piece failing again and its
+// block hashes being requested once more), nor when its piece-layer hash
+// arrives again. The data on disk may no longer match the verified leaves.
+TORRENT_TEST(add_hashes_already_verified_piece_not_reported_again)
+{
+	int const blocks_per_piece = 4;
+	for (int piece_index : {0, 64, 5, 30})
+	{
+		aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+		int const first = piece_index * blocks_per_piece;
+		int const count = std::min(blocks_per_piece, num_blocks - first);
+		for (int i = first; i < first + count; ++i)
+		{
+			auto const set_ret = t.set_block(i, f[511 + i]);
+			TEST_CHECK(std::get<0>(set_ret) == aux::merkle_tree::set_block_result::unknown);
+		}
+
+		auto const proof = build_proof(f, 127 + piece_index);
+		for (int round = 0; round < 2; ++round)
+		{
+			auto const result = t.add_hashes(511 + first, pdiff(1)
+				, range(f, 511 + first, blocks_per_piece), proof);
+			TEST_CHECK(result);
+			if (!result) return;
+			TEST_EQUAL(result->failed.size(), 0);
+			TEST_EQUAL(result->passed.size(), std::size_t(round == 0 ? 1 : 0));
+			if (round == 0 && !result->passed.empty())
+				TEST_EQUAL(result->passed[0], piece_index_t(piece_index + 1));
+			TEST_CHECK(t.blocks_verified(first, count));
+		}
+
+		// the piece layer, with this piece's hash, arrives as well
+		auto const layer = t.add_hashes(127, pdiff(1), range(f, 127, 128)
+			, span<sha256_hash const>());
+		TEST_CHECK(layer);
+		if (!layer) return;
+		TEST_EQUAL(layer->failed.size(), 0);
+		TEST_EQUAL(layer->passed.size(), 0);
+	}
+}
+
+// the piece-layer counterpart: blocks hashed while the piece hash was
+// unknown pass when it arrives, but not when it arrives a second time
+TORRENT_TEST(add_hashes_piece_layer_twice_reports_passed_once)
+{
+	int const blocks_per_piece = 4;
+	for (int piece_index : {0, 64, 5, 30})
+	{
+		aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+		int const first = piece_index * blocks_per_piece;
+		int const count = std::min(blocks_per_piece, num_blocks - first);
+		for (int i = first; i < first + count; ++i)
+			t.set_block(i, f[511 + i]);
+
+		auto const proof = build_proof(f, 127 + piece_index);
+		for (int round = 0; round < 2; ++round)
+		{
+			auto const result = t.add_hashes(127 + piece_index, pdiff(1)
+				, range(f, 127 + piece_index, 1), proof);
+			TEST_CHECK(result);
+			if (!result) return;
+			TEST_EQUAL(result->failed.size(), 0);
+			TEST_EQUAL(result->passed.size(), std::size_t(round == 0 ? 1 : 0));
+			TEST_CHECK(t.blocks_verified(first, count));
+		}
+	}
+}
+
 TORRENT_TEST(set_block_full_block_layer)
 {
 	int const blocks_per_piece = 4;
