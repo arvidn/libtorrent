@@ -33,6 +33,10 @@ see LICENSE file.
 #include "libtorrent/aux_/session_impl.hpp"
 #include "libtorrent/aux_/escape_string.hpp" // for base32encode_i2p
 
+#include "libtorrent/aux_/disable_warnings_push.hpp"
+#include <boost/asio/read_until.hpp>
+#include "libtorrent/aux_/disable_warnings_pop.hpp"
+
 #include <cstring>
 #include <functional>
 #include <future>
