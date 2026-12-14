@@ -96,7 +96,8 @@ namespace libtorrent {
 	{
 		// the handlers may keep their owners alive
 		for (auto& nl : m_name_lookup)
-			post(m_io_service, [h = std::move(nl.second), ec] { h(ec, nullptr); });
+			for (auto& handler : nl.handlers)
+				post(m_io_service, [h = std::move(handler), ec] { h(ec, nullptr); });
 		m_name_lookup.clear();
 	}
 

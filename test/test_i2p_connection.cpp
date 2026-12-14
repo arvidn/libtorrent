@@ -23,12 +23,14 @@ see LICENSE file.
 #include "libtorrent/settings_pack.hpp"
 #include "libtorrent/alert_types.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 using namespace lt;
 using namespace std::chrono_literals;
@@ -128,6 +130,70 @@ TORRENT_TEST(close_aborts_queued_name_lookups)
 	run_to_completion(ios);
 	TEST_CHECK(r3->called);
 	TEST_EQUAL(r3->ec, error_code(errors::no_i2p_router));
+}
+
+// the name lookups waiting for the SAM session are limited, so they can't
+// grow without bound. Lookups of destinations introduced by peers may only use
+// part of the queue, the rest is left for trackers and the client. A lookup of
+// a name that's already queued doesn't take a new place in the queue
+TORRENT_TEST(name_lookup_queue_limit)
+{
+	io_context ios;
+
+	// a SAM bridge that never answers keeps the session connecting
+	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
+	tcp::socket sam_conn(ios);
+	bool accepted = false;
+	sam.async_accept(sam_conn, [&](error_code const& ec) { accepted = !ec; });
+
+	i2p_connection conn(ios);
+	conn.open(
+		"127.0.0.1", sam.local_endpoint().port(), i2p_session_options{}, [](error_code const&) {});
+
+	int const max_peer = i2p_connection::max_peer_introduced_name_lookup_queue;
+	int const max_all = i2p_connection::max_name_lookup_queue;
+
+	std::vector<std::shared_ptr<lookup_result>> peer_lookups;
+	for (int i = 0; i < max_peer + 1; ++i)
+	{
+		peer_lookups.push_back(std::make_shared<lookup_result>());
+		std::string const name = "peer" + std::to_string(i) + ".i2p";
+		conn.async_name_lookup(name.c_str(), record(peer_lookups.back()), true);
+	}
+	auto const duplicate = std::make_shared<lookup_result>();
+	conn.async_name_lookup("peer0.i2p", record(duplicate), true);
+
+	std::vector<std::shared_ptr<lookup_result>> lookups;
+	for (int i = max_peer; i < max_all + 1; ++i)
+	{
+		lookups.push_back(std::make_shared<lookup_result>());
+		std::string const name = "tracker" + std::to_string(i) + ".i2p";
+		conn.async_name_lookup(name.c_str(), record(lookups.back()));
+	}
+	TEST_EQUAL(conn.num_queued_name_lookups(), max_all);
+
+	run_until(ios, accepted);
+	ios.run_for(200ms);
+
+	auto const not_called = [](std::shared_ptr<lookup_result> const& r) { return !r->called; };
+	TEST_CHECK(std::all_of(peer_lookups.begin(), peer_lookups.end() - 1, not_called));
+	TEST_CHECK(peer_lookups.back()->called);
+	TEST_EQUAL(peer_lookups.back()->ec, error_code(boost::asio::error::no_buffer_space));
+	TEST_CHECK(!duplicate->called);
+	TEST_CHECK(std::all_of(lookups.begin(), lookups.end() - 1, not_called));
+	TEST_CHECK(lookups.back()->called);
+	TEST_EQUAL(lookups.back()->ec, error_code(boost::asio::error::no_buffer_space));
+
+	// the duplicate is answered along with the lookup it shares
+	error_code ec;
+	conn.close(ec);
+	sam_conn.close(ec);
+	run_to_completion(ios);
+	TEST_CHECK(duplicate->called);
+	TEST_EQUAL(duplicate->ec, error_code(boost::asio::error::operation_aborted));
+	TEST_EQUAL(peer_lookups.front()->ec, error_code(boost::asio::error::operation_aborted));
+	TEST_EQUAL(lookups.front()->ec, error_code(boost::asio::error::operation_aborted));
+	TEST_EQUAL(duplicate.use_count(), 1);
 }
 
 TORRENT_TEST(failed_sam_connect_aborts_queued_name_lookups)

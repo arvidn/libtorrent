@@ -4451,8 +4451,13 @@ bool trigger_announce(aux::session_interface& ses,
 		std::string destination = base32encode_i2p(dest);
 		destination += ".b32.i2p";
 
+		// destinations introduced by other peers must not starve the lookups
+		// of trackers and of peers added by the client
+		bool const peer_introduced = bool(source & peer_info::pex);
+
 		ADD_OUTSTANDING_ASYNC("torrent::on_i2p_resolve");
-		i2pconn.async_name_lookup(destination.c_str(),
+		i2pconn.async_name_lookup(
+			destination.c_str(),
 			[weak_self = weak_from_this(), source, flags](error_code const& ec, char const* d) {
 				auto const self = weak_self.lock();
 				if (!self)
@@ -4461,7 +4466,8 @@ bool trigger_announce(aux::session_interface& ses,
 					return;
 				}
 				self->torrent::on_i2p_resolve(ec, d, source, flags);
-			});
+			},
+			peer_introduced);
 	}
 
 	void torrent::on_i2p_resolve(
