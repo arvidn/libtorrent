@@ -174,6 +174,13 @@ struct utp_responder
 	std::vector<aux::socket_type> accepted;
 	udp::endpoint const ep{make_address_v4("10.0.0.1"), 6881};
 
+	// the remote end's clock is frozen at this time
+	static constexpr std::uint32_t peer_time = 1;
+
+	// echoed in timestamp_difference_microseconds. Like a well behaved peer,
+	// this is updated from every packet we receive, but tests may override it
+	std::uint32_t reply_micro = 0;
+
 	// returns the packets sent in response
 	std::vector<std::vector<char>> incoming(int const type,
 		std::uint16_t const conn_id,
@@ -185,14 +192,18 @@ struct utp_responder
 		h->type_ver = std::uint8_t((type << 4) | 1);
 		h->extension = 0;
 		h->connection_id = conn_id;
-		h->timestamp_microseconds = 1;
-		h->timestamp_difference_microseconds = 0;
+		h->timestamp_microseconds = peer_time;
+		h->timestamp_difference_microseconds = reply_micro;
 		h->wnd_size = 0x100000;
 		h->seq_nr = seq_nr;
 		h->ack_nr = ack_nr;
 		sent.clear();
 		sm.incoming_packet({}, ep, buf);
 		sm.socket_drained();
+		if (!sent.empty())
+			reply_micro = peer_time
+				- reinterpret_cast<aux::utp_header const*>(sent.back().data())
+					  ->timestamp_microseconds;
 		return std::move(sent);
 	}
 };
@@ -246,4 +257,78 @@ TORRENT_TEST(utp_unconfirmed_requires_exact_ack)
 	TEST_EQUAL(resp2.size(), 1);
 	if (resp2.size() == 1)
 		TEST_EQUAL(int(header(resp2[0]).ack_nr), int(std::uint16_t(syn_seq + 2)));
+}
+
+TORRENT_TEST(utp_unconfirmed_requires_timestamp_echo)
+{
+	utp_responder r;
+	std::uint16_t const syn_seq = 100;
+
+	// expected ack_nr, or -1
+	auto const syn = [&](std::uint16_t const conn_id) {
+		auto const syn_ack = r.incoming(aux::ST_SYN, conn_id, syn_seq, 0);
+		TEST_EQUAL(syn_ack.size(), 1);
+		if (syn_ack.size() != 1)
+			return -1;
+		return header(syn_ack[0]).seq_nr - 1;
+	};
+
+	auto const data = [&](std::uint16_t const conn_id, int const ack) {
+		return int(r.incoming(aux::ST_DATA,
+						std::uint16_t(conn_id + 1),
+						std::uint16_t(syn_seq + 1),
+						std::uint16_t(ack))
+					   .size());
+	};
+
+	// offsets to the correct echo, in microseconds. Positive means a larger
+	// round-trip time
+	std::vector<std::tuple<std::int64_t, bool>> const cases = {
+		{0, true},
+		{2'000'000, true},
+		{-50'000, true},
+		{-200'000, false},
+		{6'000'000, false},
+		{1'000'000'000, false},
+		{-1'000'000'000, false},
+	};
+
+	std::uint16_t conn_id = 1000;
+	for (auto const& [offset, valid] : cases)
+	{
+		conn_id += 2;
+		int const ack = syn(conn_id);
+		if (ack < 0)
+			continue;
+		std::uint32_t const correct = r.reply_micro;
+		r.reply_micro = std::uint32_t(correct + std::uint32_t(offset));
+		TEST_EQUAL(data(conn_id, ack), valid ? 1 : 0);
+		if (!valid)
+		{
+			// a failed echo doesn't abandon the connection
+			r.reply_micro = correct;
+			TEST_EQUAL(data(conn_id, ack), 1);
+		}
+	}
+
+	// a peer that hasn't received anything from us has no sample to echo
+	conn_id += 2;
+	int const ack = syn(conn_id);
+	if (ack < 0)
+		return;
+	std::uint32_t const correct = r.reply_micro;
+	r.reply_micro = 0;
+	TEST_EQUAL(data(conn_id, ack), 0);
+	r.reply_micro = correct;
+	TEST_EQUAL(data(conn_id, ack), 1);
+
+	// the echo is only checked until the connection is confirmed
+	r.reply_micro = 0;
+	TEST_EQUAL(r.incoming(aux::ST_DATA,
+					std::uint16_t(conn_id + 1),
+					std::uint16_t(syn_seq + 2),
+					std::uint16_t(ack))
+				   .size(),
+		1);
+	TEST_EQUAL(int(r.accepted.size()), int(cases.size()) + 1);
 }
