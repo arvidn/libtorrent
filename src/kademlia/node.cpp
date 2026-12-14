@@ -200,10 +200,7 @@ std::string node::generate_token(udp::endpoint const& addr
 void node::bootstrap(std::vector<udp::endpoint> const& nodes
 	, find_data::nodes_callback const& f)
 {
-	node_id target = m_id;
-	make_id_secret(target);
-
-	auto r = std::make_shared<dht::bootstrap>(*this, target, f);
+	auto r = std::make_shared<dht::bootstrap>(*this, m_id, f);
 	m_last_self_refresh = aux::time_now();
 
 #ifndef TORRENT_DISABLE_LOGGING
@@ -644,9 +641,7 @@ void node::tick()
 	time_point const now = aux::time_now();
 	if (m_last_self_refresh + minutes(10) < now && m_table.depth() < 4)
 	{
-		node_id target = m_id;
-		make_id_secret(target);
-		auto const r = std::make_shared<dht::bootstrap>(*this, target, std::bind(&nop));
+		auto const r = std::make_shared<dht::bootstrap>(*this, m_id, std::bind(&nop));
 		r->start();
 		m_last_self_refresh = now;
 		return;
@@ -675,7 +670,7 @@ void node::send_single_refresh(udp::endpoint const& ep, int const bucket
 	// TODO: 2 it would be nice to have a bias towards node-id prefixes that
 	// are missing in the bucket
 	node_id mask = generate_prefix_mask(bucket + 1);
-	node_id target = generate_secret_id() & ~mask;
+	node_id target = generate_random_id() & ~mask;
 	target |= m_id & mask;
 
 	// create a dummy traversal_algorithm

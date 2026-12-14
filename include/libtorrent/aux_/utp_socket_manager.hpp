@@ -133,16 +133,22 @@ namespace aux {
 		send_fun_t m_send_fun;
 		incoming_utp_callback_t m_cb;
 
-		// replace with a hash-map
-		using socket_map_t = std::multimap<std::uint16_t, std::unique_ptr<utp_socket_impl>>;
-		socket_map_t m_utp_sockets;
-
-		using socket_vector_t = std::vector<utp_socket_impl*>;
+		// utp_socket_impl's destructor releases its packets into m_packet_pool
+		// and unregisters from m_deferred_ack. Both must be declared before
+		// m_utp_sockets, to outlive it.
+		aux::packet_pool m_packet_pool;
 
 		// if this is set, it means this socket still needs to send an ACK. Once
 		// we exit the loop processing packets, or switch to processing packets
 		// for a different socket, issue the ACK packet and clear this.
 		utp_socket_impl* m_deferred_ack = nullptr;
+
+		// replace with a hash-map
+		using socket_map_t = std::multimap<std::uint16_t, std::unique_ptr<utp_socket_impl>>;
+		// must be declared after m_packet_pool and m_deferred_ack, see above
+		socket_map_t m_utp_sockets;
+
+		using socket_vector_t = std::vector<utp_socket_impl*>;
 
 		// storage used for saving cpu time on "push_back"
 		// by using already pre-allocated vector
@@ -178,8 +184,6 @@ namespace aux {
 		// this is  passed on to the instantiate connection
 		// if this is non-nullptr it will create SSL connections over uTP
 		void* m_ssl_context;
-
-		aux::packet_pool m_packet_pool;
 	};
 }
 }
