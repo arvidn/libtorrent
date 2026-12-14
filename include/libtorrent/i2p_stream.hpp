@@ -16,6 +16,7 @@ see LICENSE file.
 #if TORRENT_USE_I2P
 
 #include <list>
+#include <map>
 #include <string>
 #include <vector>
 #include <functional>
@@ -32,6 +33,8 @@ see LICENSE file.
 #include "libtorrent/aux_/random.hpp"
 #include "libtorrent/hex.hpp" // for to_hex
 #include "libtorrent/aux_/debug.hpp"
+#include "libtorrent/time.hpp"
+#include "libtorrent/aux_/time.hpp"
 #include "libtorrent/sha1_hash.hpp"
 #include "libtorrent/span.hpp"
 
@@ -571,6 +574,9 @@ public:
 			m_sam_socket->close(ignore);
 		}
 
+		// another SAM bridge may resolve names differently
+		m_lookup_cache.clear();
+
 		m_state = sam_connecting;
 
 		char tmp[20];
@@ -619,6 +625,9 @@ public:
 			});
 			return;
 		}
+		if (cached_name_lookup(std::string(name), handler))
+			return;
+
 		if (m_state == sam_idle && m_name_lookup.empty() && is_open())
 			do_name_lookup(name, std::move(handler));
 		else
@@ -664,20 +673,66 @@ private:
 	void abort_name_lookups(error_code const& ec);
 	void drop_session(error_code const& ec);
 
+	// the answer of the SAM bridge to a name lookup. All lookups share the SAM
+	// control socket and are made one at a time. Every torrent announcing to
+	// the same tracker looks up the same name, and a name that fails to resolve
+	// may take seconds to do so. Without remembering the answers, a single
+	// unreachable tracker of many torrents holds up every other lookup
+	struct name_lookup_entry
+	{
+		// the error the lookup failed with, if it did
+		error_code ec;
+		std::string destination;
+		time_point expires;
+	};
+
+	// how long the answer to a name lookup is kept. A name that failed to
+	// resolve may do so later, once its destination comes online
+	static constexpr minutes name_lookup_ttl{60};
+	static constexpr minutes failed_name_lookup_ttl{5};
+
+	// the names come from torrents, there's no telling how many there are
+	static constexpr std::size_t max_cached_name_lookups = 1024;
+
+	void cache_name_lookup(std::string const& name, error_code const& ec, std::string destination);
+
+	// if the answer to the lookup of this name is known, posts the handler
+	// with it and returns true. Otherwise the handler is left untouched
+	template <typename Handler>
+	bool cached_name_lookup(std::string const& name, Handler& handler)
+	{
+		auto const it = m_lookup_cache.find(name);
+		if (it == m_lookup_cache.end())
+			return false;
+		if (it->second.expires <= aux::time_now())
+		{
+			m_lookup_cache.erase(it);
+			return false;
+		}
+		post(m_io_service,
+			[h = std::move(handler), ec = it->second.ec, dest = it->second.destination]() mutable {
+				h(ec, ec ? nullptr : dest.c_str());
+			});
+		return true;
+	}
+
 	template <typename Handler>
 	void do_name_lookup(std::string const& name, Handler handler)
 	{
 		TORRENT_ASSERT(m_state == sam_idle);
 		m_state = sam_name_lookup;
 		m_sam_socket->set_name_lookup(name.c_str());
-		m_sam_socket->send_name_lookup(aux::wrap_allocator(
-			[this,s=m_sam_socket](error_code const& ec, Handler hn) {
-				on_name_lookup(ec, s, std::move(hn));
-			}, std::move(handler)));
+		m_sam_socket->send_name_lookup(
+			aux::wrap_allocator([this, s = m_sam_socket, name](error_code const& ec,
+									Handler hn) { on_name_lookup(ec, s, name, std::move(hn)); },
+				std::move(handler)));
 	}
 
 	template <typename Handler>
-	void on_name_lookup(error_code const& ec, std::shared_ptr<i2p_stream> const& s, Handler handler)
+	void on_name_lookup(error_code const& ec,
+		std::shared_ptr<i2p_stream> const& s,
+		std::string const& lookup,
+		Handler handler)
 	{
 		// this SAM session was closed or replaced
 		if (s != m_sam_socket)
@@ -694,6 +749,12 @@ private:
 		// queued lookups
 		if (ec && !s->is_open())
 			drop_session(ec);
+		// failing to resolve the name is an answer too, whatever the reason.
+		// Asking again right away would most likely fail the same way, after
+		// holding up the other lookups just as long. Our own destination is
+		// kept elsewhere
+		else if (lookup != "ME")
+			cache_name_lookup(lookup, ec, ec ? std::string() : name);
 
 		if (ec)
 			handler(ec, nullptr);
@@ -702,14 +763,22 @@ private:
 
 		// the handler may have dropped the session, failing the queued lookups
 		// with its error, or started a lookup of its own
-		if (s != m_sam_socket || m_state != sam_idle || m_name_lookup.empty())
+		if (s != m_sam_socket || m_state != sam_idle)
 			return;
 
 		// do_name_lookup() may complete synchronously and re-enter, the entry
 		// must not be left in the queue
-		auto nl = std::move(m_name_lookup.front());
-		m_name_lookup.pop_front();
-		do_name_lookup(nl.first, std::move(nl.second));
+		while (!m_name_lookup.empty())
+		{
+			auto nl = std::move(m_name_lookup.front());
+			m_name_lookup.pop_front();
+			// queued lookups of a name that was just answered don't need
+			// another round trip
+			if (cached_name_lookup(nl.first, nl.second))
+				continue;
+			do_name_lookup(nl.first, std::move(nl.second));
+			return;
+		}
 	}
 
 
@@ -748,6 +817,8 @@ private:
 	std::string m_session_id;
 
 	std::list<std::pair<std::string, name_lookup_handler>> m_name_lookup;
+	// the answers of the current SAM session to name lookups
+	std::map<std::string, name_lookup_entry> m_lookup_cache;
 
 	enum state_t
 	{
