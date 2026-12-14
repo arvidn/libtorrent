@@ -365,8 +365,8 @@ TORRENT_EXPORT void assert_print(char const* fmt, ...)
 #endif
 }
 
-// we deliberately don't want asserts to be marked as no-return, since that
-// would trigger warnings in debug builds of any code coming after the assert
+// assert_fail() is deliberately not no-return under clang, see
+// TORRENT_ASSERT_FAIL_NORETURN
 #ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmissing-noreturn"

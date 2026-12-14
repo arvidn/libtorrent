@@ -42,6 +42,8 @@ see LICENSE file.
 #include "simulator/utils.hpp"
 #include "simulator/queue.hpp"
 
+using namespace std::chrono_literals;
+
 // a dummy SHA-1 hash: `fill` repeated to fill all 20 bytes
 lt::sha1_hash dummy_sha1(char const fill = 'a')
 {
@@ -578,7 +580,7 @@ TORRENT_TEST(piece_while_checking_is_discarded)
 		// the peer's piece data has arrived
 		test_disk()
 			.set_files(existing_files_mode::partial_valid)
-			.set_slow_hash(lt::piece_index_t{0}, lt::seconds(10)));
+			.set_slow_hash(lt::piece_index_t{0}, 10s));
 
 	TEST_CHECK(metadata_received);
 	TEST_CHECK(checked);
@@ -626,7 +628,7 @@ TORRENT_TEST(time_critical_request_while_checking)
 		// second_tick()s, which is when time-critical pieces are requested
 		test_disk()
 			.set_files(existing_files_mode::partial_valid)
-			.set_slow_hash(lt::piece_index_t{0}, lt::seconds(10)));
+			.set_slow_hash(lt::piece_index_t{0}, 10s));
 
 	TEST_CHECK(checked);
 	TEST_CHECK(!requested_while_checking);

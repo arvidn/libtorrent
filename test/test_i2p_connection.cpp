@@ -615,7 +615,7 @@ TORRENT_TEST(accept_after_sam_bridge_restart)
 		auto const* la = alert_cast<listen_failed_alert>(a);
 		return la && la->socket_type == socket_type_t::i2p && la->op == operation_t::sock_accept;
 	};
-	TEST_CHECK(wait_for_alert(ses, "ses", accept_failed, seconds(10)));
+	TEST_CHECK(wait_for_alert(ses, "ses", accept_failed, 10s));
 
 	// the router is back, the application reconnects the session
 	settings_pack p;
