@@ -155,6 +155,12 @@ static void test_webtorrent_transfer(bool const use_metadata_transfer)
 		if (tor2.status().is_seeding) break;
 	}
 
+	// the transfer may complete while the alerts popped in the last iteration
+	// are printed. Both peer_connect_alerts are posted before any payload is
+	// sent, so they are queued by now
+	print_alerts(ses1, "ses1", false, false, check_socket_type);
+	print_alerts(ses2, "ses2", false, false, check_socket_type);
+
 	TEST_CHECK(tor2.status().is_seeding);
 	// one peer_connect_alert from each session's point of view
 	TEST_CHECK(rtc_connects == 2);
