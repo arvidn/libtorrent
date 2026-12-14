@@ -161,7 +161,8 @@ namespace {
 #endif
 #endif // TORRENT_USE_OPENSSL
 
-#if defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX
+#if defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX \
+	&& !defined TORRENT_BUILD_SIMULATOR
 namespace {
 
 enum class trust_result
@@ -246,7 +247,7 @@ trust_result ssl_trust_result(SecCertificateRef cert)
 	return result;
 }
 }
-#endif // TORRENT_USE_OPENSSL && __APPLE__ && TARGET_OS_OSX
+#endif // TORRENT_USE_OPENSSL && __APPLE__ && TARGET_OS_OSX && !TORRENT_BUILD_SIMULATOR
 
 #ifdef TORRENT_WINDOWS
 // for ERROR_SEM_TIMEOUT
