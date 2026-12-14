@@ -31,6 +31,7 @@ see LICENSE file.
 #include "libtorrent/aux_/peer_connection.hpp"
 #include "libtorrent/aux_/torrent_peer.hpp"
 #include "libtorrent/aux_/session_impl.hpp"
+#include "libtorrent/aux_/escape_string.hpp" // for base32encode_i2p
 
 #include <cstring>
 #include <functional>
@@ -40,6 +41,7 @@ see LICENSE file.
 #include <cstdarg>
 #include <cstdio> // for vsnprintf
 #include <limits>
+#include <memory>
 
 using namespace lt;
 using namespace std::placeholders;
@@ -291,7 +293,8 @@ void send_bitfield(tcp::socket& s, char const* bits)
 	if (ec) TEST_ERROR(ec.message());
 }
 
-void do_handshake(tcp::socket& s, info_hash_t const& ih, char* buffer)
+// i2p peers don't advertise DHT support
+void do_handshake(tcp::socket& s, info_hash_t const& ih, char* buffer, bool const i2p = false)
 {
 	char handshake[] = "\x13" "BitTorrent protocol\0\0\0\0\0\x10\0\x04"
 		"                    " // space for info-hash
@@ -331,7 +334,7 @@ void do_handshake(tcp::socket& s, info_hash_t const& ih, char* buffer)
 	// check for DHT support
 	bool const dht_support = (extensions[7] & 0x1) != 0;
 #ifndef TORRENT_DISABLE_DHT
-	TEST_CHECK(dht_support == true);
+	TEST_CHECK(dht_support == !i2p);
 #else
 	TEST_CHECK(dht_support == false);
 #endif
@@ -1687,137 +1690,276 @@ std::string i2p_dest(int const i)
 	return ret;
 }
 
-} // anonymous namespace
-
-// the number of peers we accept from a single i2p_pex message is limited by
-// max_pex_peers. Every peer in the message causes a name lookup with the SAM
-// bridge, before it's added to the peer list. To have an i2p peer connection,
-// this test plays the role of the SAM bridge as well as the peer.
-TORRENT_TEST(i2p_pex_max_peers)
+// the destination hash number i, as it's sent in i2p_pex messages
+sha256_hash pex_peer(int const i)
 {
-	using namespace lt::aux;
+	sha256_hash ret;
+	char* ptr = ret.data();
+	aux::write_uint32(i, ptr);
+	return ret;
+}
+
+// the name we look up for pex_peer(i)
+std::string pex_name(int const i) { return base32encode_i2p(pex_peer(i)) + ".b32.i2p"; }
+
+// plays the role of the SAM bridge and of an i2p peer connected to the session
+// through it, to send i2p_pex messages and to see the name lookups they cause
+struct i2p_pex_peer
+{
+	explicit i2p_pex_peer(int const max_pex_peers)
+	{
+		settings_pack sett = settings();
+		sett.set_str(settings_pack::listen_interfaces, test_listen_interface());
+		sett.set_bool(settings_pack::enable_upnp, false);
+		sett.set_bool(settings_pack::enable_natpmp, false);
+		sett.set_bool(settings_pack::enable_lsd, false);
+		sett.set_bool(settings_pack::enable_dht, false);
+		sett.set_int(settings_pack::in_enc_policy, settings_pack::pe_disabled);
+		sett.set_int(settings_pack::out_enc_policy, settings_pack::pe_disabled);
+		sett.set_str(settings_pack::i2p_hostname, "127.0.0.1");
+		sett.set_int(settings_pack::i2p_port, sam.local_endpoint().port());
+		sett.set_int(settings_pack::max_pex_peers, max_pex_peers);
+		ses = std::make_unique<lt::session>(sett);
+
+		error_code ec;
+		remove(combine_path("tmp1_fast", "temporary").c_str(), ec);
+		add_torrent_params p = ::create_torrent(nullptr);
+		info_hash_t const ih = p.ti->info_hashes();
+		p.flags &= ~torrent_flags::paused;
+		p.flags &= ~torrent_flags::auto_managed;
+		p.flags |= torrent_flags::i2p_torrent;
+		p.save_path = "tmp1_fast";
+		th = ses->add_torrent(p);
+
+		// the first connection is the SAM session
+		sam.accept(ctrl);
+		TEST_CHECK(read_sam_line(ctrl).substr(0, 5) == "HELLO");
+		write_sam_line(ctrl, "HELLO REPLY RESULT=OK VERSION=3.1\n");
+		TEST_CHECK(read_sam_line(ctrl).substr(0, 14) == "SESSION CREATE");
+		write_sam_line(ctrl, "SESSION STATUS RESULT=OK DESTINATION=" + i2p_dest(0) + "\n");
+		TEST_CHECK(read_sam_line(ctrl).substr(0, 13) == "NAMING LOOKUP");
+		write_sam_line(ctrl, "NAMING REPLY RESULT=OK NAME=ME VALUE=" + i2p_dest(0) + "\n");
+
+		// the second connection is waiting for an incoming peer. The SAM
+		// bridge sends the destination of the peer, from there on it's the
+		// peer connection
+		sam.accept(s);
+		TEST_CHECK(read_sam_line(s).substr(0, 5) == "HELLO");
+		write_sam_line(s, "HELLO REPLY RESULT=OK VERSION=3.1\n");
+		TEST_CHECK(read_sam_line(s).substr(0, 13) == "STREAM ACCEPT");
+		write_sam_line(s, "STREAM STATUS RESULT=OK\n");
+		write_sam_line(s, i2p_dest(1) + "\n");
+
+		do_handshake(s, ih, recv_buffer, true);
+		print_session_log(*ses);
+		send_have_none(s);
+
+		entry extensions;
+		extensions["m"]["ut_metadata"] = 1;
+		extensions["m"]["i2p_pex"] = 2;
+		send_extension_handshake(s, extensions);
+		extensions = read_extension_handshake(s, recv_buffer);
+		ut_metadata = int(extensions["m"]["ut_metadata"].integer());
+		i2p_pex = int(extensions["m"]["i2p_pex"].integer());
+		TEST_CHECK(i2p_pex != 0);
+	}
+
+	// sends an i2p_pex message with the destinations pex_peer(i) for the
+	// numbers in added and dropped, and waits for it to be handled
+	void send_pex(std::vector<int> const& added, std::vector<int> const& dropped)
+	{
+		std::string a;
+		for (int const i : added)
+		{
+			sha256_hash const h = pex_peer(i);
+			a.append(h.data(), h.size());
+		}
+		std::string d;
+		for (int const i : dropped)
+		{
+			sha256_hash const h = pex_peer(i);
+			d.append(h.data(), h.size());
+		}
+		entry pex;
+		pex["added"] = a;
+		pex["dropped"] = d;
+		std::vector<char> buf(6);
+		bencode(std::back_inserter(buf), pex);
+		char* ptr = buf.data();
+		aux::write_uint32(int(buf.size()) - 4, ptr);
+		aux::write_uint8(20, ptr);
+		aux::write_uint8(i2p_pex, ptr);
+		log("==> i2p_pex [ added: %d dropped: %d ]", int(added.size()), int(dropped.size()));
+		error_code ec;
+		boost::asio::write(s, boost::asio::buffer(buf), ec);
+		if (ec)
+			TEST_ERROR(ec.message());
+
+		// request a metadata piece. Once we have the response, we know the
+		// pex message has been handled
+		send_ut_metadata_msg(s, ut_metadata, 0, 0);
+		read_ut_metadata_msg(s, recv_buffer);
+		print_session_log(*ses);
+	}
+
+	// waits for the next name lookup, for at most timeout, and answers it.
+	// Returns the name that was looked up, or an empty string if there was
+	// none
+	std::string answer_lookup(lt::time_duration const timeout)
+	{
+		std::string line;
+		bool done = false;
+		error_code ec;
+		boost::asio::async_read_until(
+			ctrl, boost::asio::dynamic_buffer(line), '\n', [&](error_code const& e, std::size_t) {
+				done = true;
+				ec = e;
+			});
+		ios.restart();
+		ios.run_for(timeout);
+		if (!done)
+		{
+			ctrl.cancel(ec);
+			ios.restart();
+			ios.run();
+			return {};
+		}
+		if (ec)
+		{
+			TEST_ERROR(ec.message());
+			return {};
+		}
+		std::string const prefix = "NAMING LOOKUP NAME=";
+		TEST_CHECK(line.substr(0, prefix.size()) == prefix);
+		std::string const name = line.substr(prefix.size(), line.size() - prefix.size() - 1);
+		write_sam_line(
+			ctrl, "NAMING REPLY RESULT=OK NAME=" + name + " VALUE=" + i2p_dest(next_dest++) + "\n");
+		log("<== NAMING LOOKUP %s", name.c_str());
+		return name;
+	}
+
+	// answers name lookups until there's no new one for longer than the
+	// i2p_pex plugin may take to make the next one. Returns the names
+	std::vector<std::string> answer_lookups()
+	{
+		std::vector<std::string> ret;
+		for (;;)
+		{
+			std::string name = answer_lookup(lt::milliseconds(2500));
+			if (name.empty())
+				break;
+			ret.push_back(std::move(name));
+		}
+		print_session_log(*ses);
+		return ret;
+	}
 
 	io_context ios;
-	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0));
-
-	settings_pack sett = settings();
-	sett.set_str(settings_pack::listen_interfaces, test_listen_interface());
-	sett.set_bool(settings_pack::enable_upnp, false);
-	sett.set_bool(settings_pack::enable_natpmp, false);
-	sett.set_bool(settings_pack::enable_lsd, false);
-	sett.set_bool(settings_pack::enable_dht, false);
-	sett.set_int(settings_pack::in_enc_policy, settings_pack::pe_disabled);
-	sett.set_int(settings_pack::out_enc_policy, settings_pack::pe_disabled);
-	sett.set_str(settings_pack::i2p_hostname, "127.0.0.1");
-	sett.set_int(settings_pack::i2p_port, sam.local_endpoint().port());
-	int const max_pex_peers = sett.get_int(settings_pack::max_pex_peers);
-	lt::session ses(sett);
-
-	error_code ec;
-	remove(combine_path("tmp1_fast", "temporary").c_str(), ec);
-	add_torrent_params p = ::create_torrent(nullptr);
-	info_hash_t const ih = p.ti->info_hashes();
-	p.flags &= ~torrent_flags::paused;
-	p.flags &= ~torrent_flags::auto_managed;
-	p.flags |= torrent_flags::i2p_torrent;
-	p.save_path = "tmp1_fast";
-	torrent_handle th = ses.add_torrent(p);
-
-	// the first connection is the SAM session
-	tcp::socket ctrl(ios);
-	sam.accept(ctrl);
-	TEST_CHECK(read_sam_line(ctrl).substr(0, 5) == "HELLO");
-	write_sam_line(ctrl, "HELLO REPLY RESULT=OK VERSION=3.1\n");
-	TEST_CHECK(read_sam_line(ctrl).substr(0, 14) == "SESSION CREATE");
-	write_sam_line(ctrl, "SESSION STATUS RESULT=OK DESTINATION=" + i2p_dest(0) + "\n");
-	TEST_CHECK(read_sam_line(ctrl).substr(0, 13) == "NAMING LOOKUP");
-	write_sam_line(ctrl, "NAMING REPLY RESULT=OK NAME=ME VALUE=" + i2p_dest(0) + "\n");
-
-	// the second connection is waiting for an incoming peer. The SAM bridge
-	// sends the destination of the peer, from there on it's the peer
-	// connection
-	tcp::socket s(ios);
-	sam.accept(s);
-	TEST_CHECK(read_sam_line(s).substr(0, 5) == "HELLO");
-	write_sam_line(s, "HELLO REPLY RESULT=OK VERSION=3.1\n");
-	TEST_CHECK(read_sam_line(s).substr(0, 13) == "STREAM ACCEPT");
-	write_sam_line(s, "STREAM STATUS RESULT=OK\n");
-	write_sam_line(s, i2p_dest(1) + "\n");
-
+	tcp::acceptor sam{ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0)};
+	tcp::socket ctrl{ios};
+	tcp::socket s{ios};
+	std::unique_ptr<lt::session> ses;
+	torrent_handle th;
+	int ut_metadata = 0;
+	int i2p_pex = 0;
+	int next_dest = 2;
 	char recv_buffer[1000];
-	do_handshake(s, ih, recv_buffer);
-	print_session_log(ses);
-	send_have_none(s);
+};
 
-	entry extensions;
-	extensions["m"]["ut_metadata"] = 1;
-	extensions["m"]["i2p_pex"] = 2;
-	send_extension_handshake(s, extensions);
-	extensions = read_extension_handshake(s, recv_buffer);
-	int const ut_metadata = int(extensions["m"]["ut_metadata"].integer());
-	int const i2p_pex = int(extensions["m"]["i2p_pex"].integer());
-	TEST_CHECK(i2p_pex != 0);
+std::vector<std::string> pex_names(std::vector<int> const& peers)
+{
+	std::vector<std::string> ret;
+	for (int const i : peers)
+		ret.push_back(pex_name(i));
+	return ret;
+}
+
+} // anonymous namespace
+
+// the number of peers we accept from an i2p_pex message is limited by
+// max_pex_peers. Every peer in the message causes a name lookup with the SAM
+// bridge, before it's added to the peer list. The lookups are spread out over
+// time, rather than all queued at once.
+TORRENT_TEST(i2p_pex_max_peers)
+{
+	int const max_pex_peers = 4;
+	i2p_pex_peer p(max_pex_peers);
 
 	// introduce a lot more peers than max_pex_peers
-	int const num_peers = max_pex_peers * 20;
-	std::string added;
-	for (int i = 0; i < num_peers; ++i)
+	std::vector<int> added;
+	for (int i = 0; i < max_pex_peers * 20; ++i)
+		added.push_back(i + 1);
+	p.send_pex(added, {});
+
+	std::vector<time_point> lookup_times;
+	std::vector<std::string> names;
+	for (;;)
 	{
-		char destination[32];
-		std::memset(destination, 0, sizeof(destination));
-		char* ptr = destination;
-		write_uint32(i + 1, ptr);
-		added.append(destination, sizeof(destination));
+		std::string name = p.answer_lookup(lt::milliseconds(2500));
+		if (name.empty())
+			break;
+		lookup_times.push_back(clock_type::now());
+		names.push_back(std::move(name));
 	}
-	entry pex;
-	pex["added"] = added;
-	std::vector<char> buf(6);
-	bencode(std::back_inserter(buf), pex);
-	char* ptr = buf.data();
-	write_uint32(int(buf.size()) - 4, ptr);
-	write_uint8(20, ptr);
-	write_uint8(i2p_pex, ptr);
-	log("==> i2p_pex [ added: %d ]", num_peers);
-	boost::asio::write(s, boost::asio::buffer(buf), ec);
-	if (ec)
-		TEST_ERROR(ec.message());
+	print_session_log(*p.ses);
+	TEST_CHECK(names == pex_names({1, 2, 3, 4}));
 
-	// request a metadata piece. Once we have the response, we know the pex
-	// message has been handled
-	send_ut_metadata_msg(s, ut_metadata, 0, 0);
-	read_ut_metadata_msg(s, recv_buffer);
-	print_session_log(ses);
-
-	// the name lookups are made one at a time
-	for (int i = 0; i < max_pex_peers; ++i)
+	// the name lookups are made one per second, not in a burst
+	TEST_EQUAL(int(lookup_times.size()), max_pex_peers);
+	if (lookup_times.size() > 1)
 	{
-		TEST_CHECK(read_sam_line(ctrl).substr(0, 13) == "NAMING LOOKUP");
-		write_sam_line(ctrl, "NAMING REPLY RESULT=OK NAME=x VALUE=" + i2p_dest(i + 2) + "\n");
+		TEST_CHECK(lookup_times.back() - lookup_times.front()
+			>= lt::milliseconds(500) * (max_pex_peers - 1));
 	}
-
-	// there should not be any more name lookups
-	bool another_lookup = false;
-	char c;
-	boost::asio::async_read(ctrl,
-		boost::asio::buffer(&c, 1),
-		[&](error_code const& e, std::size_t) { another_lookup = !e; });
-	ios.restart();
-	ios.run_for(std::chrono::milliseconds(500));
-	TEST_CHECK(!another_lookup);
-	ctrl.cancel(ec);
-	ios.restart();
-	ios.poll();
 
 	// the peer list also contains the peer we're connected to
 	int list_peers = 0;
 	for (int i = 0; i < 50; ++i)
 	{
-		list_peers = th.status().list_peers;
+		list_peers = p.th.status().list_peers;
 		if (list_peers > max_pex_peers)
 			break;
 		std::this_thread::sleep_for(lt::milliseconds(100));
 	}
-	print_session_log(ses);
+	print_session_log(*p.ses);
 	TEST_EQUAL(list_peers, max_pex_peers + 1);
+}
+
+// once a peer has introduced max_pex_peers destinations, it can't introduce
+// more until it drops some of them
+TORRENT_TEST(i2p_pex_dropped_frees_slots)
+{
+	i2p_pex_peer p(4);
+
+	p.send_pex({1, 2, 3, 4}, {});
+	TEST_CHECK(p.answer_lookups() == pex_names({1, 2, 3, 4}));
+
+	p.send_pex({5, 6}, {});
+	TEST_CHECK(p.answer_lookups().empty());
+
+	p.send_pex({5, 6}, {1, 2});
+	TEST_CHECK(p.answer_lookups() == pex_names({5, 6}));
+}
+
+// a destination that is dropped before it was looked up is never looked up
+TORRENT_TEST(i2p_pex_dropped_before_lookup)
+{
+	i2p_pex_peer p(4);
+
+	p.send_pex({1, 2, 3, 4}, {});
+	p.send_pex({}, {3, 4});
+	TEST_CHECK(p.answer_lookups() == pex_names({1, 2}));
+}
+
+// a destination introduced more than once is only looked up once
+TORRENT_TEST(i2p_pex_duplicates)
+{
+	i2p_pex_peer p(4);
+
+	p.send_pex({1, 1, 2, 2, 3}, {});
+	TEST_CHECK(p.answer_lookups() == pex_names({1, 2, 3}));
+
+	p.send_pex({1, 2}, {});
+	TEST_CHECK(p.answer_lookups().empty());
 }
 #endif // TORRENT_USE_I2P
