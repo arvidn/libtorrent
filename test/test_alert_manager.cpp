@@ -18,9 +18,8 @@ see LICENSE file.
 #include "libtorrent/extensions.hpp"
 #include "setup_transfer.hpp"
 
-#include <condition_variable>
+#include <atomic>
 #include <functional>
-#include <mutex>
 #include <thread>
 
 using namespace lt;
@@ -199,65 +198,60 @@ TORRENT_TEST(extensions)
 #ifndef TORRENT_DISABLE_EXTENSIONS
 namespace {
 
-std::mutex handshake_mutex;
-std::condition_variable handshake_cond;
-bool in_callback = false;
-bool extension_added = false;
-bool added_during_callback = false;
+std::atomic<int> concurrent_plugin_alerts{0};
+std::atomic<bool> posting{false};
+std::atomic<bool> stop_posting{false};
 
-// stays inside on_alert() long enough for another thread to try to add a
-// second plugin while the alert manager's mutex is held
-struct blocking_plugin : lt::plugin
+struct counting_plugin : lt::plugin
 {
 	void on_alert(alert const*) override
 	{
-		{
-			std::lock_guard<std::mutex> l(handshake_mutex);
-			in_callback = true;
-		}
-		handshake_cond.notify_all();
-
-		std::unique_lock<std::mutex> l(handshake_mutex);
-		handshake_cond.wait_for(l, lt::seconds(1), [] { return extension_added; });
-		added_during_callback = extension_added;
+		concurrent_plugin_alerts.fetch_add(1, std::memory_order_relaxed);
 	}
 };
+
+// posting and popping alerts both make the alert manager walk its extension
+// list, with its mutex held, on this thread
+void post_and_pop(aux::alert_manager* mgr)
+{
+	std::vector<alert*> alerts;
+	while (!stop_posting.load(std::memory_order_relaxed))
+	{
+		mgr->emplace_alert<add_torrent_alert>(torrent_handle(), add_torrent_params(), error_code());
+		mgr->get_all(alerts);
+		posting.store(true, std::memory_order_relaxed);
+	}
+}
 
 } // anonymous namespace
 #endif
 
-// the alert manager holds its mutex across the extensions' on_alert() calls,
-// so add_extension() must take it too, or it splices a node into the list
-// another thread is walking
-TORRENT_TEST(add_extension_mutex)
+// maybe_notify() walks m_ses_extensions with m_mutex held, on whichever thread
+// posted or popped the alert, so add_extension() has to take that mutex too.
+// Without it we append to a list another thread is iterating, which
+// thread-sanitizer reports as a data race
+TORRENT_TEST(add_extension_while_posting)
 {
 #ifndef TORRENT_DISABLE_EXTENSIONS
 	aux::alert_manager mgr(100, alert_category::all);
-	mgr.add_extension(std::make_shared<blocking_plugin>());
 
-	std::thread adder([&mgr] {
-		{
-			std::unique_lock<std::mutex> l(handshake_mutex);
-			handshake_cond.wait(l, [] { return in_callback; });
-		}
+	std::thread alert_thread(&post_and_pop, &mgr);
 
-		// this blocks until the plugin callback above has returned and the
-		// alert manager's mutex is free again
-		mgr.add_extension(std::make_shared<test_plugin>(0));
+	// wait for the other thread to be in its loop, so the two actually overlap
+	while (!posting.load(std::memory_order_relaxed))
+		std::this_thread::yield();
 
-		{
-			std::lock_guard<std::mutex> l(handshake_mutex);
-			extension_added = true;
-		}
-		handshake_cond.notify_all();
-	});
+	int const num_plugins = 100;
+	for (int i = 0; i < num_plugins; ++i)
+		mgr.add_extension(std::make_shared<counting_plugin>());
 
+	stop_posting.store(true, std::memory_order_relaxed);
+	alert_thread.join();
+
+	// every plugin we added ended up in the list, and they all see this alert
+	concurrent_plugin_alerts.store(0, std::memory_order_relaxed);
 	mgr.emplace_alert<add_torrent_alert>(torrent_handle(), add_torrent_params(), error_code());
-	adder.join();
-
-	// this does not depend on how the two threads are scheduled. The flag can
-	// only be set if add_extension() completed while the mutex was held
-	TEST_EQUAL(added_during_callback, false);
+	TEST_EQUAL(concurrent_plugin_alerts.load(std::memory_order_relaxed), num_plugins);
 #endif
 }
 
