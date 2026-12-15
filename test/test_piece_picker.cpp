@@ -904,6 +904,18 @@ TORRENT_TEST(random_picking_downloading_piece_prefer_contiguous)
 		|| picked.front() == piece_block(3_piece, 3));
 }
 
+TORRENT_TEST(random_picking_prefer_contiguous_overshoot)
+{
+	// random picking with a prefer-contiguous count that isn't a multiple of
+	// blocks per piece, so expanding to whole pieces picks more contiguous
+	// blocks than preferred. The pick should still stop at the requested
+	// number of blocks
+	auto const p = setup_picker("1111111", "       ", "", "");
+	auto const picked = pick_pieces(
+		p, "*******", 2 * blocks_per_piece + 1, blocks_per_piece + 1, nullptr, {}, empty_vector);
+	TEST_EQUAL(int(picked.size()), 2 * blocks_per_piece + 1);
+}
+
 TORRENT_TEST(prefer_contiguous_no_duplicates)
 {
 	// this exercises the case where we expand a piece that we selected (since

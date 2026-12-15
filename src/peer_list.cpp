@@ -280,9 +280,7 @@ namespace libtorrent::aux {
 		TORRENT_ASSERT(m_locked_peer != p);
 
 		auto const range = std::equal_range(m_peers.begin(), m_peers.end(), p, peer_address_compare{});
-		auto const iter = std::find_if(range.first, range.second, [&](torrent_peer const* needle) {
-			return torrent_peer_equal(needle, p);
-		});
+		auto const iter = std::find(range.first, range.second, p);
 		if (iter == range.second) return;
 		erase_peer(iter, state);
 	}

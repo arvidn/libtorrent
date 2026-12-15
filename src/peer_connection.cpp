@@ -51,7 +51,6 @@ see LICENSE file.
 #include "libtorrent/performance_counters.hpp" // for counters
 #include "libtorrent/aux_/alert_manager.hpp" // for alert_manager
 #include "libtorrent/ip_filter.hpp"
-#include "libtorrent/kademlia/node_id.hpp"
 #include "libtorrent/close_reason.hpp"
 #include "libtorrent/aux_/has_block.hpp"
 #include "libtorrent/aux_/time.hpp"
@@ -1333,19 +1332,6 @@ namespace {
 			}
 #endif
 
-#ifndef TORRENT_DISABLE_DHT
-			ih.for_each([&](sha1_hash const& e, protocol_version)
-			{
-				if (dht::verify_secret_id(e))
-				{
-					// this means the hash was generated from our generate_secret_id()
-					// as part of DHT traffic. The fact that we got an incoming
-					// connection on this info-hash, means the other end, making this
-					// connection fished it out of the DHT chatter. That's suspicious.
-					m_ses.ban_ip(m_remote.address());
-				}
-			});
-#endif
 			disconnect(errors::invalid_info_hash, operation_t::bittorrent, failure);
 			return;
 		}

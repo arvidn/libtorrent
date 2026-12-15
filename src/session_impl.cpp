@@ -2811,6 +2811,10 @@ retry:
 	void session_impl::on_i2p_accept(error_code const& e)
 	{
 		COMPLETE_ASYNC("session_impl::on_i2p_accept");
+		// whatever the outcome, this accept is done. A socket left behind would
+		// keep open_new_incoming_i2p_connection() from ever accepting again,
+		// not even on a new SAM session
+		auto reset_socket = aux::scope_end([&] { m_i2p_listen_socket.reset(); });
 		if (e == boost::asio::error::operation_aborted) return;
 		if (e)
 		{
@@ -2841,6 +2845,8 @@ retry:
 			incoming_connection(std::move(*m_i2p_listen_socket));
 		}
 		m_i2p_listen_socket.reset();
+		// don't reset the socket the next accept is about to use
+		reset_socket.disarm();
 		open_new_incoming_i2p_connection();
 	}
 

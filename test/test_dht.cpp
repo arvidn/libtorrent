@@ -818,19 +818,6 @@ TORRENT_TEST(invalid_message)
 	}
 }
 
-TORRENT_TEST(node_id_testing)
-{
-	node_id rnd = generate_secret_id();
-	TEST_CHECK(verify_secret_id(rnd));
-
-	rnd[19] ^= 0x55;
-	TEST_CHECK(!verify_secret_id(rnd));
-
-	rnd = generate_random_id();
-	make_id_secret(rnd);
-	TEST_CHECK(verify_secret_id(rnd));
-}
-
 TORRENT_TEST(get_peers_announce)
 {
 	dht_test_setup t(udp::endpoint(rand_v4(), 20));

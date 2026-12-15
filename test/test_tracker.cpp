@@ -1074,8 +1074,6 @@ lt::settings_pack websocket_tracker_settings()
 {
 	settings_pack pack = settings();
 	pack.set_bool(settings_pack::announce_to_all_trackers, true);
-	// don't depend on an external STUN server
-	pack.set_str(settings_pack::webtorrent_stun_server, "");
 	return pack;
 }
 

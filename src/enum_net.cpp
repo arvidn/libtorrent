@@ -582,7 +582,7 @@ bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 
 		// determine netmask
 		if (ifa->ifa_netmask != nullptr)
-			rv.netmask = sockaddr_to_address(ifa->ifa_netmask);
+			rv.netmask = sockaddr_to_address(ifa->ifa_netmask, ifa->ifa_addr->sa_family);
 
 		rv.flags = convert_if_flags(ifa->ifa_flags);
 		return true;
