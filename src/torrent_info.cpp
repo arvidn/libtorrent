@@ -1603,7 +1603,7 @@ TORRENT_VERSION_NAMESPACE_4
 			if (i < atp.tracker_tiers.size()) tier = atp.tracker_tiers[i];
 			announce_entry ent;
 			ent.url = atp.trackers[i];
-			ent.tier = std::uint8_t(tier);
+			ent.tier = std::uint8_t(std::clamp(tier, 0, 255));
 			m_urls.push_back(std::move(ent));
 		}
 
@@ -1697,7 +1697,7 @@ TORRENT_VERSION_NAMESPACE_4
 		if (!lt::aux::is_valid_tracker_url(url)) return;
 
 		announce_entry e(url);
-		e.tier = std::uint8_t(tier);
+		e.tier = std::uint8_t(std::clamp(tier, 0, 255));
 		e.source = source;
 		m_urls.push_back(e);
 

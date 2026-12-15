@@ -1827,6 +1827,59 @@ TORRENT_TEST(unfinished_pieces_all_finished)
 	});
 }
 
+TORRENT_TEST(unfinished_pieces_resume_check)
+{
+	// resume data saved in the middle of a check, with complete unfinished
+	// pieces past the point the check got to. The resumed check hashes those
+	// pieces, so they must not also be verified individually, which would
+	// issue two hash jobs for the same piece
+	test_unfinished_pieces([](torrent_info const& ti, add_torrent_params& atp) {
+		atp.have_pieces.resize(1);
+		int const blocks_per_piece = ti.piece_length() / 0x4000;
+		for (piece_index_t p = 1_piece; p < ti.end_piece(); ++p)
+			atp.unfinished_pieces[p].resize(blocks_per_piece, true);
+	});
+}
+
+TORRENT_TEST(unfinished_pieces_resume_check_partial)
+{
+	// resume data saved in the middle of a check, with a partial unfinished
+	// piece past the point the check got to. The check fails that piece, but
+	// its finished blocks must survive
+	add_torrent_params p = generate_torrent(true, false);
+	p.save_path = ".";
+	p.flags &= ~torrent_flags::paused;
+	p.flags &= ~torrent_flags::auto_managed;
+	p.have_pieces.resize(1, false);
+	int const blocks_per_piece = p.ti->piece_length() / 0x4000;
+	TEST_CHECK(blocks_per_piece > 3);
+	bitfield partial(blocks_per_piece, false);
+	partial.set_bit(0);
+	partial.set_bit(2);
+	p.unfinished_pieces[2_piece] = partial;
+
+	lt::session ses(settings());
+	torrent_handle h = ses.add_torrent(p);
+	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type, "ses"));
+
+	h.save_resume_data();
+	auto const* rs = alert_cast<save_resume_data_alert>(
+		wait_for_alert(ses, save_resume_data_alert::alert_type, "ses"));
+	TEST_CHECK(rs != nullptr);
+	if (rs == nullptr)
+		return;
+
+	auto const& up = rs->params.unfinished_pieces;
+	TEST_EQUAL(up.size(), 1);
+	auto const it = up.find(2_piece);
+	TEST_CHECK(it != up.end());
+	if (it == up.end())
+		return;
+	TEST_EQUAL(it->second.count(), 2);
+	TEST_CHECK(it->second.get_bit(0));
+	TEST_CHECK(it->second.get_bit(2));
+}
+
 #if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
 // this test relies on (and tests) the disk I/O being asynchronous. Since the
 // posix_disk_io isn't, this test won't pass

@@ -1,5 +1,7 @@
 2.1.4 not released
 
+	* fix incoming i2p connections after the SAM bridge restarts
+	* fix per socket-type peer counters for SSL peers, SSL uTP peers were counted as half-open
 	* also treat torrents added with i2p trackers in add_torrent_params::trackers as i2p torrents
 	* add allow_i2p_peers and allow_clearnet_peers torrent flags, to control peer networks per torrent
 	* enable i2p_pex on any torrent that allows i2p peers, not just i2p torrents
@@ -102,6 +104,7 @@
 
 2.0.17 not released
 
+	* on macOS, load trusted root certificates from the system keychain
 	* fix use-after-free in http_connection
 	* improve detection of existing files
 	* fix piece picker bug when losing a partially downloaded piece

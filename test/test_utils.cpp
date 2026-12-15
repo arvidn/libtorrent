@@ -14,7 +14,6 @@ see LICENSE file.
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/create_torrent.hpp"
 #include "libtorrent/aux_/merkle.hpp"
-#include "libtorrent/aux_/random.hpp"
 #include "libtorrent/write_resume_data.hpp" // for write_torrent_file_buf()
 #include "libtorrent/add_torrent_params.hpp"
 
@@ -57,11 +56,10 @@ namespace libtorrent
 
 	std::string test_listen_interface()
 	{
-		static int port = int(aux::random(10000) + 10000);
-		char ret[200];
-		std::snprintf(ret, sizeof(ret), "0.0.0.0:%d", port);
-		++port;
-		return ret;
+		// Let the OS assign a port. A process-local random sequence can collide
+		// with another test executable running in parallel. The tests connect to
+		// peers over loopback, so don't bind to an unrelated local interface.
+		return "127.0.0.1:0";
 	}
 }
 

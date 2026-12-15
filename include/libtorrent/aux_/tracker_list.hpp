@@ -10,6 +10,7 @@ see LICENSE file.
 #ifndef TORRENT_TRACKER_LIST_HPP_INCLUDED
 #define TORRENT_TRACKER_LIST_HPP_INCLUDED
 
+#include <cstddef>
 #include <string>
 #include <unordered_map>
 
@@ -38,9 +39,13 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 
 	aux::announce_entry* find_tracker(std::string const& url);
 
+	// a malicious torrent with thousands of trackers can monopolize the
+	// session's announce slots and stall the network thread on fail-over
+	static constexpr std::size_t max_trackers = 500;
+
 	// returns true if the tracker was added, and false if it was already
 	// in the tracker list (in which case the source was added to the
-	// entry in the list)
+	// entry in the list) or if the list is full
 	bool add_tracker(announce_entry const& ae);
 
 	void prioritize_udp_trackers();

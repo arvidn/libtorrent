@@ -408,7 +408,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				e.source = lt::announce_entry::source_torrent;
 			else
 				e.source = lt::announce_entry::source_magnet_link;
-			e.tier = std::uint8_t(tier);
+			e.tier = std::uint8_t(std::clamp(tier, 0, 255));
 
 			if (!m_trackers.add_tracker(e))
 				continue;
@@ -1249,6 +1249,9 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		m_picker.reset();
 		m_hash_picker.reset();
 		m_file_progress.clear();
+		// the picker held the result of the check so far
+		m_checking_piece = piece_index_t(0);
+		m_progress_ppm = 0;
 		set_have_all(false);
 		update_gauge();
 		pause();
@@ -1490,8 +1493,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 	// TODO: 3 there's some duplication between this function and
 	// peer_connection::incoming_piece(). is there a way to merge something?
-	void torrent::add_piece(piece_index_t const piece, char const* data
-		, add_piece_flags_t const flags)
+	void torrent::add_piece(piece_index_t const piece, char const* data, add_piece_flags_t)
 	{
 		TORRENT_ASSERT(is_single_thread());
 
@@ -1518,8 +1520,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		need_picker();
 
-		if (picker().have_piece(piece)
-			&& !(flags & torrent_handle::overwrite_existing))
+		if (picker().have_piece(piece))
 			return;
 
 		peer_request p;
@@ -1532,20 +1533,9 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		{
 			piece_block const block(piece, i);
 
-			bool const finished = picker().is_finished(block);
-
-			// if this block is already finished, only resume if we have the
-			// flag set to overwrite existing data.
-			if (!(flags & torrent_handle::overwrite_existing) && finished)
-				continue;
-
-			bool const downloaded = picker().is_downloaded(block);
-
-			// however, if the block is downloaded by not written to disk yet,
-			// we can't (easily) replace it. We would have to synchronize with
-			// the disk in a clear_piece() call. Instead, just ignore such
-			// blocks.
-			if (downloaded && !finished)
+			// overwriting a block would require an async_clear_piece() first,
+			// overwrite_existing is not worth that complexity
+			if (picker().is_downloaded(block))
 				continue;
 
 			p.length = std::min(piece_size - p.start, block_size());
@@ -2400,8 +2390,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			&& !m_add_torrent_params->have_pieces.empty()
 			&& m_add_torrent_params->have_pieces.size() < m_torrent_file->num_pieces())
 		{
-			m_checking_piece = m_num_checked_pieces
-				= m_add_torrent_params->have_pieces.end_index();
+			m_checking_piece = m_add_torrent_params->have_pieces.end_index();
 			should_start_full_check = true;
 		}
 
@@ -2477,6 +2466,23 @@ bool is_i2p_torrent(add_torrent_params const& p)
 					need_picker();
 
 					const int num_bits = std::min(num_blocks_per_piece, int(blocks.size()));
+
+					// the resumed check will hash a complete piece. Verifying it
+					// here too would issue a second async_hash() for it, and
+					// marking its blocks finished would leave it stuck if the
+					// check fails it. A partial piece is never hashed here, and
+					// the check failing it leaves the picker alone, so its
+					// finished blocks are kept
+					if (should_start_full_check && piece >= m_checking_piece)
+					{
+						int const payload_blocks = m_picker->payload_blocks_in_piece(piece);
+						bool complete = payload_blocks <= num_bits;
+						for (int k = 0; complete && k < payload_blocks; ++k)
+							complete = blocks.get_bit(k);
+						if (complete)
+							continue;
+					}
+
 					for (int k = 0; k < num_bits; ++k)
 					{
 						if (blocks.get_bit(k))
@@ -2556,6 +2562,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// completion handler must not touch the picker state we're about
 		// to discard.
 		++m_picker_generation;
+		m_checking_piece = piece_index_t(0);
 
 		// removing the piece picker will clear the user priorities
 		// instead, just clear which pieces we have
@@ -2628,8 +2635,6 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		else
 		{
 			m_progress_ppm = 0;
-			m_checking_piece = piece_index_t(0);
-			m_num_checked_pieces = piece_index_t(0);
 
 #ifndef TORRENT_DISABLE_LOGGING
 			debug_log("on_force_recheck: starting from 0");
@@ -2646,6 +2651,14 @@ bool is_i2p_torrent(add_torrent_params const& p)
 	{
 		TORRENT_ASSERT(should_check_files());
 
+		// hash jobs from an abandoned pass are still in flight. A new pass
+		// could dispatch the same pieces again, and the stale completions
+		// would be mistaken for the new ones. The last one to complete
+		// restarts the check if it may run then, otherwise the next resume
+		// does
+		if (m_checking_piece == piece_index_t(0) && m_num_hashing_pieces > 0)
+			return;
+
 		int num_outstanding = settings().get_int(settings_pack::checking_mem_usage) * block_size()
 			/ m_torrent_file->piece_length();
 		// if we only keep a single read operation in-flight at a time, we suffer
@@ -2655,9 +2668,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			= std::max(1, settings().get_int(settings_pack::hashing_threads)) * 2;
 		if (num_outstanding < min_outstanding) num_outstanding = min_outstanding;
 
-		// subtract the number of pieces we already have outstanding
-		num_outstanding -= (static_cast<int>(m_checking_piece)
-			- static_cast<int>(m_num_checked_pieces));
+		num_outstanding -= m_num_hashing_pieces;
 		if (num_outstanding <= 0) return;
 
 		// we might already have some outstanding jobs, if we were paused and
@@ -2673,6 +2684,9 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		std::uint8_t const gen = m_picker_generation;
 
+		if (m_hashing_pieces.size() != m_torrent_file->num_pieces())
+			m_hashing_pieces.resize(m_torrent_file->num_pieces(), false);
+
 		for (int i = 0; i < num_outstanding; ++i)
 		{
 			if (has_picker())
@@ -2680,10 +2694,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				// skip pieces we already have
 				while (m_checking_piece < m_torrent_file->end_piece()
 					&& m_picker->have_piece(m_checking_piece))
-				{
 					++m_checking_piece;
-					++m_num_checked_pieces;
-				}
 			}
 
 			if (m_checking_piece >= m_torrent_file->end_piece()) break;
@@ -2700,6 +2711,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			// completion handler inline, before this call even returns.
 			piece_index_t const piece = m_checking_piece;
 			++m_checking_piece;
+			m_hashing_pieces.set_bit(piece);
+			++m_num_hashing_pieces;
 
 			span<sha256_hash> v2_span(hashes);
 			m_ses.disk_thread().async_hash(m_storage,
@@ -2735,15 +2748,29 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		if (m_abort) return;
 		if (m_deleted) return;
 
-		// a force_recheck() started a new checking pass after this job was
-		// dispatched; m_checking_piece / m_num_checked_pieces now belong to
-		// that new pass and must not be advanced by this stale completion.
-		if (picker_gen != m_picker_generation)
+		TORRENT_ASSERT(m_hashing_pieces.get_bit(piece));
+		m_hashing_pieces.clear_bit(piece);
+		--m_num_hashing_pieces;
+
+		// a force_recheck(), handle_inconsistent_hashes() or fatal disk error
+		// moved the cursor back to restart the check after this job was
+		// dispatched. A live pass only has jobs in flight below the cursor
+		if (picker_gen != m_picker_generation || piece >= m_checking_piece)
+		{
+			if (m_num_hashing_pieces > 0)
+				return;
+			if (should_check_files())
+				start_checking();
+			// the check was abandoned by pausing with jobs in flight, and
+			// pause() deferred the alert to the last of them. In any other
+			// state, the torrent has been resumed or rechecked since
+			else if (m_state == torrent_status::checking_files
+				&& alerts().should_post<torrent_paused_alert>())
+				alerts().emplace_alert<torrent_paused_alert>(get_handle());
 			return;
+		}
 
 		state_updated();
-
-		++m_num_checked_pieces;
 
 		if (error)
 		{
@@ -2762,16 +2789,12 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				std::int64_t file_size = fl.file_size(error.file());
 				piece_index_t last = fl.map_file(error.file(), file_size, 0).piece;
 				if (m_checking_piece < last)
-				{
-					int diff = static_cast<int>(last) - static_cast<int>(m_checking_piece);
-					m_num_checked_pieces = piece_index_t(static_cast<int>(m_num_checked_pieces) + diff);
 					m_checking_piece = last;
-				}
 			}
 			else
 			{
 				m_checking_piece = piece_index_t{0};
-				m_num_checked_pieces = piece_index_t{0};
+				m_progress_ppm = 0;
 				if (m_ses.alerts().should_post<file_error_alert>())
 					m_ses.alerts().emplace_alert<file_error_alert>(error.ec,
 						resolve_filename(error.file()), error.operation, get_handle());
@@ -2794,8 +2817,9 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			}
 		}
 
-		m_progress_ppm = std::uint32_t(std::int64_t(static_cast<int>(m_num_checked_pieces))
-			* 1000000 / torrent_file().num_pieces());
+		m_progress_ppm =
+			std::uint32_t(std::int64_t(static_cast<int>(m_checking_piece) - m_num_hashing_pieces)
+				* 1000000 / torrent_file().num_pieces());
 
 		boost::tribool hash_passed[2]
 			= { boost::indeterminate, boost::indeterminate };
@@ -2868,7 +2892,6 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			while (m_picker->have_piece(m_checking_piece))
 			{
 				++m_checking_piece;
-				++m_num_checked_pieces;
 				if (m_checking_piece >= m_torrent_file->end_piece())
 				{
 					// actually, we already have outstanding jobs for
@@ -2879,7 +2902,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			}
 		}
 
-		if (m_num_checked_pieces < m_torrent_file->end_piece())
+		if (m_checking_piece < m_torrent_file->end_piece() || m_num_hashing_pieces > 0)
 		{
 			// we paused the checking
 			if (!should_check_files())
@@ -2887,7 +2910,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 #ifndef TORRENT_DISABLE_LOGGING
 				debug_log("on_piece_hashed, checking paused");
 #endif
-				if (m_checking_piece == m_num_checked_pieces)
+				if (m_num_hashing_pieces == 0)
 				{
 					// we are paused, and we just completed the last outstanding job.
 					// now we can be considered paused
@@ -2912,6 +2935,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			// completion handler inline, before this call even returns.
 			piece_index_t const next_piece = m_checking_piece;
 			++m_checking_piece;
+			m_hashing_pieces.set_bit(next_piece);
+			++m_num_hashing_pieces;
 
 			span<sha256_hash> v2_span(block_hashes);
 			m_ses.disk_thread().async_hash(m_storage,
@@ -2958,7 +2983,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		// reset the checking state
 		m_checking_piece = piece_index_t(0);
-		m_num_checked_pieces = piece_index_t(0);
+		TORRENT_ASSERT(m_num_hashing_pieces == 0);
+		m_hashing_pieces.clear();
 	}
 	catch (...) { handle_exception(); }
 
@@ -7859,23 +7885,24 @@ bool trigger_announce(aux::session_interface& ses,
 		if (m_add_torrent_params)
 			ret.dht_nodes = m_add_torrent_params->dht_nodes;
 
-		// write have bitmask
-		// the pieces string has one byte per piece. Each
-		// byte is a bitmask representing different properties
-		// for the piece
-		// bit 0: set if we have the piece
-		// bit 1: set if we have verified the piece (in seed mode)
 		bool const is_checking = state() == torrent_status::checking_files;
 
 		// if we are checking, only save the have_pieces bitfield up to the piece
 		// we have actually checked. This allows us to resume the checking when we
 		// load this torrent up again. If we have not completed checking nor is
 		// currently checking, don't save any pieces from the have_pieces
-		// bitfield.
-		piece_index_t const max_piece
-			= is_checking ? m_num_checked_pieces
-			: m_files_checked ? m_torrent_file->end_piece()
-			: piece_index_t(0);
+		// bitfield. The checked count is rounded down to whole bytes, since
+		// write_resume_data() packs the bitfield into bytes and the pad bits
+		// would read back as checked pieces we don't have. Rounding here rather
+		// than when packing, because only here do we know the bitfield is
+		// partial.
+		int const first_hashing = m_hashing_pieces.find_first_set();
+		int const num_checked = first_hashing < 0
+			? static_cast<int>(m_checking_piece)
+			: std::min(first_hashing, static_cast<int>(m_checking_piece));
+		piece_index_t const max_piece = is_checking ? piece_index_t(num_checked - num_checked % 8)
+			: m_files_checked						? m_torrent_file->end_piece()
+													: piece_index_t(0);
 
 		TORRENT_ASSERT(ret.have_pieces.empty());
 		if (max_piece > piece_index_t(0))
@@ -7884,11 +7911,19 @@ bool trigger_announce(aux::session_interface& ses,
 			{
 				ret.have_pieces.resize(static_cast<int>(max_piece), true);
 			}
-			else if (has_picker())
+			else if (has_picker() || is_checking)
 			{
+				// without a picker no piece has passed, but the size still
+				// records how far the check got. Outside of checking, a missing
+				// picker means its state was discarded, and an empty bitfield
+				// makes the next load check the files again
 				ret.have_pieces.resize(static_cast<int>(max_piece), false);
-				for (auto const i : ret.have_pieces.range())
-					if (m_picker->is_piece_flushed(i)) ret.have_pieces.set_bit(i);
+				if (has_picker())
+				{
+					for (auto const i : ret.have_pieces.range())
+						if (m_picker->is_piece_flushed(i))
+							ret.have_pieces.set_bit(i);
+				}
 			}
 
 			if (m_seed_mode)
@@ -9672,6 +9707,7 @@ namespace {
 	void torrent::check_invariant() const
 	{
 		TORRENT_ASSERT(m_connections.size() >= m_outgoing_pids.size());
+		TORRENT_ASSERT(m_num_hashing_pieces == m_hashing_pieces.count());
 
 		// the piece picker and the file progress states are supposed to be
 		// created in sync
@@ -10534,7 +10570,7 @@ namespace {
 		// post the paused alert when the last outstanding disk job completes
 		if (m_state == torrent_status::checking_files)
 		{
-			if (m_checking_piece == m_num_checked_pieces)
+			if (m_num_hashing_pieces == 0)
 			{
 				if (alerts().should_post<torrent_paused_alert>())
 					alerts().emplace_alert<torrent_paused_alert>(get_handle());
@@ -11168,7 +11204,7 @@ namespace {
 		}
 #endif // TORRENT_DEBUG_STREAMING
 
-		if (!m_time_critical_pieces.empty() && !upload_mode())
+		if (!m_time_critical_pieces.empty() && !upload_mode() && are_files_checked())
 		{
 			request_time_critical_pieces();
 		}
@@ -11843,6 +11879,7 @@ namespace {
 	{
 		TORRENT_ASSERT(is_single_thread());
 		TORRENT_ASSERT(!upload_mode());
+		TORRENT_ASSERT(are_files_checked());
 
 		// build a list of peers and sort it by download_queue_time
 		// we use this sorted list to determine which peer we should

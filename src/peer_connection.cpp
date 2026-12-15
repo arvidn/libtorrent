@@ -51,7 +51,6 @@ see LICENSE file.
 #include "libtorrent/performance_counters.hpp" // for counters
 #include "libtorrent/aux_/alert_manager.hpp" // for alert_manager
 #include "libtorrent/ip_filter.hpp"
-#include "libtorrent/kademlia/node_id.hpp"
 #include "libtorrent/close_reason.hpp"
 #include "libtorrent/aux_/has_block.hpp"
 #include "libtorrent/aux_/time.hpp"
@@ -82,6 +81,11 @@ namespace libtorrent::aux {
 namespace {
 	// the limits of the download queue size
 	constexpr int min_request_queue = 2;
+
+	// the per socket-type peer counters are indexed by socket_type_t
+	static_assert(counters::num_ssl_utp_peers - counters::num_tcp_peers
+			== static_cast<int>(socket_type_t::utp_ssl),
+		"peer counters must match the order of socket_type_t");
 
 	bool pending_block_in_buffer(pending_block const& pb)
 	{
@@ -1328,19 +1332,6 @@ namespace {
 			}
 #endif
 
-#ifndef TORRENT_DISABLE_DHT
-			ih.for_each([&](sha1_hash const& e, protocol_version)
-			{
-				if (dht::verify_secret_id(e))
-				{
-					// this means the hash was generated from our generate_secret_id()
-					// as part of DHT traffic. The fact that we got an incoming
-					// connection on this info-hash, means the other end, making this
-					// connection fished it out of the DHT chatter. That's suspicious.
-					m_ses.ban_ip(m_remote.address());
-				}
-			});
-#endif
 			disconnect(errors::invalid_info_hash, operation_t::bittorrent, failure);
 			return;
 		}
@@ -2913,6 +2904,33 @@ namespace {
 			return;
 		}
 
+		// the check may be hashing this piece, and writing to it would break
+		// the async_hash() contract of disk_interface. Nothing is requested
+		// while checking, so this is a block requested before the metadata
+		// was received, or an unsolicited one
+		if (!t->are_files_checked())
+		{
+#if TORRENT_USE_ASSERTS
+			TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
+			m_received_in_piece = 0;
+#endif
+			piece_block const blk(p.piece, p.start / t->block_size());
+			auto const it =
+				std::find_if(m_download_queue.begin(), m_download_queue.end(), aux::has_block(blk));
+			if (it != m_download_queue.end())
+			{
+				// a requested block would also be in the piece picker
+				TORRENT_ASSERT(it->not_wanted);
+				if (!it->not_wanted && t->has_picker())
+					t->picker().abort_download(blk, peer_info_struct());
+				m_download_queue.erase(it);
+				if (m_download_queue.empty())
+					m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
+			}
+			t->add_redundant_bytes(p.length, aux::waste_reason::piece_unknown);
+			return;
+		}
+
 		time_point const now = clock_type::now();
 
 		t->need_picker();
@@ -3080,20 +3098,6 @@ namespace {
 //		std::fprintf(stderr, "peer_connection mark_as_writing peer: %p piece: %d block: %d\n"
 //			, peer_info_struct(), block_finished.piece_index, block_finished.block_index);
 		picker.mark_as_writing(block_finished, peer_info_struct());
-
-		// this is for a future per-block request feature
-#if 0
-		if (t->info_hashes().has_v2())
-		{
-			t->picker().started_hash_job(p.piece);
-			m_disk_thread.async_hash2(t->storage(), p.piece, p.start, {}
-				, [conn = self(), p](piece_index_t, sha256_hash const& h, storage_error const& e)
-			{
-				conn->wrap(&peer_connection::on_hash2_complete, e, p, h);
-			});
-			m_ses.deferred_submit_jobs();
-		}
-#endif
 
 		TORRENT_ASSERT(picker.num_peers(block_finished) == 0);
 		// if we requested this block from other peers, cancel it now

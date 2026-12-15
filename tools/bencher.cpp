@@ -308,8 +308,8 @@ namespace pp_bench {
 				do_not_optimize(picked);
 			}));
 
-			results.emplace_back("piece picker: pick pieces 16 times, dense peer", analyze([&] {
-				for (int i = 0; i < 16; ++i)
+			results.emplace_back("piece picker: pick pieces 64 times, dense peer", analyze([&] {
+				for (int i = 0; i < 64; ++i)
 				{
 					pick(p, dense_peer, 4, picked);
 					do_not_optimize(picked);
@@ -325,10 +325,12 @@ namespace pp_bench {
 		// that's actually complete.
 		{
 			piece_picker p = make_picker();
-			results.emplace_back("piece picker: add/remove 64 seeds", analyze([&] {
-				for (int i = 0; i < 64; ++i)
+			// each call is only a few instructions. Enough of them that the
+			// handful of branch misses on loop entry and exit don't dominate
+			results.emplace_back("piece picker: add/remove 1024 seeds", analyze([&] {
+				for (int i = 0; i < 1024; ++i)
 					p.inc_refcount_all(nullptr);
-				for (int i = 0; i < 64; ++i)
+				for (int i = 0; i < 1024; ++i)
 					p.dec_refcount_all(nullptr);
 			}));
 
@@ -372,8 +374,8 @@ namespace pp_bench {
 			std::vector<piece_block> picked;
 			pick(p_clean, all_pieces, 1, picked); // warm up: build m_pieces once
 
-			results.emplace_back("piece picker: pick pieces 16 times, clean", analyze([&] {
-				for (int i = 0; i < 16; ++i)
+			results.emplace_back("piece picker: pick pieces 64 times, clean", analyze([&] {
+				for (int i = 0; i < 64; ++i)
 				{
 					pick(p_clean, all_pieces, 1, picked);
 					do_not_optimize(picked);
@@ -412,8 +414,8 @@ namespace pp_bench {
 
 			piece_block const high_block(piece_index_t(open_pieces + 1), 0);
 			results.emplace_back(
-				"piece picker: mark as downloading 8 times, high index", analyze([&] {
-					for (int i = 0; i < 8; ++i)
+				"piece picker: mark as downloading 32 times, high index", analyze([&] {
+					for (int i = 0; i < 32; ++i)
 					{
 						p.mark_as_downloading(high_block, nullptr);
 						p.abort_download(high_block, nullptr);
@@ -657,8 +659,8 @@ void run(std::vector<std::pair<char const*, measurement>>& results)
 		c.set_peer_info(tp);
 		p.set_connection(tp, &c);
 
-		results.emplace_back("peer_list: disconnect peer 32 times", analyze([&] {
-			for (int i = 0; i < 32; ++i)
+		results.emplace_back("peer_list: disconnect peer 256 times", analyze([&] {
+			for (int i = 0; i < 256; ++i)
 			{
 				p.connection_closed(c, 0, &st);
 				p.set_connection(tp, &c);
@@ -908,9 +910,12 @@ namespace merkle_bench {
 		}));
 
 		int const leaf_idx = lt::merkle_first_leaf(padded_leafs);
-		results.emplace_back("merkle: create proof", analyze([&] {
-			auto const proof = make_proof(tree, leaf_idx);
-			do_not_optimize(proof);
+		results.emplace_back("merkle: create proof 16 times", analyze([&] {
+			for (int i = 0; i < 16; ++i)
+			{
+				auto const proof = make_proof(tree, leaf_idx);
+				do_not_optimize(proof);
+			}
 		}));
 
 		std::vector<sha256_hash> const proof = make_proof(tree, leaf_idx);
