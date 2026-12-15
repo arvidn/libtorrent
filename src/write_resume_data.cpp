@@ -23,6 +23,7 @@ see LICENSE file.
 #include "libtorrent/aux_/numeric_cast.hpp" // for clamp
 #include "libtorrent/aux_/merkle.hpp" // for merkle_
 #include "libtorrent/aux_/ip_helpers.hpp" // for is_v6
+#include "libtorrent/aux_/ceil_div.hpp"
 
 namespace libtorrent {
 namespace {
@@ -177,7 +178,8 @@ namespace {
 
 				// the unfinished piece's index
 				piece_struct["piece"] = static_cast<int>(p.first);
-				piece_struct["bitmask"] = std::string(p.second.data(), std::size_t(p.second.size() + 7) / 8);
+				piece_struct["bitmask"] =
+					std::string(p.second.data(), std::size_t(aux::ceil_div(p.second.size(), 8)));
 				// push the struct onto the unfinished-piece list
 				up.push_back(std::move(piece_struct));
 			}

@@ -841,20 +841,39 @@ namespace {
 	{
 		if (m_mode == mode_t::uninitialized_tree) return {{}, {}};
 
-		bitfield mask{int(size())};
+		// block hashes can be recomputed from disk and verified against the
+		// piece layer, they're not worth the space
+		int const end_piece_layer = merkle_get_first_child(piece_layer_start());
+		bitfield mask{end_piece_layer};
 		std::vector<sha256_hash> ret;
 		switch (m_mode)
 		{
 			case mode_t::uninitialized_tree: break;
 			case mode_t::empty_tree: break;
-			case mode_t::full_tree:
-				for (int i = 0, end = m_tree.end_index(); i < end; ++i)
+			case mode_t::full_tree: {
+				int const first_piece = piece_layer_start();
+				int const end_piece = first_piece + num_pieces();
+				// interior nodes are only set once verified, so a complete piece
+				// layer can be saved on its own. Its padding must be left out of
+				// the mask for load_sparse_tree() to load it as a piece layer.
+				if (m_blocks_per_piece_log > 0
+					&& std::none_of(m_tree.begin() + first_piece,
+						m_tree.begin() + end_piece,
+						[](sha256_hash const& h) { return h.is_all_zeros(); }))
+				{
+					for (int i = first_piece; i < end_piece; ++i)
+						mask.set_bit(i);
+					ret.assign(m_tree.begin() + first_piece, m_tree.begin() + end_piece);
+					break;
+				}
+				for (int i = 0; i < end_piece_layer; ++i)
 				{
 					if (m_tree[i].is_all_zeros()) continue;
 					ret.push_back(m_tree[i]);
 					mask.set_bit(i);
 				}
 				break;
+			}
 			case mode_t::piece_layer:
 			{
 				int const piece_layer_size = merkle_num_leafs(num_pieces());
@@ -865,10 +884,20 @@ namespace {
 			}
 			case mode_t::block_layer:
 			{
-				int const num_leafs = merkle_num_leafs(m_num_blocks);
-				for (int i = merkle_first_leaf(num_leafs), end = i + m_tree.end_index(); i < end; ++i)
-					mask.set_bit(i);
-				ret = m_tree;
+				if (num_pieces() == 1)
+				{
+					// the piece hash is the root, which get_piece_layer() would
+					// compute padded to a full piece
+					mask.set_bit(0);
+					ret.push_back(root());
+				}
+				else
+				{
+					auto layer = get_piece_layer();
+					for (int i = piece_layer_start(), end = i + int(layer.size()); i < end; ++i)
+						mask.set_bit(i);
+					ret = std::move(layer);
+				}
 				break;
 			}
 		}
@@ -882,11 +911,17 @@ namespace {
 		// the piece size is a single block.
 		switch (m_mode)
 		{
+			// an empty bitfield means no leaf is verified, without spending a
+			// bit per block
 			case mode_t::uninitialized_tree:
 			case mode_t::empty_tree:
-				return {m_num_blocks, m_num_blocks == 1};
+				if (m_num_blocks == 1)
+					return {1, true};
+				return {};
 			case mode_t::piece_layer:
-				return {m_num_blocks, piece_levels() == 0};
+				if (piece_levels() == 0)
+					return {m_num_blocks, true};
+				return {};
 			case mode_t::block_layer:
 				return {m_num_blocks, true};
 			case mode_t::full_tree:

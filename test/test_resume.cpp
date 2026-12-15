@@ -25,6 +25,8 @@ see LICENSE file.
 #include "libtorrent/aux_/file.hpp"
 #include "libtorrent/alert_types.hpp"
 #include "libtorrent/load_torrent.hpp"
+#include "libtorrent/hasher.hpp"
+#include "libtorrent/aux_/merkle.hpp"
 #include "setup_transfer.hpp"
 #include "test_utils.hpp"
 
@@ -1149,6 +1151,73 @@ TORRENT_TEST(merkle_trees)
 		auto const& one_layer = pl[idx];
 		TEST_CHECK(one_layer == piece_layer);
 	}
+}
+
+// resume data written by older versions may contain the full block layer
+// of the merkle trees. It should be loaded, but not written back
+TORRENT_TEST(merkle_trees_block_layer_truncated)
+{
+	lt::add_torrent_params p = generate_torrent(true, true);
+	p.save_path = ".";
+	auto const& fs = p.ti->layout();
+
+	// the test files are all zeros
+	std::vector<char> const zeros(default_block_size);
+	sha256_hash const block_hash = hasher256(zeros).final();
+
+	p.merkle_trees.clear();
+	p.merkle_tree_mask.clear();
+	p.verified_leaf_hashes.clear();
+	for (file_index_t const f : fs.file_range())
+	{
+		int const num_blocks = fs.file_num_blocks(f);
+		int const num_leafs = merkle_num_leafs(num_blocks);
+		int const first_leaf = merkle_first_leaf(num_leafs);
+		bitfield mask(merkle_num_nodes(num_leafs));
+		for (int i = first_leaf; i < first_leaf + num_blocks; ++i)
+			mask.set_bit(i);
+		p.merkle_trees.emplace_back(std::size_t(num_blocks), block_hash);
+		p.merkle_tree_mask.push_back(std::move(mask));
+		p.verified_leaf_hashes.emplace_back(num_blocks, true);
+	}
+	p.have_pieces.resize(p.ti->num_pieces(), true);
+
+	lt::session ses(settings());
+	auto const h = ses.add_torrent(p);
+	wait_for_alert(ses, torrent_checked_alert::alert_type, "merkle_trees_block_layer_truncated");
+	TEST_CHECK(h.status().is_seeding);
+
+	auto const check_resume = [&] {
+		h.save_resume_data();
+		auto const* a = alert_cast<save_resume_data_alert>(wait_for_alert(
+			ses, save_resume_data_alert::alert_type, "merkle_trees_block_layer_truncated"));
+		TEST_CHECK(a);
+		if (a == nullptr)
+			return;
+
+		auto const pl = h.piece_layers();
+		TEST_EQUAL(a->params.verified_leaf_hashes.end_index(), fs.end_file());
+		for (file_index_t const f : fs.file_range())
+		{
+			TEST_CHECK(a->params.verified_leaf_hashes[f].empty());
+			auto const& m = a->params.merkle_tree_mask[f];
+			int const first_leaf = merkle_first_leaf(merkle_num_leafs(fs.file_num_blocks(f)));
+			TEST_CHECK(std::none_of(
+				m.begin() + std::min(first_leaf, m.size()), m.end(), [](bool b) { return b; }));
+
+			lt::aux::merkle_tree tree(fs.file_num_blocks(f), fs.blocks_per_piece(), fs.root_ptr(f));
+			tree.load_sparse_tree(a->params.merkle_trees[f], m, a->params.verified_leaf_hashes[f]);
+			TEST_CHECK(tree.get_piece_layer() == pl[std::size_t(int(f))]);
+		}
+	};
+	check_resume();
+
+	// the blocks are verified against the piece layer on a re-check
+	h.force_recheck();
+	wait_for_alert(ses, torrent_checked_alert::alert_type, "merkle_trees_block_layer_truncated");
+	TEST_CHECK(h.status().is_seeding);
+	TEST_EQUAL(h.status().num_pieces, p.ti->num_pieces());
+	check_resume();
 }
 
 TORRENT_TEST(resume_info_dict)
