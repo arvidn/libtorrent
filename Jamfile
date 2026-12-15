@@ -245,7 +245,7 @@ rule linking ( properties * )
 		result += <library>/try_signal//try_signal/<link>static ;
 		if <webtorrent>on in $(properties)
 		{
-			result += <library>/libdatachannel//libdatachannel/<link>static ;
+			result += <library>/libdatachannel//libdatachannel/<link>static/<warnings-as-errors>off ;
 		}
 	}
 
@@ -320,6 +320,10 @@ rule warnings ( properties * )
 
 		result += <cxxflags>-Wno-thread-safety-negative ;
 
+# libtorrent's allocation wrappers hand out plain char buffers, there is no
+# element type for a typed allocator to lose
+		result += <cxxflags>-Wno-allocator-wrappers ;
+
 # adjacent bit-fields of different storage sizes are not packed under the
 # Microsoft ABI, silently growing objects on Windows
 		result += <cxxflags>-Wms-bitfield-padding ;
@@ -331,13 +335,6 @@ rule warnings ( properties * )
 		result += <cflags>-Wextra ;
 		result += <cflags>-Wpedantic ;
 		result += <cflags>-Wvla ;
-		result += <cxxflags>-Wno-error=noexcept-type ;
-		if <target-os>windows in $(properties)
-		{
-			# mingw has false positives for this warning, on both 32 and 64
-			# bit targets
-			result += <cxxflags>-Wno-error=alloc-size-larger-than= ;
-		}
 	}
 
 	if <toolset>msvc in $(properties)

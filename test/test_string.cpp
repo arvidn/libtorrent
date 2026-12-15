@@ -120,6 +120,15 @@ TORRENT_TEST(string_equal_no_case)
 	TEST_CHECK(!string_ends_with("foobar", "F00"));
 	TEST_CHECK(!string_ends_with("foobar", "foo"));
 	TEST_CHECK(!string_ends_with("foo", "foobar"));
+
+	TEST_CHECK(string_ends_with_no_case("foobar", "bar"));
+	TEST_CHECK(string_ends_with_no_case("name.I2P", ".i2p"));
+	TEST_CHECK(string_ends_with_no_case("name.i2p", ".I2p"));
+	TEST_CHECK(string_ends_with_no_case("foobar", ""));
+	TEST_CHECK(string_ends_with_no_case("", ""));
+	TEST_CHECK(!string_ends_with_no_case("foobar", "foo"));
+	TEST_CHECK(!string_ends_with_no_case("bar", "foobar"));
+	TEST_CHECK(!string_ends_with_no_case("name.i2q", ".i2p"));
 }
 
 TORRENT_TEST(string_compare_no_case)
@@ -678,10 +687,25 @@ TORRENT_TEST(trim)
 }
 
 #if TORRENT_USE_I2P
+TORRENT_TEST(i2p_hostname)
+{
+	TEST_CHECK(is_i2p_hostname("a.i2p"));
+	TEST_CHECK(is_i2p_hostname("A.I2P"));
+	TEST_CHECK(is_i2p_hostname("abc.b32.i2p"));
+	TEST_CHECK(!is_i2p_hostname("a.i2q"));
+	TEST_CHECK(!is_i2p_hostname("i2p"));
+	TEST_CHECK(!is_i2p_hostname(""));
+	TEST_CHECK(!is_i2p_hostname("fe80::1%eth0.i2p"));
+	TEST_CHECK(!is_i2p_hostname("::1%25eth0.i2p"));
+	TEST_CHECK(!is_i2p_hostname("::.i2p"));
+}
+
 TORRENT_TEST(i2p_url)
 {
 	TEST_CHECK(is_i2p_url("http://a.i2p/a"));
-	TEST_CHECK(!is_i2p_url("http://a.I2P/a"));
+	TEST_CHECK(is_i2p_url("http://a.I2P/a"));
+	TEST_CHECK(is_i2p_url("HTTP://A.I2p/a"));
+	TEST_CHECK(!is_i2p_url("http://a.I2Q/a"));
 	TEST_CHECK(!is_i2p_url("http://c.i3p"));
 	TEST_CHECK(!is_i2p_url("http://i2p/foo bar"));
 	TEST_CHECK(!is_i2p_url("http://[::ffff:1.2.3.4%.i2p]/a"));

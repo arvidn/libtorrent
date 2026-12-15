@@ -3003,14 +3003,10 @@ namespace {
 	{
 		m_samples_idx = alloc.allocate(m_num_samples * 20);
 
-		if (!m_samples_idx.is_valid())
-		{
+		if (m_samples_idx.is_valid())
+			std::memcpy(alloc.ptr(m_samples_idx), samples.data(), samples.size() * 20);
+		else
 			m_num_samples = 0;
-			return;
-		}
-
-		char *ptr = alloc.ptr(m_samples_idx);
-		std::memcpy(ptr, samples.data(), samples.size() * 20);
 
 		std::tie(m_v4_num_nodes, m_v4_nodes_idx, m_v6_num_nodes, m_v6_nodes_idx)
 			= write_nodes(alloc, nodes);
@@ -3402,6 +3398,7 @@ namespace {
 #endif
 	}
 
+#if TORRENT_ABI_VERSION < 5
 	ip_ban_alert::ip_ban_alert(aux::stack_allocator&, address const& addr)
 		: banned_address(addr)
 	{}
@@ -3414,5 +3411,6 @@ namespace {
 		return "IP banned: " + banned_address.to_string();
 #endif
 	}
+#endif
 
 } // namespace libtorrent

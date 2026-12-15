@@ -515,7 +515,7 @@ void test_web_seed_transfer(std::vector<lt::create_file_entry> files,
 			{
 				proxy_ios =
 					std::make_unique<sim::asio::io_context>(sim, make_address_v4("50.50.50.50"));
-				http_p = std::make_unique<sim::http_proxy>(*proxy_ios, 4445);
+				http_p = std::make_unique<sim::http_proxy>(*proxy_ios, std::uint16_t{4445});
 			}
 
 			sim::http_server_flags_t const server_flags = https
@@ -531,7 +531,8 @@ void test_web_seed_transfer(std::vector<lt::create_file_entry> files,
 			{
 				web_server1 =
 					std::make_unique<sim::asio::io_context>(sim, make_address_v4("2.2.2.2"));
-				http1 = std::make_unique<sim::http_server>(*web_server1, 8080, server_flags);
+				http1 = std::make_unique<sim::http_server>(
+					*web_server1, std::uint16_t{8080}, server_flags);
 				http1->register_redirect(path1, scheme + "://3.3.3.3:4444/bla/file1");
 				if (!single)
 					http1->register_redirect(path2,
@@ -563,7 +564,8 @@ void test_web_seed_transfer(std::vector<lt::create_file_entry> files,
 			{
 				web_server3 =
 					std::make_unique<sim::asio::io_context>(sim, make_address_v4("4.4.4.4"));
-				http3 = std::make_unique<sim::http_server>(*web_server3, 9999, server_flags);
+				http3 = std::make_unique<sim::http_server>(
+					*web_server3, std::uint16_t{9999}, server_flags);
 				serve_content_for(*http3, "/bar/file2", fs, real_files[1]);
 			}
 

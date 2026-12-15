@@ -260,21 +260,20 @@ namespace aux {
 		using reannounce_flags_t = libtorrent::reannounce_flags_t;
 #endif
 
-		// instruct libtorrent to overwrite any data that may already have been
-		// downloaded with the data of the new piece being added. Using this
-		// flag when adding a piece that is actively being downloaded from other
-		// peers may have some unexpected consequences, as blocks currently
-		// being downloaded from peers may not be replaced.
+		// This flag has no effect. Blocks that have already been downloaded,
+		// or are being written or hash checked, are never overwritten, since
+		// that would require synchronizing with the disk subsystem. Only the
+		// missing blocks of a piece are written. To replace data that failed
+		// the hash check, add the piece again once hash_failed_alert has been
+		// posted for it.
 		static inline constexpr add_piece_flags_t overwrite_existing = 0_bit;
 
 		// This function will write ``data`` to the storage as piece ``piece``,
 		// as if it had been downloaded from a peer.
 		//
-		// By default, data that's already been downloaded is not overwritten by
-		// this buffer. If you trust this data to be correct (and pass the piece
-		// hash check) you may pass the overwrite_existing flag. This will
-		// instruct libtorrent to overwrite any data that may already have been
-		// downloaded with this data.
+		// Only the blocks of the piece that have not been downloaded yet are
+		// written. Pieces we already have, and blocks already downloaded, are
+		// not written to.
 		//
 		// Since the data is written asynchronously, you may know that is passed
 		// or failed the hash check by waiting for piece_finished_alert or
@@ -547,6 +546,11 @@ namespace aux {
 		// set. If it is, it doesn't do anything. If it's not in the current set
 		// of trackers, it will insert it in the tier specified in the
 		// announce_entry.
+		//
+		// The scheme and hostname of tracker URLs are lower-cased when they
+		// are added, so the URLs returned by ``trackers()`` may differ in case
+		// from the ones passed in. Two URLs that only differ in the case of
+		// their scheme or hostname refer to the same tracker.
 		//
 		// The updated set of trackers will be saved in the resume data, and when
 		// a torrent is started with resume data, the trackers from the resume
@@ -1243,6 +1247,8 @@ namespace aux {
 		//
 		// The ``tracker_index`` argument specifies which tracker to re-announce.
 		// If set to -1 (which is the default), all trackers are re-announce.
+		// The ``url`` overload re-announces the tracker with that URL. The
+		// scheme and hostname are matched case-insensitively.
 		//
 		// The ``flags`` argument can be used to affect the re-announce. See
 		// ignore_min_interval and high_priority.
@@ -1270,6 +1276,9 @@ namespace aux {
 		// ``scrape_tracker()`` will send a scrape request to a tracker. By
 		// default (``idx`` = -1) it will scrape the last working tracker. If
 		// ``idx`` is >= 0, the tracker with the specified index will scraped.
+		// The ``url`` overload scrapes the tracker with that URL, matching the
+		// scheme and hostname case-insensitively. If there is no such tracker,
+		// the last working tracker is scraped.
 		//
 		// A scrape request queries the tracker for statistics such as total
 		// number of incomplete peers, complete peers, number of downloads etc.

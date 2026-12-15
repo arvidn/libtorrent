@@ -154,6 +154,7 @@ set(libtorrent_aux_include_files
 	buffer.hpp
 	byteswap.hpp
 	ceil_div.hpp
+	cf_ref.hpp
 	chained_buffer.hpp
 	choker.hpp
 	copy_ptr.hpp
@@ -227,6 +228,7 @@ set(libtorrent_aux_include_files
 	peer_class_set.hpp
 	peer_connection.hpp
 	peer_list.hpp
+	pex_rate_limit.hpp
 	piece_block_progress.hpp
 	piece_picker.hpp
 	platform_util.hpp
@@ -628,6 +630,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES Clang)
 		-Wno-unsafe-buffer-usage
 		-Wno-unknown-warning-option
 		-Wno-switch-default
+		-Wno-poison-system-directories
+		-Wno-missing-include-dirs
+		-Wno-thread-safety-negative
+		-Wno-allocator-wrappers
 	)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES GNU)
 	target_compile_options(torrent-rasterbar PRIVATE
@@ -923,7 +929,10 @@ if (webtorrent)
     set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
     set(NO_TESTS ON CACHE BOOL "" FORCE)
 
+	# third-party code, its warnings are not ours to fix
+	set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)
 	add_subdirectory(deps/libdatachannel EXCLUDE_FROM_ALL)
+	unset(CMAKE_COMPILE_WARNING_AS_ERROR)
 	set_target_properties(datachannel-static PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 	if(CMAKE_CXX_COMPILER_ID MATCHES Clang|GNU)

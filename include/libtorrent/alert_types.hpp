@@ -201,7 +201,8 @@ TORRENT_VERSION_NAMESPACE_4
 		// endpoint of the listen interface being announced
 		aux::noexcept_movable<tcp::endpoint> local_endpoint;
 
-		// returns a 0-terminated string of the tracker's URL
+		// returns a 0-terminated string of the tracker's URL, with the scheme
+		// and hostname lower-cased. See announce_entry::url.
 		char const* tracker_url() const;
 
 	private:
@@ -3288,9 +3289,13 @@ struct TORRENT_EXPORT oversized_file_alert final : torrent_alert
 		std::vector<open_file_state> state;
 	};
 
-	// This alert is generated when libtorrent internally bans an IP address.
-	// The banned IP address can be accessed through the ``banned_address`` member.
-	struct TORRENT_EXPORT ip_ban_alert final : alert
+#if TORRENT_ABI_VERSION < 5
+
+#include "libtorrent/aux_/disable_deprecation_warnings_push.hpp"
+
+	// This alert is no longer posted. libtorrent does not ban IP addresses
+	// internally.
+	struct TORRENT_DEPRECATED_EXPORT ip_ban_alert final : alert
 	{
 		// internal
 		TORRENT_UNEXPORT ip_ban_alert(aux::stack_allocator& alloc, address const& addr);
@@ -3302,6 +3307,10 @@ struct TORRENT_EXPORT oversized_file_alert final : torrent_alert
 		// the IP address that was banned
 		aux::noexcept_movable<address> banned_address;
 	};
+
+#include "libtorrent/aux_/disable_warnings_pop.hpp"
+
+#endif
 
 	// internal
 	TORRENT_EXTRA_EXPORT char const* performance_warning_str(performance_alert::performance_warning_t i);

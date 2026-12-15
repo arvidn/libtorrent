@@ -14,6 +14,14 @@ rule libtorrent_linking ( properties * )
 #        result += <visibility>hidden ;
 #    }
 
+    if <toolset>clang in $(properties) || <toolset>darwin in $(properties)
+    {
+# mixed-size adjacent bit-fields only cost object size under the Microsoft ABI,
+# they are not a correctness issue
+        result += <cxxflags>-Wno-ms-bitfield-padding ;
+        result += <cxxflags>-Wno-unknown-warning-option ;
+    }
+
     return $(result) ;
 }
 

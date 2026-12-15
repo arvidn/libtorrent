@@ -118,6 +118,7 @@ namespace {
 		METRIC(peer, num_http_proxy_peers),
 		METRIC(peer, num_utp_peers),
 		METRIC(peer, num_i2p_peers),
+		METRIC(peer, num_rtc_peers),
 		METRIC(peer, num_ssl_peers),
 		METRIC(peer, num_ssl_socks5_peers),
 		METRIC(peer, num_ssl_http_proxy_peers),

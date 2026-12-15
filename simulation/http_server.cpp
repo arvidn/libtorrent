@@ -553,6 +553,8 @@ namespace sim {
 				});
 			return;
 		}
+#else
+		TORRENT_UNUSED(graceful);
 #endif
 		finish_close();
 	}

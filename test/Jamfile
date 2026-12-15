@@ -146,6 +146,7 @@ run test_resolve_links.cpp ;
 run test_heterogeneous_queue.cpp ;
 run test_ip_voter.cpp ;
 run test_sliding_average.cpp ;
+run test_pex_rate_limit.cpp ;
 run test_socket_io.cpp ;
 run test_part_file.cpp ;
 run test_peer_list.cpp ;
@@ -312,6 +313,7 @@ alias deterministic-tests :
 	test_peer_classes
 	test_peer_list
 	test_peer_priority
+	test_pex_rate_limit
 	test_piece_picker
 	test_precomputed_block_hashes
 	test_primitives

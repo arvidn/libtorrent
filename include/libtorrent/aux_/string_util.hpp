@@ -67,6 +67,7 @@ namespace libtorrent::aux {
 	TORRENT_EXTRA_EXPORT void url_random(span<char> dest);
 
 	TORRENT_EXTRA_EXPORT bool string_ends_with(string_view s1, string_view s2);
+	TORRENT_EXTRA_EXPORT bool string_ends_with_no_case(string_view s1, string_view s2);
 
 	// Returns offset at which src matches target.
 	// If no sync found, return -1
@@ -160,6 +161,7 @@ namespace libtorrent::aux {
 	constexpr std::size_t max_i2p_destination_len = 4096;
 
 	TORRENT_EXTRA_EXPORT bool is_i2p_url(string_view url);
+	TORRENT_EXTRA_EXPORT bool is_i2p_hostname(string_view hostname);
 
 	// returns true if name only contains characters valid in an i2p hostname
 	// or an i2p base64 destination, and is safe to embed in a SAM command

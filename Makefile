@@ -566,6 +566,7 @@ HEADERS = \
   aux_/buffer.hpp                   \
   aux_/byteswap.hpp                 \
   aux_/ceil_div.hpp                 \
+  aux_/cf_ref.hpp                   \
   aux_/bloom_filter.hpp             \
   aux_/bt_peer_connection.hpp       \
   aux_/container_wrapper.hpp        \
@@ -649,6 +650,7 @@ HEADERS = \
   aux_/peer_class_set.hpp           \
   aux_/peer_connection.hpp          \
   aux_/peer_list.hpp                \
+  aux_/pex_rate_limit.hpp           \
   aux_/piece_block_progress.hpp     \
   aux_/piece_picker.hpp             \
   aux_/platform_util.hpp            \
@@ -984,6 +986,7 @@ TEST_SOURCES = \
   test_peer_classes.cpp \
   test_peer_list.cpp \
   test_peer_priority.cpp \
+  test_pex_rate_limit.cpp \
   test_piece_picker.cpp \
   test_primitives.cpp \
   test_priority.cpp \

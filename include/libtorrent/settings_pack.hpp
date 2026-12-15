@@ -531,9 +531,10 @@ namespace aux {
 
 			// ``prefer_udp_trackers``: true means that trackers
 			// may be rearranged in a way that udp trackers are always tried
-			// before http trackers for the same hostname. Setting this to false
-			// means that the tracker's tier is respected and there's no
-			// preference of one protocol over another.
+			// before other trackers in the same tier. Trackers are never moved
+			// across tiers. Setting this to false means that the order of
+			// trackers within a tier is respected and there's no preference of
+			// one protocol over another.
 			prefer_udp_trackers,
 
 #if TORRENT_ABI_VERSION == 1

@@ -26,6 +26,7 @@ see LICENSE file.
 #include <memory>
 
 using namespace lt;
+using namespace std::string_literals;
 using namespace std::chrono_literals;
 
 using lt::portmap_protocol;
@@ -42,6 +43,13 @@ std::string g_location_host_override;
 
 #ifndef TORRENT_DISABLE_LOGGING
 std::vector<std::string> g_log_messages;
+
+bool log_contains(char const* needle)
+{
+	return std::any_of(g_log_messages.begin(), g_log_messages.end(), [&](std::string const& l) {
+		return l.find(needle) != std::string::npos;
+	});
+}
 #endif
 
 // TEST-NET-3 (RFC 5737), never a real ISP-assigned address. Embedded in the
@@ -568,6 +576,88 @@ void run_upnp_reject_test(char const* root_filename)
 #endif
 }
 
+#ifndef TORRENT_DISABLE_LOGGING
+// a null location_host or control_host means the interface address. A real
+// IGD on the network may answer our search too, so no mappings are added and
+// only log lines naming the fake device are checked.
+void run_rejected_device_test(char const* location_host,
+	char const* location_path,
+	char const* control_host,
+	std::string (*expected_log)())
+{
+	auto const ipf = pick_upnp_interface();
+	g_local_address = ipf.interface_address.to_string();
+	g_log_messages.clear();
+
+	g_port = start_web_server();
+
+	std::vector<char> buf;
+	error_code ec;
+	load_file(combine_path("..", "root1.xml"), buf, ec);
+	buf.push_back(0);
+
+	FILE* xml_file = fopen("upnp.xml", "w+");
+	TEST_CHECK(xml_file != nullptr);
+	if (xml_file == nullptr)
+	{
+		stop_web_server();
+		return;
+	}
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+#endif
+	std::fprintf(xml_file, &buf[0], control_host ? control_host : g_local_address.c_str(), g_port);
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+	fclose(xml_file);
+
+	lt::io_context ios;
+	aux::session_settings sett;
+
+	upnp_callback cb;
+	auto upnp_handler = std::make_shared<upnp>(ios,
+		sett,
+		cb,
+		ipf.interface_address.to_v4(),
+		ipf.netmask.to_v4(),
+		ipf.name,
+		aux::listen_socket_handle());
+	upnp_handler->start();
+
+	std::string const reply = "HTTP/1.1 200 OK\r\n"
+							  "ST:upnp:rootdevice\r\n"
+							  "USN:uuid:000f-66d6-7296000099dc::upnp:rootdevice\r\n"
+							  "Location: http://"s
+		+ (location_host ? location_host : g_local_address) + ":" + std::to_string(g_port)
+		+ location_path + "\r\n\r\n";
+
+	udp::socket attacker(ios);
+	attacker.open(udp::v4(), ec);
+	TEST_CHECK(!ec);
+	attacker.send_to(boost::asio::buffer(reply), udp::endpoint(ipf.interface_address, 1900), 0, ec);
+	TEST_CHECK(!ec);
+
+	std::string const expected = expected_log();
+	for (int i = 0; i < 30; ++i)
+	{
+		ios.restart();
+		ios.run_for(100ms);
+		if (log_contains(expected.c_str()))
+			break;
+	}
+	TEST_CHECK(log_contains(expected.c_str()));
+
+	upnp_handler->close();
+	attacker.close();
+	ios.restart();
+	ios.run_for(100ms);
+
+	stop_web_server();
+}
+#endif
+
 } // anonymous namespace
 
 TORRENT_TEST(upnp_invalid_control_url_scheme)
@@ -595,6 +685,28 @@ TORRENT_TEST(upnp_wanipconnection2)
 
 #ifndef TORRENT_DISABLE_LOGGING
 TORRENT_TEST(upnp_ssrf_v4_mapped_loopback) { run_upnp_ssrf_test(); }
+
+TORRENT_TEST(upnp_location_hostname)
+{
+	run_rejected_device_test(
+		"localhost", "/upnp.xml", nullptr, [] { return "with invalid address: localhost"s; });
+	TEST_CHECK(!log_contains("connecting to: http://localhost"));
+}
+
+TORRENT_TEST(upnp_control_url_hostname)
+{
+	run_rejected_device_test(nullptr, "/upnp.xml", "localhost", [] {
+		return "ignoring control URL 'http://localhost:" + std::to_string(g_port) + "/wipconn'";
+	});
+}
+
+TORRENT_TEST(upnp_description_redirect)
+{
+	run_rejected_device_test(nullptr, "/redirect_upnp", nullptr, [] {
+		return "error while fetching control url from: http://" + g_local_address + ":"
+			+ std::to_string(g_port) + "/redirect_upnp";
+	});
+}
 #endif
 
 TORRENT_TEST(upnp_max_mappings)

@@ -16,6 +16,7 @@ see LICENSE file.
 #include "libtorrent/load_torrent.hpp"
 
 #include <libtorrent.h>
+#include <libtorrent_alerts.h>
 #include <stdarg.h>
 #include <unordered_map>
 
@@ -78,7 +79,7 @@ int set_str_value(void* dst, int* size, std::string val)
 {
 	if (*size <= static_cast<int>(val.size())) return -2;
 	std::memcpy(dst, val.c_str(), val.size() + 1);
-	*size = val.size() + 1;
+	*size = static_cast<int>(val.size() + 1);
 	return 0;
 }
 
@@ -163,10 +164,11 @@ lt::add_torrent_params make_add_torrent_params(int tag, va_list lp)
 extern lt::settings_pack make_settings(int tag, va_list);
 extern int settings_key(int tag);
 
+// clang-format off
 extern "C"
 {
 
-TORRENT_EXPORT libtorrent_session* session_create(int tag, ...)
+libtorrent_session* session_create(int tag, ...)
 {
 	using namespace lt;
 
@@ -178,12 +180,12 @@ TORRENT_EXPORT libtorrent_session* session_create(int tag, ...)
 	return reinterpret_cast<libtorrent_session*>(new (std::nothrow) session(std::move(pack)));
 }
 
-TORRENT_EXPORT void session_close(libtorrent_session* ses)
+void session_close(libtorrent_session* ses)
 {
 	delete reinterpret_cast<lt::session*>(ses);
 }
 
-TORRENT_EXPORT int session_add_torrent(libtorrent_session* ses, int tag, ...)
+int session_add_torrent(libtorrent_session* ses, int tag, ...)
 {
 	using namespace lt;
 
@@ -205,7 +207,7 @@ TORRENT_EXPORT int session_add_torrent(libtorrent_session* ses, int tag, ...)
 	return i;
 }
 
-TORRENT_EXPORT void session_remove_torrent(libtorrent_session* ses, int tor, int flags)
+void session_remove_torrent(libtorrent_session* ses, int tor, int flags)
 {
 	lt::torrent_handle h = get_handle(tor);
 	if (!h.is_valid()) return;
@@ -216,7 +218,7 @@ TORRENT_EXPORT void session_remove_torrent(libtorrent_session* ses, int tor, int
 	s->remove_torrent(h, lt::remove_flags_t(flags));
 }
 
-TORRENT_EXPORT int session_pop_alerts(libtorrent_session* ses, libtorrent_alert const** dest, int* len)
+int session_pop_alerts(libtorrent_session* ses, libtorrent_alert const** dest, int* len)
 {
 	auto* s = reinterpret_cast<lt::session*>(ses);
 	if (len == nullptr) return -1;
@@ -234,7 +236,7 @@ TORRENT_EXPORT int session_pop_alerts(libtorrent_session* ses, libtorrent_alert 
 	return 0; // for now
 }
 
-TORRENT_EXPORT int session_set_settings(libtorrent_session* ses, int tag, ...)
+int session_set_settings(libtorrent_session* ses, int tag, ...)
 {
 	va_list lp;
 	va_start(lp, tag);
@@ -247,7 +249,7 @@ TORRENT_EXPORT int session_set_settings(libtorrent_session* ses, int tag, ...)
 	return 0;
 }
 
-TORRENT_EXPORT int session_get_setting(libtorrent_session* ses, int tag, void* value, int* value_size)
+int session_get_setting(libtorrent_session* ses, int tag, void* value, int* value_size)
 {
 	auto* s = reinterpret_cast<lt::session*>(ses);
 	lt::settings_pack sett = s->get_settings();
@@ -270,7 +272,7 @@ TORRENT_EXPORT int session_get_setting(libtorrent_session* ses, int tag, void* v
 	}
 }
 
-TORRENT_EXPORT int torrent_get_status(int tor, torrent_status* s, int struct_size)
+int torrent_get_status(int tor, torrent_status* s, int struct_size)
 {
 	lt::torrent_handle h = get_handle(tor);
 	if (!h.is_valid()) return -1;
@@ -284,7 +286,7 @@ TORRENT_EXPORT int torrent_get_status(int tor, torrent_status* s, int struct_siz
 	std::string err_msg = ts.errc.message();
 	strncpy(s->error, err_msg.c_str(), sizeof(s->error) - 1);
 	s->error[sizeof(s->error) - 1] = '\0';
-	s->next_announce = lt::total_seconds(ts.next_announce);
+	s->next_announce = static_cast<int>(lt::total_seconds(ts.next_announce));
 	strncpy(s->current_tracker, ts.current_tracker.c_str(), sizeof(s->current_tracker)-1);
 	s->current_tracker[sizeof(s->current_tracker)-1] = '\0';
 	s->total_download = ts.total_download;
@@ -293,10 +295,10 @@ TORRENT_EXPORT int torrent_get_status(int tor, torrent_status* s, int struct_siz
 	s->total_payload_upload = ts.total_payload_upload;
 	s->total_failed_bytes = ts.total_failed_bytes;
 	s->total_redundant_bytes = ts.total_redundant_bytes;
-	s->download_rate = ts.download_rate;
-	s->upload_rate = ts.upload_rate;
-	s->download_payload_rate = ts.download_payload_rate;
-	s->upload_payload_rate = ts.upload_payload_rate;
+	s->download_rate = static_cast<float>(ts.download_rate);
+	s->upload_rate = static_cast<float>(ts.upload_rate);
+	s->download_payload_rate = static_cast<float>(ts.download_payload_rate);
+	s->upload_payload_rate = static_cast<float>(ts.upload_payload_rate);
 	s->num_seeds = ts.num_seeds;
 	s->num_peers = ts.num_peers;
 	s->num_complete = ts.num_complete;
@@ -324,7 +326,7 @@ TORRENT_EXPORT int torrent_get_status(int tor, torrent_status* s, int struct_siz
 	return 0;
 }
 
-TORRENT_EXPORT int alert_message(libtorrent_alert const* alert, char* buf, int size)
+int alert_message(libtorrent_alert const* alert, char* buf, int size)
 {
 	if (size <= 0)
 		return -1;
@@ -335,7 +337,7 @@ TORRENT_EXPORT int alert_message(libtorrent_alert const* alert, char* buf, int s
 	return 0;
 }
 
-TORRENT_EXPORT int64_t const* alert_stats_counters(struct libtorrent_alert const* alert, int* count)
+int64_t const* alert_stats_counters(struct libtorrent_alert const* alert, int* count)
 {
 	auto const* a = reinterpret_cast<lt::alert const*>(alert);
 	auto const* sa = lt::alert_cast<lt::session_stats_alert>(a);
@@ -346,35 +348,36 @@ TORRENT_EXPORT int64_t const* alert_stats_counters(struct libtorrent_alert const
 	return counters.data();
 }
 
-TORRENT_EXPORT std::int64_t alert_timestamp(struct libtorrent_alert const* alert)
+std::int64_t alert_timestamp(struct libtorrent_alert const* alert)
 {
 	auto const* a = reinterpret_cast<lt::alert const*>(alert);
 	return std::chrono::duration_cast<std::chrono::microseconds>(
 		a->timestamp().time_since_epoch()).count();
 }
 
-TORRENT_EXPORT int alert_type(struct libtorrent_alert const* alert)
+int alert_type(struct libtorrent_alert const* alert)
 {
 	auto const* a = reinterpret_cast<lt::alert const*>(alert);
 	return a->type();
 }
 
-TORRENT_EXPORT uint32_t alert_category(struct libtorrent_alert const* alert)
+uint32_t alert_category(struct libtorrent_alert const* alert)
 {
 	auto const* a = reinterpret_cast<lt::alert const*>(alert);
 	return static_cast<std::uint32_t>(a->category());
 }
 
-TORRENT_EXPORT int alert_torrent_handle(struct libtorrent_alert const* alert)
+int alert_torrent_handle(struct libtorrent_alert const* alert)
 {
 	auto const* a = reinterpret_cast<lt::alert const*>(alert);
 	int const type = a->type();
+	// when adding an alert, add it below if it derives from torrent_alert,
+	// then update this count
+	static_assert(lt::num_alert_types == 108, "update the list of torrent_alert types");
 	switch (type)
 	{
 		// torrent_alert
-#if TORRENT_ABI_VERSION == 1
-		case lt::torrent_added_alert::alert_type:
-#endif
+		case ALERT_TORRENT_ADDED:
 		case lt::torrent_removed_alert::alert_type:
 		case lt::read_piece_alert::alert_type:
 		case lt::file_completed_alert::alert_type:
@@ -399,17 +402,23 @@ TORRENT_EXPORT int alert_torrent_handle(struct libtorrent_alert const* alert)
 		case lt::metadata_failed_alert::alert_type:
 		case lt::metadata_received_alert::alert_type:
 		case lt::fastresume_rejected_alert::alert_type:
-#if TORRENT_ABI_VERSION <= 2
-		case lt::stats_alert::alert_type:
-#endif
+		case ALERT_STATS:
 		case lt::cache_flushed_alert::alert_type:
-#if TORRENT_ABI_VERSION == 1
-		case lt::anonymous_mode_alert::alert_type:
-#endif
+		case ALERT_ANONYMOUS_MODE:
 		case lt::torrent_error_alert::alert_type:
 		case lt::torrent_need_cert_alert::alert_type:
 		case lt::add_torrent_alert::alert_type:
 		case lt::torrent_log_alert::alert_type:
+		case lt::file_prio_alert::alert_type:
+		case lt::oversized_file_alert::alert_type:
+		case lt::torrent_conflict_alert::alert_type:
+		case lt::peer_info_alert::alert_type:
+		case lt::file_progress_alert::alert_type:
+		case lt::piece_info_alert::alert_type:
+		case lt::piece_availability_alert::alert_type:
+		case lt::tracker_list_alert::alert_type:
+		case lt::file_priorities_alert::alert_type:
+		case lt::file_status_alert::alert_type:
 		// peer_alert
 		case lt::peer_ban_alert::alert_type:
 		case lt::peer_unsnubbed_alert::alert_type:
@@ -446,12 +455,12 @@ TORRENT_EXPORT int alert_torrent_handle(struct libtorrent_alert const* alert)
 	};
 }
 
-TORRENT_EXPORT int find_metric_idx(char const* name)
+int find_metric_idx(char const* name)
 {
 	return lt::find_metric_idx(name);
 }
 
-TORRENT_EXPORT int torrent_set_settings(int tor, int tag, ...)
+int torrent_set_settings(int tor, int tag, ...)
 {
 	lt::torrent_handle h = get_handle(tor);
 	if (!h.is_valid()) return -1;
@@ -501,7 +510,7 @@ TORRENT_EXPORT int torrent_set_settings(int tor, int tag, ...)
 	return 0;
 }
 
-TORRENT_EXPORT int torrent_get_setting(int const tor, int const tag, void* value, int* value_size)
+int torrent_get_setting(int const tor, int const tag, void* value, int* value_size)
 {
 	lt::torrent_handle h = get_handle(tor);
 	if (!h.is_valid()) return -1;
@@ -524,4 +533,4 @@ TORRENT_EXPORT int torrent_get_setting(int const tor, int const tag, void* value
 }
 
 } // extern "C"
-
+// clang-format on

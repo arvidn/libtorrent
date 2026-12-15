@@ -153,6 +153,7 @@ namespace {
 #include <Security/SecTrustSettings.h>
 #include <Security/SecCertificate.h>
 #include <Security/SecPolicy.h>
+#include "libtorrent/aux_/cf_ref.hpp"
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/x509v3.h>
@@ -160,7 +161,8 @@ namespace {
 #endif
 #endif // TORRENT_USE_OPENSSL
 
-#if defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX
+#if defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX \
+	&& !defined TORRENT_BUILD_SIMULATOR
 namespace {
 
 enum class trust_result
@@ -174,35 +176,30 @@ enum class trust_result
 // modeling certificate-transparency-go's x509/root_cgo_darwin.go
 trust_result ssl_trust_result(SecCertificateRef cert)
 {
-	CFArrayRef settings = nullptr;
+	lt::aux::CFRef<CFArrayRef> settings;
 	// user trust settings overrule admin trust settings
-	if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainUser, &settings)
-			!= errSecSuccess
-		|| settings == nullptr)
+	for (auto const domain : {kSecTrustSettingsDomainUser, kSecTrustSettingsDomainAdmin})
 	{
-		if (settings != nullptr)
-			CFRelease(settings);
+		CFArrayRef settings_ptr = nullptr;
+		OSStatus const status = SecTrustSettingsCopyTrustSettings(cert, domain, &settings_ptr);
+		// the array may be returned even on failure
+		settings = lt::aux::CFRef<CFArrayRef>{settings_ptr};
+		if (status == errSecSuccess && settings)
+			break;
 		settings = nullptr;
-		if (SecTrustSettingsCopyTrustSettings(cert, kSecTrustSettingsDomainAdmin, &settings)
-				!= errSecSuccess
-			|| settings == nullptr)
-		{
-			if (settings != nullptr)
-				CFRelease(settings);
-			return trust_result::unspecified;
-		}
 	}
-	auto const release_settings = libtorrent::aux::scope_end([&] { CFRelease(settings); });
+	if (!settings)
+		return trust_result::unspecified;
 
 	// an empty settings array means "always trust this certificate"
-	if (CFArrayGetCount(settings) == 0)
+	if (CFArrayGetCount(settings.get()) == 0)
 		return trust_result::trusted;
 
 	trust_result result = trust_result::unspecified;
-	CFIndex const num_settings = CFArrayGetCount(settings);
+	CFIndex const num_settings = CFArrayGetCount(settings.get());
 	for (CFIndex i = 0; i < num_settings; ++i)
 	{
-		CFTypeRef const entry = CFArrayGetValueAtIndex(settings, i);
+		CFTypeRef const entry = CFArrayGetValueAtIndex(settings.get(), i);
 		if (entry == nullptr || CFGetTypeID(entry) != CFDictionaryGetTypeID())
 			continue;
 		auto const dict = static_cast<CFDictionaryRef>(entry);
@@ -214,13 +211,9 @@ trust_result ssl_trust_result(SecCertificateRef cert)
 			if (CFGetTypeID(policy_value) != SecPolicyGetTypeID())
 				continue;
 			auto const policy = static_cast<SecPolicyRef>(const_cast<void*>(policy_value));
-			CFDictionaryRef const props = SecPolicyCopyProperties(policy);
-			auto const release_props = libtorrent::aux::scope_end([&] {
-				if (props != nullptr)
-					CFRelease(props);
-			});
+			lt::aux::CFRef<CFDictionaryRef> const props{SecPolicyCopyProperties(policy)};
 			CFTypeRef const oid =
-				props != nullptr ? CFDictionaryGetValue(props, kSecPolicyOid) : nullptr;
+				props ? CFDictionaryGetValue(props.get(), kSecPolicyOid) : nullptr;
 			if (oid == nullptr || !CFEqual(oid, kSecPolicyAppleSSL))
 				continue;
 		}
@@ -254,7 +247,7 @@ trust_result ssl_trust_result(SecCertificateRef cert)
 	return result;
 }
 }
-#endif // TORRENT_USE_OPENSSL && __APPLE__ && TARGET_OS_OSX
+#endif // TORRENT_USE_OPENSSL && __APPLE__ && TARGET_OS_OSX && !TORRENT_BUILD_SIMULATOR
 
 #ifdef TORRENT_WINDOWS
 // for ERROR_SEM_TIMEOUT
@@ -757,13 +750,14 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 					 kSecTrustSettingsDomainAdmin,
 					 kSecTrustSettingsDomainUser})
 			{
-				CFArrayRef certs = nullptr;
+				CFArrayRef certs_ptr = nullptr;
+				OSStatus const status = SecTrustSettingsCopyCertificates(domain, &certs_ptr);
+				// the array may be returned even on failure
+				aux::CFRef<CFArrayRef> const certs{certs_ptr};
 				// this is best effort
-				if (SecTrustSettingsCopyCertificates(domain, &certs) != errSecSuccess
-					|| certs == nullptr)
+				if (status != errSecSuccess || !certs)
 					continue;
-				auto const release_certs = aux::scope_end([&] { CFRelease(certs); });
-				CFIndex const num_certs = CFArrayGetCount(certs);
+				CFIndex const num_certs = CFArrayGetCount(certs.get());
 				// /etc/ssl/cert.pem is a stale copy of the system roots, and would
 				// re-add ones distrusted in the admin or user trust settings
 				if (domain == kSecTrustSettingsDomainSystem && num_certs > 0)
@@ -771,7 +765,7 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 				for (CFIndex i = 0; i < num_certs; ++i)
 				{
 					auto const cert = static_cast<SecCertificateRef>(
-						const_cast<void*>(CFArrayGetValueAtIndex(certs, i)));
+						const_cast<void*>(CFArrayGetValueAtIndex(certs.get(), i)));
 					if (cert == nullptr)
 						continue;
 
@@ -784,18 +778,18 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 					if (!trusted)
 						continue;
 
-					CFDataRef const der = SecCertificateCopyData(cert);
-					if (der == nullptr)
+					aux::CFRef<CFDataRef> const der{SecCertificateCopyData(cert)};
+					if (!der)
 						continue;
-					auto const release_der = aux::scope_end([&] { CFRelease(der); });
-					unsigned char const* cert_ptr = CFDataGetBytePtr(der);
+					unsigned char const* cert_ptr = CFDataGetBytePtr(der.get());
 #ifdef TORRENT_USE_WOLFSSL
 					using der_len_t = int;
 #else
 					using der_len_t = long;
 #endif
 					std::unique_ptr<X509, decltype(&X509_free)> const x509(
-						d2i_X509(nullptr, &cert_ptr, static_cast<der_len_t>(CFDataGetLength(der))),
+						d2i_X509(
+							nullptr, &cert_ptr, static_cast<der_len_t>(CFDataGetLength(der.get()))),
 						&X509_free);
 					// this is best effort
 					if (!x509)
@@ -1452,17 +1446,6 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 			i->set_ip_filter(m_ip_filter);
 	}
 
-	void session_impl::ban_ip(address addr)
-	{
-		TORRENT_ASSERT(is_single_thread());
-		if (!m_ip_filter) m_ip_filter = std::make_shared<ip_filter>();
-		m_ip_filter->add_rule(addr, addr, ip_filter::blocked);
-		if (m_alerts.should_post<ip_ban_alert>())
-			m_alerts.emplace_alert<ip_ban_alert>(addr);
-		for (auto& i : m_torrents)
-			i->set_ip_filter(m_ip_filter);
-	}
-
 	ip_filter const& session_impl::get_ip_filter()
 	{
 		TORRENT_ASSERT(is_single_thread());
@@ -1842,6 +1825,18 @@ namespace {
 		ls.max_utp_receive_window = current.value() / 4 * 3;
 #endif
 	}
+
+	bool port_unavailable(error_code const& ec)
+	{
+		return ec == error_code(error::address_in_use)
+#ifdef TORRENT_WINDOWS
+			// Windows reports WSAEACCES rather than WSAEADDRINUSE for ports in
+			// an excluded port range and for conflicts with sockets bound with
+			// SO_EXCLUSIVEADDRUSE
+			|| ec == error_code(error::access_denied)
+#endif
+			;
+	}
 	} // anonymous namespace
 
 	std::shared_ptr<listen_socket_t> session_impl::setup_listener(
@@ -1975,7 +1970,7 @@ retry:
 			ret->sock->bind(bind_ep, ec);
 			last_op = operation_t::sock_bind;
 
-			while (ec == error_code(error::address_in_use) && retries > 0)
+			while (port_unavailable(ec) && retries > 0)
 			{
 				TORRENT_ASSERT_VAL(ec, ec);
 #ifndef TORRENT_DISABLE_LOGGING
@@ -1995,7 +1990,7 @@ retry:
 				ret->sock->bind(bind_ep, ec);
 			}
 
-			if (ec == error_code(error::address_in_use)
+			if (port_unavailable(ec)
 				&& m_settings.get_bool(settings_pack::listen_system_port_fallback)
 				&& bind_ep.port() != 0)
 			{
@@ -2118,7 +2113,7 @@ retry:
 #endif
 			ret->udp_sock->sock.bind(udp_bind_ep, ec);
 
-			while (ec == error_code(error::address_in_use) && retries > 0)
+			while (port_unavailable(ec) && retries > 0)
 			{
 				TORRENT_ASSERT_VAL(ec, ec);
 #ifndef TORRENT_DISABLE_LOGGING
@@ -2138,7 +2133,7 @@ retry:
 				ret->udp_sock->sock.bind(udp_bind_ep, ec);
 			}
 
-			if (ec == error_code(error::address_in_use)
+			if (port_unavailable(ec)
 				&& m_settings.get_bool(settings_pack::listen_system_port_fallback)
 				&& udp_bind_ep.port() != 0)
 			{
@@ -2748,6 +2743,10 @@ retry:
 	void session_impl::on_i2p_accept(error_code const& e)
 	{
 		COMPLETE_ASYNC("session_impl::on_i2p_accept");
+		// whatever the outcome, this accept is done. A socket left behind would
+		// keep open_new_incoming_i2p_connection() from ever accepting again,
+		// not even on a new SAM session
+		auto reset_socket = aux::scope_end([&] { m_i2p_listen_socket.reset(); });
 		if (e == boost::asio::error::operation_aborted) return;
 		if (e)
 		{
@@ -2778,6 +2777,8 @@ retry:
 			incoming_connection(std::move(*m_i2p_listen_socket));
 		}
 		m_i2p_listen_socket.reset();
+		// don't reset the socket the next accept is about to use
+		reset_socket.disarm();
 		open_new_incoming_i2p_connection();
 	}
 

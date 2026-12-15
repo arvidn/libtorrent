@@ -23,6 +23,7 @@ see LICENSE file.
 #include "libtorrent/aux_/sliding_average.hpp"
 #include "libtorrent/address.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
+#include "libtorrent/aux_/random.hpp"
 
 #include <functional>
 
@@ -628,6 +629,8 @@ struct utp_socket_impl
 	bool send_pkt(int flags = 0);
 	bool resend_packet(packet* p, bool fast_resend = false);
 	void send_reset(std::uint16_t ack_nr);
+	std::uint32_t timestamp(time_point now) const;
+	bool valid_timestamp_echo(utp_header const* ph, time_point now) const;
 	std::pair<std::uint32_t, int> parse_sack(std::uint16_t packet_ack, std::uint8_t const* ptr
 		, int size, time_point now);
 	void parse_close_reason(std::uint8_t const* ptr, int size);
@@ -839,6 +842,10 @@ private:
 	// the timestamp diff in the last packet received
 	// this is what we'll send back
 	std::uint32_t m_reply_micro = 0;
+
+	// added to the timestamps we send. The other end echoes it back in
+	// timestamp_difference_microseconds, which shows it receives our packets
+	std::uint32_t const m_timestamp_offset = aux::random(0xffffffff);
 
 	// this is the advertised receive window the other end sent
 	// we'll never have more un-acked bytes in flight

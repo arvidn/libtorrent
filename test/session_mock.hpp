@@ -72,7 +72,6 @@ struct session_mock : aux::session_interface
 	void remove_torrent_impl(std::shared_ptr<aux::torrent>, remove_flags_t) override {}
 
 	port_filter const& get_port_filter() const override { return _port_filter; }
-	void ban_ip(address) override {}
 
 	std::uint16_t session_time() const override { return 0; }
 	time_point session_start_time() const override { return _start_time; }

@@ -188,7 +188,12 @@ struct TORRENT_EXPORT announce_infohash
 		announce_entry(announce_entry const&);
 		announce_entry& operator=(announce_entry const&) &;
 
-		// tracker URL as it appeared in the torrent file
+		// the tracker's announce URL. When the tracker is added to a torrent,
+		// its scheme and hostname are lower-cased, since they are
+		// case-insensitive. The URLs reported back by
+		// torrent_handle::trackers(), in alerts and in resume data are in
+		// this normalized form. The zone ID of an IPv6 literal, and URLs that
+		// fail to parse, are left unchanged.
 		std::string url;
 
 		// the current ``&trackerid=`` argument passed to the tracker.

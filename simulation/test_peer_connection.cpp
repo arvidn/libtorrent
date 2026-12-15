@@ -37,9 +37,12 @@ see LICENSE file.
 #include "test_utils.hpp"
 #include "setup_transfer.hpp"
 #include "create_torrent.hpp"
+#include "disk_io.hpp"
 #include "simulator/simulator.hpp"
 #include "simulator/utils.hpp"
 #include "simulator/queue.hpp"
+
+using namespace std::chrono_literals;
 
 // a dummy SHA-1 hash: `fill` repeated to fill all 20 bytes
 lt::sha1_hash dummy_sha1(char const fill = 'a')
@@ -58,12 +61,15 @@ lt::sha256_hash dummy_sha256(char const fill = 'a')
 // its handshake, invokes peer_fun(fake_peer&) once the connection is up,
 // and forwards every subsequent alert to test(alert const*). `connect_ih`
 // is independent of what's in `params` so callers can exercise a
-// mismatched or not-yet-resolved info-hash (e.g. a magnet add).
+// mismatched or not-yet-resolved info-hash (e.g. a magnet add). Without a
+// `disk_io` constructor, the session uses disabled_disk_io, except in seed
+// mode.
 template <typename PeerFun, typename TestFun>
 void run_fake_peer_session(lt::add_torrent_params params,
 	lt::sha1_hash const& connect_ih,
 	PeerFun&& peer_fun,
-	TestFun&& test)
+	TestFun&& test,
+	lt::disk_io_constructor_type disk_io = {})
 {
 	sim::default_config cfg;
 	sim::simulation sim{cfg};
@@ -73,7 +79,9 @@ void run_fake_peer_session(lt::add_torrent_params params,
 	lt::session_params sp;
 	sp.settings = settings();
 	sp.settings.set_int(lt::settings_pack::alert_mask, lt::alert_category::all & ~lt::alert_category::stats);
-	if (!(params.flags & lt::torrent_flags::seed_mode))
+	if (disk_io)
+		sp.disk_io_constructor = std::move(disk_io);
+	else if (!(params.flags & lt::torrent_flags::seed_mode))
 		sp.disk_io_constructor = lt::disabled_disk_io_constructor;
 
 	// create session
@@ -131,13 +139,16 @@ void test_peer(lt::torrent_flags_t const flags, PeerFun&& peer_fun, TestFun&& te
 // around the acquire-metadata transition (torrent::set_metadata()),
 // which a torrent that already has valid metadata never exercises.
 template <typename PeerFun, typename TestFun>
-void test_peer_magnet(lt::info_hash_t const& hashes, PeerFun&& peer_fun, TestFun&& test)
+void test_peer_magnet(lt::info_hash_t const& hashes,
+	PeerFun&& peer_fun,
+	TestFun&& test,
+	lt::disk_io_constructor_type disk_io = {})
 {
 	lt::add_torrent_params params;
 	params.info_hashes = hashes;
 	params.save_path = ".";
 
-	run_fake_peer_session(std::move(params), hashes.get_best(), peer_fun, test);
+	run_fake_peer_session(std::move(params), hashes.get_best(), peer_fun, test, std::move(disk_io));
 }
 
 struct peer_errors
@@ -366,6 +377,38 @@ struct built_torrent
 	std::vector<char> metadata; // raw bencoded info-dict, for set_metadata()
 };
 
+built_torrent from_params(lt::add_torrent_params const& atp)
+{
+	built_torrent ret;
+	ret.hashes = atp.ti->info_hashes();
+	auto const info = atp.ti->info_section();
+	ret.metadata.assign(info.begin(), info.end());
+	return ret;
+}
+
+// the metadata must fit in a single ut_metadata piece (16 kiB)
+void send_metadata(fake_peer& p, std::vector<char> const& metadata)
+{
+	int const ut_metadata_piece_size = 16 * 1024;
+	if (int(metadata.size()) > ut_metadata_piece_size)
+	{
+		TEST_ERROR("metadata does not fit in a single ut_metadata piece: "
+			+ std::to_string(metadata.size()));
+		return;
+	}
+
+	// d1:md11:ut_metadatai2ee13:metadata_sizei<N>ee
+	std::string const extended_handshake =
+		"d1:md11:ut_metadatai2ee13:metadata_sizei" + std::to_string(metadata.size()) + "ee";
+	p.send_extended(0, extended_handshake);
+
+	// d8:msg_typei1e5:piecei0e10:total_sizei<N>ee<metadata>
+	std::string metadata_piece =
+		"d8:msg_typei1e5:piecei0e10:total_sizei" + std::to_string(metadata.size()) + "ee";
+	metadata_piece.insert(metadata_piece.end(), metadata.begin(), metadata.end());
+	p.send_extended(2, metadata_piece);
+}
+
 // a single-file, single-piece torrent, either v1-only or genuinely hybrid
 built_torrent build_torrent(bool const hybrid, std::string_view const root_cert = {})
 {
@@ -387,13 +430,7 @@ built_torrent build_torrent(bool const hybrid, std::string_view const root_cert 
 
 	std::vector<char> buf;
 	lt::bencode(std::back_inserter(buf), t.generate());
-	lt::add_torrent_params const atp = lt::load_torrent_buffer(buf);
-
-	built_torrent ret;
-	ret.hashes = atp.ti->info_hashes();
-	auto const info = atp.ti->info_section();
-	ret.metadata.assign(info.begin(), info.end());
-	return ret;
+	return from_params(lt::load_torrent_buffer(buf));
 }
 
 // BEP 78 hash_request / hashes / hash_reject payload: a 32-byte file root
@@ -407,23 +444,6 @@ std::vector<char> hash_msg_payload() { return std::vector<char>(32 + 4 * 4, '\0'
 std::array<char, 8> const v2_claim_reserved{0, 0, 0, 0, 0, 0x10, 0, 0x10};
 // reserved bytes advertising only BEP 10 (extended protocol)
 std::array<char, 8> const no_v2_claim_reserved{0, 0, 0, 0, 0, 0x10, 0, 0};
-
-// sends the BEP 10 extended handshake and the whole info-dict as a single
-// unsolicited BEP 9 piece. The peer must advertise BEP 10 in its reserved
-// bits.
-void send_metadata(fake_peer& p, std::vector<char> const& metadata)
-{
-	// d1:md11:ut_metadatai2ee13:metadata_sizei<N>ee
-	std::string const extended_handshake =
-		"d1:md11:ut_metadatai2ee13:metadata_sizei" + std::to_string(metadata.size()) + "ee";
-	p.send_extended(0, extended_handshake);
-
-	// d8:msg_typei1e5:piecei0e10:total_sizei<N>ee<metadata>
-	std::string metadata_piece =
-		"d8:msg_typei1e5:piecei0e10:total_sizei" + std::to_string(metadata.size()) + "ee";
-	metadata_piece.insert(metadata_piece.end(), metadata.begin(), metadata.end());
-	p.send_extended(2, metadata_piece);
-}
 
 // runs one edge case: what torrent the peer connects to, what it claims and
 // sends, and what libtorrent is expected to do about it. New cases can be
@@ -513,6 +533,107 @@ TORRENT_TEST(hybrid_honest_v2_claim_hash_request_not_rejected)
 {
 	// an unrecognized file-root gets a hash_reject reply, not a disconnect
 	run_metadata_edge_case(true, v2_claim_reserved, 21, true, false);
+}
+
+// A peer that was connected while the torrent had no metadata stays
+// connected when the metadata arrives and the files are checked. Piece data
+// it sends during the check must not be written, since the check may be
+// hashing the same piece, and a disk_interface may only see one async_hash()
+// per piece between fences.
+TORRENT_TEST(piece_while_checking_is_discarded)
+{
+	built_torrent const bt = from_params(::create_test_torrent(10, lt::create_torrent::v1_only, 4));
+
+	bool metadata_received = false;
+	bool unwanted_block = false;
+	bool checked = false;
+	bool unwanted_block_while_checking = false;
+	bool block_finished = false;
+	test_peer_magnet(
+		bt.hashes,
+		[&](fake_peer& p) {
+			// BEP 10 and the fast extension, for have_all
+			p.set_reserved_bits({0, 0, 0, 0, 0, 0x10, 0, 0x04});
+			send_metadata(p, bt.metadata);
+			p.send_have_all();
+			p.send_message(1); // unchoke
+
+			// unrequested, and of the piece the check is still hashing
+			std::vector<char> const block(8 + lt::default_block_size, '\0');
+			p.send_message(7, block);
+		},
+		[&](lt::alert const* a) {
+			if (lt::alert_cast<lt::metadata_received_alert>(a))
+				metadata_received = true;
+			if (lt::alert_cast<lt::unwanted_block_alert>(a))
+			{
+				unwanted_block = true;
+				unwanted_block_while_checking = !checked;
+			}
+			if (lt::alert_cast<lt::torrent_checked_alert>(a))
+				checked = true;
+			if (lt::alert_cast<lt::block_finished_alert>(a))
+				block_finished = true;
+		},
+		// some files are on disk, so the torrent is checked once it has
+		// metadata. Delaying the hash of piece 0 keeps the check running until
+		// the peer's piece data has arrived
+		test_disk()
+			.set_files(existing_files_mode::partial_valid)
+			.set_slow_hash(lt::piece_index_t{0}, 10s));
+
+	TEST_CHECK(metadata_received);
+	TEST_CHECK(checked);
+	// otherwise the test did not exercise the check
+	TEST_CHECK(unwanted_block);
+	TEST_CHECK(unwanted_block_while_checking);
+	TEST_CHECK(!block_finished);
+}
+
+// A piece deadline set while the files are being checked must not issue
+// time-critical requests until the check is done, since the requested piece
+// data could not be written during the check
+TORRENT_TEST(time_critical_request_while_checking)
+{
+	built_torrent const bt = from_params(::create_test_torrent(10, lt::create_torrent::v1_only, 4));
+
+	bool checked = false;
+	bool requested_while_checking = false;
+	bool requested = false;
+	test_peer_magnet(
+		bt.hashes,
+		[&](fake_peer& p) {
+			// BEP 10 and the fast extension, for have_all
+			p.set_reserved_bits({0, 0, 0, 0, 0, 0x10, 0, 0x04});
+			send_metadata(p, bt.metadata);
+			p.send_have_all();
+			p.send_message(1); // unchoke
+		},
+		[&](lt::alert const* a) {
+			if (auto const* mr = lt::alert_cast<lt::metadata_received_alert>(a))
+			{
+				// partial_valid leaves the second half missing
+				mr->handle.set_piece_deadline(lt::piece_index_t{9}, 0);
+			}
+			if (lt::alert_cast<lt::block_downloading_alert>(a))
+			{
+				requested = true;
+				if (!checked)
+					requested_while_checking = true;
+			}
+			if (lt::alert_cast<lt::torrent_checked_alert>(a))
+				checked = true;
+		},
+		// delaying the hash of piece 0 keeps the check running across several
+		// second_tick()s, which is when time-critical pieces are requested
+		test_disk()
+			.set_files(existing_files_mode::partial_valid)
+			.set_slow_hash(lt::piece_index_t{0}, 10s));
+
+	TEST_CHECK(checked);
+	TEST_CHECK(!requested_while_checking);
+	// otherwise the peer could not have been sent requests at all
+	TEST_CHECK(requested);
 }
 
 // Sending a time-critical request moves its bytes between two queues. This

@@ -1005,8 +1005,7 @@ void utp_socket_impl::send_syn()
 
 	time_point const now = clock_type::now();
 	p->send_time = now;
-	h->timestamp_microseconds = std::uint32_t(
-		total_microseconds(now.time_since_epoch()) & 0xffffffff);
+	h->timestamp_microseconds = timestamp(now);
 
 #if TORRENT_UTP_LOG
 	UTP_LOGV("%8p: send_syn seq_nr:%d id:%d target:%s\n"
@@ -1120,6 +1119,38 @@ void utp_socket_impl::send_fin()
 #endif
 }
 
+std::uint32_t utp_socket_impl::timestamp(time_point const now) const
+{
+	std::uint32_t const ret =
+		std::uint32_t(total_microseconds(now.time_since_epoch())) + m_timestamp_offset;
+	// 0 means "no timestamp", the other end would not echo it
+	return ret == 0 ? 1 : ret;
+}
+
+bool utp_socket_impl::valid_timestamp_echo(utp_header const* ph, time_point const now) const
+{
+	using namespace std::chrono_literals;
+
+	// a larger window makes the echo a weaker check
+	constexpr auto max_rtt = 5s;
+	// tolerates clock skew between our and the other end's clocks over the
+	// time it holds on to our packet before replying, as well as coarse
+	// timestamp resolution
+	constexpr auto max_skew = 100ms;
+
+	std::uint32_t const diff = ph->timestamp_difference_microseconds;
+	// a peer that has received a packet from us has a sample
+	if (diff == 0)
+		return false;
+
+	// the other end's send time minus its delay sample cancels out its
+	// clock, leaving the timestamp we sent plus the time the other end held
+	// on to it. What remains between that and now is the round-trip time
+	std::uint32_t const echo = std::uint32_t(ph->timestamp_microseconds) - diff;
+	std::uint32_t const rtt = timestamp(now) - echo + std::uint32_t(total_microseconds(max_skew));
+	return rtt <= std::uint32_t(total_microseconds(max_rtt + max_skew));
+}
+
 void utp_socket_impl::send_reset(std::uint16_t const ack_nr)
 {
 	INVARIANT_CHECK;
@@ -1133,8 +1164,7 @@ void utp_socket_impl::send_reset(std::uint16_t const ack_nr)
 	h.seq_nr = std::uint16_t(random(0xffff));
 	h.ack_nr = ack_nr;
 	time_point const now = clock_type::now();
-	h.timestamp_microseconds = std::uint32_t(
-		total_microseconds(now.time_since_epoch()) & 0xffffffff);
+	h.timestamp_microseconds = timestamp(now);
 
 	UTP_LOGV("%8p: send_reset seq_nr:%d id:%d ack_nr:%d\n"
 		, static_cast<void*>(this), int(h.seq_nr), int(m_send_id), int(ack_nr));
@@ -1768,8 +1798,7 @@ bool utp_socket_impl::send_pkt(int const flags)
 	// fill in the timestamp as late as possible
 	time_point const now = clock_type::now();
 	p->send_time = now;
-	h->timestamp_microseconds = std::uint32_t(
-		total_microseconds(now.time_since_epoch()) & 0xffffffff);
+	h->timestamp_microseconds = timestamp(now);
 
 #if TORRENT_UTP_LOG
 	UTP_LOG("%8p: sending packet seq_nr:%d ack_nr:%d type:%s "
@@ -1996,8 +2025,7 @@ bool utp_socket_impl::resend_packet(packet* p, bool fast_resend)
 	// update packet header
 	h->timestamp_difference_microseconds = m_reply_micro;
 	p->send_time = clock_type::now();
-	h->timestamp_microseconds = std::uint32_t(
-		total_microseconds(p->send_time.time_since_epoch()) & 0xffffffff);
+	h->timestamp_microseconds = timestamp(p->send_time);
 
 	// if the packet has a selective ack header, we'll need
 	// to update it
@@ -2495,7 +2523,10 @@ void utp_socket_impl::init_mtu(int const mtu)
 		, static_cast<void*>(this), m_mtu, m_mtu_floor, m_mtu_ceiling);
 }
 
-// return false if this is an invalid packet
+// returns false if this isn't a uTP packet for this socket, which lets the
+// caller hand it to other users of the UDP socket. Well-formed packets that
+// are dropped, e.g. for failing the ack_nr or timestamp echo checks, still
+// return true
 bool utp_socket_impl::incoming_packet(span<char const> b
 	, udp::endpoint const& ep, time_point receive_time)
 {
@@ -2552,39 +2583,6 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 		return true;
 	}
 
-	bool step = false;
-	if (receive_time - m_last_history_step > minutes(1))
-	{
-		step = true;
-		m_last_history_step = receive_time;
-	}
-
-	// this is the difference between their send time and our receive time
-	// 0 means no sample yet
-	std::uint32_t their_delay = 0;
-	if (ph->timestamp_microseconds != 0)
-	{
-		auto timestamp = static_cast<std::uint32_t>(total_microseconds(
-			receive_time.time_since_epoch()) & 0xffffffff);
-		m_reply_micro = timestamp - ph->timestamp_microseconds;
-		std::uint32_t const prev_base = m_their_delay_hist.initialized() ? m_their_delay_hist.base() : 0;
-		their_delay = m_their_delay_hist.add_sample(m_reply_micro, step);
-		int const base_change = int(m_their_delay_hist.base() - prev_base);
-		UTP_LOGV("%8p: their_delay::add_sample:%u prev_base:%u new_base:%u\n"
-			, static_cast<void*>(this), m_reply_micro, prev_base, m_their_delay_hist.base());
-
-		if (prev_base && base_change < 0 && base_change > -10000 && m_delay_hist.initialized())
-		{
-			// their base delay went down. This is caused by clock drift. To compensate,
-			// adjust our base delay upwards
-			// don't adjust more than 10 ms. If the change is that big, something is probably wrong
-			m_delay_hist.adjust_base(-base_change);
-		}
-
-		UTP_LOGV("%8p: incoming packet reply_micro:%u base_change:%d\n"
-			, static_cast<void*>(this), m_reply_micro, prev_base ? base_change : 0);
-	}
-
 	bool const state_or_fin = ph->get_type() == ST_STATE
 		|| ph->get_type() == ST_FIN;
 
@@ -2606,15 +2604,33 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 			&& state_or_fin)
 		? m_seq_nr : (m_seq_nr - 1) & ACK_MASK;
 
+	// until the other end has shown it receives our packets, the ack_nr has
+	// to match exactly
+	std::uint16_t const min_ack_nr =
+		m_confirmed ? std::uint16_t((m_acked_seq_nr - dup_ack_limit) & ACK_MASK) : m_acked_seq_nr;
+
 	if ((state() != state_t::none || ph->get_type() != ST_SYN)
 		&& (compare_less_wrap(cmp_seq_nr, ph->ack_nr, ACK_MASK)
-			|| compare_less_wrap(ph->ack_nr, m_acked_seq_nr
-				- dup_ack_limit, ACK_MASK)))
+			|| compare_less_wrap(ph->ack_nr, min_ack_nr, ACK_MASK)))
 	{
 		UTP_LOG("%8p: ERROR: incoming packet ack_nr:%d our seq_nr:%d our "
 			"acked_seq_nr:%d (ignored)\n"
 			, static_cast<void*>(this), int(ph->ack_nr), m_seq_nr, m_acked_seq_nr);
 		m_sm.inc_stats_counter(counters::utp_redundant_pkts_in);
+		return true;
+	}
+
+	// an outgoing connection is confirmed as it leaves syn_sent, so this is
+	// an incoming one. Like the ack_nr, the timestamp echo shows the other
+	// end receives our packets
+	if (!m_confirmed && state() == state_t::connected && !valid_timestamp_echo(ph, receive_time))
+	{
+		UTP_LOG("%8p: ERROR: invalid timestamp echo on unconfirmed connection "
+				"timestamp:%u diff:%u (ignored)\n",
+			static_cast<void*>(this),
+			std::uint32_t(ph->timestamp_microseconds),
+			std::uint32_t(ph->timestamp_difference_microseconds));
+		m_sm.inc_stats_counter(counters::utp_invalid_pkts_in);
 		return true;
 	}
 
@@ -2668,6 +2684,45 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 		set_state(state_t::error_wait);
 		test_socket_state();
 		return true;
+	}
+
+	bool step = false;
+	if (receive_time - m_last_history_step > minutes(1))
+	{
+		step = true;
+		m_last_history_step = receive_time;
+	}
+
+	// this is the difference between their send time and our receive time
+	// 0 means no sample yet
+	std::uint32_t their_delay = 0;
+	if (ph->timestamp_microseconds != 0)
+	{
+		// the other end treats this as the difference between its clock and
+		// ours, so it has to be relative to the clock our timestamps use
+		m_reply_micro = timestamp(receive_time) - ph->timestamp_microseconds;
+		std::uint32_t const prev_base =
+			m_their_delay_hist.initialized() ? m_their_delay_hist.base() : 0;
+		their_delay = m_their_delay_hist.add_sample(m_reply_micro, step);
+		int const base_change = int(m_their_delay_hist.base() - prev_base);
+		UTP_LOGV("%8p: their_delay::add_sample:%u prev_base:%u new_base:%u\n",
+			static_cast<void*>(this),
+			m_reply_micro,
+			prev_base,
+			m_their_delay_hist.base());
+
+		if (prev_base && base_change < 0 && base_change > -10000 && m_delay_hist.initialized())
+		{
+			// their base delay went down. This is caused by clock drift. To compensate,
+			// adjust our base delay upwards
+			// don't adjust more than 10 ms. If the change is that big, something is probably wrong
+			m_delay_hist.adjust_base(-base_change);
+		}
+
+		UTP_LOGV("%8p: incoming packet reply_micro:%u base_change:%d\n",
+			static_cast<void*>(this),
+			m_reply_micro,
+			prev_base ? base_change : 0);
 	}
 
 	++m_in_packets;

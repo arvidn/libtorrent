@@ -25,6 +25,7 @@ see LICENSE file.
 #include "libtorrent/performance_counters.hpp" // for counters
 #include "libtorrent/extensions/ut_pex.hpp"
 #include "libtorrent/aux_/time.hpp"
+#include "libtorrent/aux_/pex_rate_limit.hpp"
 #include "libtorrent/aux_/ip_helpers.hpp" // for is_v4
 
 #ifndef TORRENT_DISABLE_EXTENSIONS
@@ -216,14 +217,7 @@ namespace libtorrent { namespace {
 			: m_torrent(t)
 			, m_pc(pc)
 			, m_tp(tp)
-			, m_last_msg(min_time())
-		{
-			const int num_pex_timers = sizeof(m_last_pex) / sizeof(m_last_pex[0]);
-			for (int i = 0; i < num_pex_timers; ++i)
-			{
-				m_last_pex[i] = min_time();
-			}
-		}
+		{}
 
 		// explicitly disallow assignment, to silence msvc warning
 		ut_pex_peer_plugin& operator=(ut_pex_peer_plugin const&) = delete;
@@ -264,19 +258,11 @@ namespace libtorrent { namespace {
 
 			if (int(body.size()) < length) return true;
 
-			time_point const now = aux::time_now();
-			if (now - seconds(60) <  m_last_pex[0])
+			if (m_rate_limit.incoming(aux::time_now()))
 			{
-				// this client appears to be trying to flood us
-				// with pex messages. Don't allow that.
 				m_pc.disconnect(errors::too_frequent_pex, operation_t::bittorrent);
 				return true;
 			}
-
-			int const num_pex_timers = sizeof(m_last_pex) / sizeof(m_last_pex[0]);
-			for (int i = 0; i < num_pex_timers - 1; ++i)
-				m_last_pex[i] = m_last_pex[i + 1];
-			m_last_pex[num_pex_timers - 1] = now;
 
 			bdecode_node pex_msg;
 			error_code ec;
@@ -576,16 +562,9 @@ namespace libtorrent { namespace {
 		aux::peer_connection& m_pc;
 		ut_pex_plugin& m_tp;
 
-		// the last pex messages we received
-		// [0] is the oldest one. There is a problem with
-		// rate limited connections, because we may sit
-		// for a long time, accumulating pex messages, and
-		// then once we read from the socket it will look like
-		// we received them all back to back. That's why
-		// we look at 6 pex messages back.
-		time_point m_last_pex[6];
+		aux::pex_rate_limit m_rate_limit;
 
-		time_point m_last_msg;
+		time_point m_last_msg = min_time();
 		int m_message_index = 0;
 
 		// this is initialized to true, and set to
