@@ -7117,8 +7117,8 @@ namespace {
 	{
 		if (!m_hash_picker) return;
 		m_hash_picker->hashes_rejected(req);
-		// we need to poke all of the v2 peers in case there are no other
-		// outstanding hash requests
+		// the rejected request stays ineligible until min_request_interval has
+		// passed, so this can only issue other pending hash requests
 		for (auto peer : m_connections)
 		{
 			if (peer->type() != connection_type::bittorrent) continue;
