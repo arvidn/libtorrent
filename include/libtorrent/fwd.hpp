@@ -129,7 +129,6 @@ struct piece_availability_alert;
 struct tracker_list_alert;
 struct file_priorities_alert;
 struct file_status_alert;
-struct ip_ban_alert;
 
 // include/libtorrent/announce_entry.hpp
 TORRENT_VERSION_NAMESPACE_2
@@ -290,6 +289,7 @@ struct stats_alert;
 struct anonymous_mode_alert;
 struct mmap_cache_alert;
 TORRENT_VERSION_NAMESPACE_4_END
+struct ip_ban_alert;
 
 // include/libtorrent/fingerprint.hpp
 struct fingerprint;

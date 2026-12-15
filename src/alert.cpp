@@ -3398,6 +3398,7 @@ namespace {
 #endif
 	}
 
+#if TORRENT_ABI_VERSION < 5
 	ip_ban_alert::ip_ban_alert(aux::stack_allocator&, address const& addr)
 		: banned_address(addr)
 	{}
@@ -3410,5 +3411,6 @@ namespace {
 		return "IP banned: " + banned_address.to_string();
 #endif
 	}
+#endif
 
 } // namespace libtorrent
