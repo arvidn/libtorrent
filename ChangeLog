@@ -1,5 +1,6 @@
 2.2.0 not released
 
+	* deprecate ip_ban_alert
 	* fix empty failure message from UDP tracker error responses
 	* tracker URLs have their scheme and hostname lower-cased when added to a torrent
 	* prefer_udp_trackers moves all udp trackers to the front of their tier

@@ -143,7 +143,6 @@ namespace libtorrent::aux {
 
 		// port filter
 		virtual port_filter const& get_port_filter() const = 0;
-		virtual void ban_ip(address addr) = 0;
 
 		virtual std::uint16_t session_time() const = 0;
 		virtual time_point session_start_time() const = 0;

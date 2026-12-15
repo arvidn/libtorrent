@@ -168,7 +168,11 @@ TORRENT_TEST(alerts_types)
 	TEST_ALERT_TYPE(tracker_list_alert, 104, alert_priority::critical, alert_category::status);
 	TEST_ALERT_TYPE(file_priorities_alert, 105, alert_priority::critical, alert_category::status);
 	TEST_ALERT_TYPE(file_status_alert, 106, alert_priority::critical, alert_category::status);
+#if TORRENT_ABI_VERSION < 5
 	TEST_ALERT_TYPE(ip_ban_alert, 107, alert_priority::normal, alert_category::ip_block);
+#else
+	++count_alert_types;
+#endif
 
 #undef TEST_ALERT_TYPE
 
@@ -176,6 +180,7 @@ TORRENT_TEST(alerts_types)
 	TEST_EQUAL(num_alert_types, count_alert_types);
 }
 
+#if TORRENT_ABI_VERSION < 5
 TORRENT_TEST(ip_ban_alert)
 {
 	aux::alert_manager mgr(1, ip_ban_alert::static_category);
@@ -197,6 +202,7 @@ TORRENT_TEST(ip_ban_alert)
 	TEST_CHECK(a->message().find("10.0.0.1") != std::string::npos);
 #endif
 }
+#endif
 
 TORRENT_TEST(dht_get_peers_reply_alert)
 {
