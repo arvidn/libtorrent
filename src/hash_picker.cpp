@@ -90,7 +90,6 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 			if (m_files.pad_file_at(f)) continue;
 
 			auto const& tree = m_merkle_trees[f];
-			auto const v = tree.verified_leafs();
 
 			if (m_files.file_size(f) <= m_files.piece_length())
 				continue;
@@ -112,7 +111,8 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 						m_piece_hash_requested[f][i].have = true;
 						break;
 					}
-					if ((m_files.piece_length() == default_block_size && !v.get_bit(j))
+					if ((m_files.piece_length() == default_block_size
+							&& !tree.blocks_verified(j, 1))
 						|| (m_files.piece_length() > default_block_size
 							&& !tree.has_node(piece_layer_start + j)))
 						break;
