@@ -275,8 +275,9 @@ bool should_print(lt::alert* a)
 }
 }
 
-alert const* wait_for_alert(lt::session& ses, int type, char const* name
-	, pop_alerts const p, lt::time_duration timeout)
+namespace {
+alert* for_each_alert(
+	lt::session& ses, std::function<bool(alert*)> const& f, lt::time_duration timeout)
 {
 	// we pop alerts in batches, but we wait for individual messages. This is a
 	// cache to keep around alerts that came *after* the one we're waiting for.
@@ -303,34 +304,50 @@ alert const* wait_for_alert(lt::session& ses, int type, char const* name
 
 	while (true)
 	{
-		time_point const now = clock_type::now();
-		if (now > end_time) return nullptr;
-
-		alert const* ret = nullptr;
+		alert* ret = nullptr;
 
 		if (alerts.empty())
 		{
-			ses.wait_for_alert(end_time - now);
+			time_point const now = clock_type::now();
+			if (now < end_time)
+				ses.wait_for_alert(end_time - now);
 			ses.pop_alerts(&alerts);
 		}
 		for (auto i = alerts.begin(); i != alerts.end(); ++i)
 		{
 			auto a = *i;
-			if (should_print(a))
-			{
-				std::printf("%s: %s: [%s] %s\n", time_now_string().c_str(), name
-					, a->what(), a->message().c_str());
-			}
-			if (a->type() == type)
+			if (f(a))
 			{
 				ret = a;
-				if (p == pop_alerts::pop_all) alerts.clear();
-				else alerts.erase(alerts.begin(), std::next(i));
+				alerts.erase(alerts.begin(), std::next(i));
 				return ret;
 			}
 		}
 		alerts.clear();
+		if (clock_type::now() >= end_time)
+			return nullptr;
 	}
+}
+
+void print_alert(alert* a, char const* name)
+{
+	if (should_print(a))
+	{
+		std::printf(
+			"%s: %s: [%s] %s\n", time_now_string().c_str(), name, a->what(), a->message().c_str());
+	}
+}
+}
+
+alert const* wait_for_alert(lt::session& ses, int type, char const* name, lt::time_duration timeout)
+{
+	return for_each_alert(
+		ses,
+		[&](alert* a) {
+			print_alert(a, name);
+			return a->type() == type;
+		},
+		timeout);
 }
 
 int load_file(std::string const& filename, std::vector<char>& v
@@ -443,41 +460,53 @@ bool print_alerts(lt::session& ses, char const* name
 	, std::function<bool(lt::alert const*)> predicate, bool no_output)
 {
 	TEST_CHECK(!ses.get_torrents().empty() || allow_no_torrents);
-	std::vector<alert*> alerts;
-	ses.pop_alerts(&alerts);
-	for (auto a : alerts)
-	{
-		if (peer_disconnected_alert const* p = alert_cast<peer_disconnected_alert>(a))
-		{
-			std::printf("%s: %s: [%s] (%s): %s\n", time_to_string(a->timestamp()).c_str()
-				, name, a->what()
-				, print_endpoint(p->ep).c_str(), p->message().c_str());
-		}
-		else if (a->type() == invalid_request_alert::alert_type)
-		{
-			fprintf(stdout, "peer error: %s\n", a->message().c_str());
-			TEST_CHECK(false);
-		}
-		else if (a->type() == fastresume_rejected_alert::alert_type)
-		{
-			fprintf(stdout, "resume data error: %s\n", a->message().c_str());
-			TEST_CHECK(allow_failed_fastresume);
-		}
-		else if (should_print(a) && !no_output)
-		{
-			std::printf("%s: %s: [%s] %s\n", time_now_string().c_str(), name, a->what(), a->message().c_str());
-		}
+	bool ret = false;
+	for_each_alert(
+		ses,
+		[&](alert* a) {
+			if (peer_disconnected_alert const* p = alert_cast<peer_disconnected_alert>(a))
+			{
+				std::printf("%s: %s: [%s] (%s): %s\n",
+					time_to_string(a->timestamp()).c_str(),
+					name,
+					a->what(),
+					print_endpoint(p->ep).c_str(),
+					p->message().c_str());
+			}
+			else if (a->type() == invalid_request_alert::alert_type)
+			{
+				fprintf(stdout, "peer error: %s\n", a->message().c_str());
+				TEST_CHECK(false);
+			}
+			else if (a->type() == fastresume_rejected_alert::alert_type)
+			{
+				fprintf(stdout, "resume data error: %s\n", a->message().c_str());
+				TEST_CHECK(allow_failed_fastresume);
+			}
+			else if (should_print(a) && !no_output)
+			{
+				std::printf("%s: %s: [%s] %s\n",
+					time_now_string().c_str(),
+					name,
+					a->what(),
+					a->message().c_str());
+			}
 
-		TEST_CHECK(alert_cast<fastresume_rejected_alert>(a) == nullptr || allow_failed_fastresume);
+			TEST_CHECK(
+				alert_cast<fastresume_rejected_alert>(a) == nullptr || allow_failed_fastresume);
 
-		invalid_request_alert const* ira = alert_cast<invalid_request_alert>(a);
-		if (ira)
-		{
-			std::printf("peer error: %s\n", ira->message().c_str());
-			TEST_CHECK(false);
-		}
-	}
-	return predicate && std::any_of(alerts.begin(), alerts.end(), predicate);
+			invalid_request_alert const* ira = alert_cast<invalid_request_alert>(a);
+			if (ira)
+			{
+				std::printf("peer error: %s\n", ira->message().c_str());
+				TEST_CHECK(false);
+			}
+			if (predicate && predicate(a))
+				ret = true;
+			return false;
+		},
+		0s);
+	return ret;
 }
 
 bool wait_for_alert(lt::session& ses,
@@ -485,14 +514,14 @@ bool wait_for_alert(lt::session& ses,
 	std::function<bool(lt::alert const*)> predicate,
 	lt::time_duration const timeout)
 {
-	time_point const end_time = clock_type::now() + timeout;
-	for (;;)
-	{
-		if (print_alerts(ses, name, true, true, predicate, false)) return true;
-		time_point const now = clock_type::now();
-		if (now >= end_time) return false;
-		ses.wait_for_alert(end_time - now);
-	}
+	return for_each_alert(
+			   ses,
+			   [&](alert* a) {
+				   print_alert(a, name);
+				   return predicate(a);
+			   },
+			   timeout)
+		!= nullptr;
 }
 
 bool wait_for_state(lt::session& ses, char const* name, torrent_status::state_t const state)

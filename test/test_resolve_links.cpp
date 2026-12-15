@@ -478,8 +478,7 @@ void test_pick_up_existing_file_pad_path(lt::disk_io_constructor_type const disk
 	// the seed's torrent_checked_alert may still be queued
 	for (;;)
 	{
-		alert const* a = wait_for_alert(
-			ses, torrent_checked_alert::alert_type, "add-test-2", pop_alerts::cache_alerts);
+		alert const* a = wait_for_alert(ses, torrent_checked_alert::alert_type, "add-test-2");
 		TEST_CHECK(a);
 		if (a == nullptr)
 			return;
