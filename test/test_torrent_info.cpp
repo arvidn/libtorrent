@@ -27,6 +27,7 @@ see LICENSE file.
 #include "libtorrent/aux_/piece_picker.hpp"
 #include "libtorrent/hex.hpp" // to_hex
 #include "libtorrent/hasher.hpp"
+#include "libtorrent/aux_/merkle.hpp"
 #include "libtorrent/write_resume_data.hpp" // write_torrent_file
 #include "libtorrent/session.hpp"
 #include "libtorrent/alert_types.hpp"
@@ -2425,4 +2426,36 @@ TORRENT_TEST(write_torrent_file_incomplete_tree)
 		write_torrent_file(keep_merkle_trees(atp, {}), write_flags::allow_missing_piece_layer);
 	TEST_CHECK(none["piece layers"].dict().empty());
 	TEST_CHECK(none["info"] == full["info"]);
+}
+
+// a tree that validates against the root but doesn't know the piece layer
+// must not be written as a piece layer of zero hashes
+TORRENT_TEST(write_torrent_file_unknown_piece_layer)
+{
+	std::vector<char> data;
+	add_torrent_params atp = load_test_torrent("v2_multiple_files.torrent", data);
+	file_storage const& fs = atp.ti->layout();
+	file_index_t const f = 0_file;
+	TEST_CHECK(fs.file_num_pieces(f) > 1);
+	TEST_EQUAL(int(atp.merkle_trees[f].size()), fs.file_num_pieces(f));
+
+	// keep only the root's two children
+	int const piece_leafs = merkle_num_leafs(fs.file_num_pieces(f));
+	std::vector<sha256_hash> pieces = atp.merkle_trees[f];
+	pieces.resize(std::size_t(piece_leafs), merkle_pad(fs.blocks_per_piece(), 1));
+	span<sha256_hash const> const layer = pieces;
+	atp.merkle_trees[f] = {
+		merkle_root(layer.first(piece_leafs / 2)), merkle_root(layer.last(piece_leafs / 2))};
+	bitfield mask(merkle_num_nodes(merkle_num_leafs(fs.file_num_blocks(f))));
+	mask.set_bit(1);
+	mask.set_bit(2);
+	atp.merkle_tree_mask[f] = std::move(mask);
+	atp.verified_leaf_hashes[f].clear();
+
+	TEST_THROW(write_torrent_file(atp, {}));
+
+	entry const e = write_torrent_file(atp, write_flags::allow_missing_piece_layer);
+	auto const& layers = e["piece layers"].dict();
+	TEST_CHECK(layers.find(fs.root(f).to_string()) == layers.end());
+	TEST_EQUAL(layers.size(), 2);
 }
