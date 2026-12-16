@@ -330,8 +330,13 @@ namespace {
 					t.load_tree(tree, verified);
 				}
 
+				// a partially known tree yields all-zero hashes for the pieces it
+				// doesn't know
 				auto const piece_layer = t.get_piece_layer();
-				if (int(piece_layer.size()) != fs.file_num_pieces(f))
+				if (int(piece_layer.size()) != fs.file_num_pieces(f)
+					|| std::any_of(piece_layer.begin(),
+						piece_layer.end(),
+						[](sha256_hash const& h) { return h.is_all_zeros(); }))
 				{
 					if (!(flags & write_flags::allow_missing_piece_layer))
 						aux::throw_ex<system_error>(errors::torrent_invalid_piece_layer);
