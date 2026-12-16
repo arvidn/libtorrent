@@ -687,9 +687,13 @@ namespace libtorrent::aux {
 			{
 				bool self_connection = false;
 #if TORRENT_USE_I2P
+				// only outgoing i2p connections know our own destination
+				std::string const& our_dest =
+					c.is_outgoing() ? c.local_i2p_endpoint() : i->connection->local_i2p_endpoint();
+
 				if (!i2p_dest.empty())
 				{
-					self_connection = i->connection->local_i2p_endpoint() == i2p_dest;
+					self_connection = our_dest == i2p_dest;
 				}
 				else
 #endif
@@ -721,24 +725,22 @@ namespace libtorrent::aux {
 				else if (!i2p_dest.empty())
 				{
 					// duplicate connection resolution for i2p connections is
-					// simple. The smaller address takes priority for making the
-					// outgoing connection
+					// simple. The end with the smaller destination keeps its
+					// outgoing connection. Both ends compare the same two
+					// destinations, so they agree on which connection to close
 
-					std::string const& other_dest = i->connection->destination();
-
-					// decide which peer connection to disconnect
-					// if the ports are equal, pick on at random
-					bool disconnect1 = c.is_outgoing() && i2p_dest > other_dest;
+					bool const disconnect1 =
+						c.is_outgoing() == (i2p_dest < our_dest) && !i->connection->failed();
 
 #ifndef TORRENT_DISABLE_LOGGING
 					if (c.should_log(peer_log_alert::info))
 					{
 						c.peer_log(peer_log_alert::info, peer_log_alert::duplicate_peer_resolution
 							, "our: %s other: %s disconnecting: %s"
-							, i2p_dest.c_str(), other_dest.c_str(), disconnect1 ? "yes" : "no");
+							, our_dest.c_str(), i2p_dest.c_str(), disconnect1 ? "yes" : "no");
 						i->connection->peer_log(peer_log_alert::info, peer_log_alert::duplicate_peer_resolution
 							, "our: %s other: %s disconnecting: %s"
-							, other_dest.c_str(), i2p_dest.c_str(), disconnect1 ? "no" : "yes");
+							, our_dest.c_str(), i2p_dest.c_str(), disconnect1 ? "no" : "yes");
 					}
 #endif
 

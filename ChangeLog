@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* fix i2p peers connecting to each other at the same time losing both connections
 	* reject IPv4-mapped IPv6 UPnP device hosts that resolve to the local host
 	* fix incoming i2p connections after the SAM bridge restarts
 	* fix per socket-type peer counters for SSL peers, SSL uTP peers were counted as half-open
