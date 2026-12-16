@@ -432,6 +432,16 @@ TORRENT_TEST(upnp_location_hostname)
 	TEST_CHECK(!log_contains("connecting to: http://localhost"));
 }
 
+// an IPv4-mapped IPv6 literal reaches the IPv4 address it embeds, so this is
+// the loopback address spelled as IPv6
+TORRENT_TEST(upnp_location_v4_mapped_loopback)
+{
+	run_rejected_device_test("[::ffff:127.0.0.1]", "/upnp.xml", nullptr, [] {
+		return "with invalid address: ::ffff:127.0.0.1"s;
+	});
+	TEST_CHECK(!log_contains("connecting to: http://[::ffff:127.0.0.1]"));
+}
+
 TORRENT_TEST(upnp_control_url_hostname)
 {
 	run_rejected_device_test(nullptr, "/upnp.xml", "localhost", [] {

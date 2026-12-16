@@ -199,9 +199,13 @@ namespace {
 	bool invalid_upnp_host(std::string const& hostname)
 	{
 		error_code ec;
-		address const addr = make_address(hostname.c_str(), ec);
+		address const a = make_address(hostname.c_str(), ec);
 		if (ec)
 			return true;
+		// boost's address_v6 predicates only match the native v6 forms, so an
+		// IPv4-mapped address like ::ffff:127.0.0.1 would pass the checks below
+		// even though connecting to it reaches the IPv4 address it embeds
+		address const addr = aux::normalize_address(a);
 		return addr.is_unspecified() || addr.is_loopback() || aux::is_link_local(addr)
 			|| addr.is_multicast();
 	}

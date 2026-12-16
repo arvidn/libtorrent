@@ -8029,6 +8029,10 @@ bool trigger_announce(aux::session_interface& ses,
 			ret.merkle_tree_mask.reserve(num_files);
 			ret.verified_leaf_hashes.clear();
 			ret.verified_leaf_hashes.reserve(num_files);
+			// the verified bits refer to block hashes, which aren't saved
+			// unless they're also the piece hashes
+			bool const save_verified =
+				!valid_metadata() || m_torrent_file->piece_length() == default_block_size;
 			for (auto i : m_merkle_trees.range())
 			{
 				if (valid_metadata() && m_torrent_file->layout().pad_file_at(i))
@@ -8043,23 +8047,10 @@ bool trigger_announce(aux::session_interface& ses,
 				auto [sparse_tree, mask] = t.build_sparse_vector();
 				ret.merkle_trees.emplace_back(std::move(sparse_tree));
 				ret.merkle_tree_mask.emplace_back(std::move(mask));
-				ret.verified_leaf_hashes.emplace_back(t.verified_leafs());
-			}
-
-			if (!has_hash_picker() && !m_have_all && valid_metadata())
-			{
-				file_storage const& fs = m_torrent_file->layout();
-				ret.verified_leaf_hashes.reserve(fs.num_files());
-				for (file_index_t f(0); f != fs.end_file(); ++f)
-				{
-					if (fs.pad_file_at(f) || fs.file_size(f) == 0)
-					{
-						ret.verified_leaf_hashes.emplace_back();
-						continue;
-					}
-					ret.verified_leaf_hashes.emplace_back(
-						fs.file_num_blocks(f), false);
-				}
+				if (save_verified)
+					ret.verified_leaf_hashes.emplace_back(t.verified_leafs());
+				else
+					ret.verified_leaf_hashes.emplace_back();
 			}
 		}
 	}

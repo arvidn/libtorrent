@@ -28,6 +28,8 @@ see LICENSE file.
 #include "libtorrent/aux_/open_mode.hpp"
 #include "libtorrent/load_torrent.hpp"
 
+using namespace std::chrono_literals;
+
 namespace {
 
 namespace
@@ -365,8 +367,7 @@ TORRENT_TEST_DISK_IO(discrete_checking)
 		std::vector<download_priority_t> prio(std::size_t(ti->num_files()), 0_pri);
 		prio[2] = 1_pri;
 		tor1.prioritize_files(prio);
-		TEST_CHECK(wait_for_alert(ses1, torrent_checked_alert::alert_type
-			, "torrent checked", pop_alerts::pop_all, seconds(50)));
+		TEST_CHECK(wait_for_alert(ses1, torrent_checked_alert::alert_type, "torrent checked", 50s));
 		TEST_CHECK(tor1.status({}).is_seeding);
 	}
 	remove_all("test_torrent_dir", ec);
@@ -414,8 +415,7 @@ TORRENT_TEST_DISK_IO(preserve_file_priorities)
 	// Even the dont_download file's pieces are marked "have", which makes
 	// is_seeding() true. maybe_done_flushing() then destroys the piece picker
 	// and sets m_have_all = true.
-	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type
-		, "initial check", pop_alerts::pop_all, seconds(30)));
+	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type, "initial check", 30s));
 	TEST_CHECK(h.status().is_seeding);
 
 	// Delete file 0 before the forced recheck so its pieces won't be found.
@@ -428,8 +428,8 @@ TORRENT_TEST_DISK_IO(preserve_file_priorities)
 	// force_recheck() is called after the piece picker has been destroyed.
 	h.force_recheck();
 
-	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type
-		, "recheck after file deletion", pop_alerts::pop_all, seconds(30)));
+	TEST_CHECK(
+		wait_for_alert(ses, torrent_checked_alert::alert_type, "recheck after file deletion", 30s));
 
 	// File 0 is gone, so the torrent must not be seeding.
 	TEST_CHECK(!h.status().is_seeding);
@@ -483,8 +483,7 @@ TORRENT_TEST(recreated_picker_pad_bytes)
 	session ses(settings());
 	torrent_handle h = ses.add_torrent(p, ec);
 	TEST_CHECK(!ec);
-	TEST_CHECK(wait_for_alert(
-		ses, torrent_checked_alert::alert_type, "initial check", pop_alerts::pop_all, seconds(30)));
+	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type, "initial check", 30s));
 	TEST_CHECK(h.status().is_seeding);
 
 	// skipping a file gives the seed a new piece picker
@@ -494,17 +493,13 @@ TORRENT_TEST(recreated_picker_pad_bytes)
 	// the disk thread checks whether the skipped file exists. Deleting it
 	// first races with that check, which fails on Windows while the file is
 	// still open, and the error puts the old priority back
-	TEST_CHECK(wait_for_alert(
-		ses, file_prio_alert::alert_type, "skip file", pop_alerts::pop_all, seconds(30)));
+	TEST_CHECK(wait_for_alert(ses, file_prio_alert::alert_type, "skip file", 30s));
 
 	remove(files.file_path(big, "."), ec);
 	TEST_CHECK(!ec);
 	h.force_recheck();
-	TEST_CHECK(wait_for_alert(ses,
-		torrent_checked_alert::alert_type,
-		"recheck after file deletion",
-		pop_alerts::pop_all,
-		seconds(30)));
+	TEST_CHECK(
+		wait_for_alert(ses, torrent_checked_alert::alert_type, "recheck after file deletion", 30s));
 
 	torrent_status const st = h.status();
 	TEST_EQUAL(st.total_wanted, 3000);
@@ -565,8 +560,7 @@ TORRENT_TEST_DISK_IO(recheck_deleted_file_after_download)
 	session ses(sp);
 	torrent_handle h = ses.add_torrent(p, ec);
 	TEST_CHECK(!ec);
-	TEST_CHECK(wait_for_alert(
-		ses, torrent_checked_alert::alert_type, "initial check", pop_alerts::pop_all, seconds(30)));
+	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type, "initial check", 30s));
 
 	// write every piece through the disk cache, as a download does
 	std::int64_t offset = 0;
@@ -579,18 +573,14 @@ TORRENT_TEST_DISK_IO(recheck_deleted_file_after_download)
 	TEST_CHECK(h.status().is_seeding);
 
 	h.pause();
-	TEST_CHECK(wait_for_alert(
-		ses, torrent_paused_alert::alert_type, "pause", pop_alerts::pop_all, seconds(30)));
+	TEST_CHECK(wait_for_alert(ses, torrent_paused_alert::alert_type, "pause", 30s));
 	remove(files.file_path(last_file, dst_dir), ec);
 	TEST_CHECK(!ec);
 	h.resume();
 
 	h.force_recheck();
-	TEST_CHECK(wait_for_alert(ses,
-		torrent_checked_alert::alert_type,
-		"recheck after file deletion",
-		pop_alerts::pop_all,
-		seconds(30)));
+	TEST_CHECK(
+		wait_for_alert(ses, torrent_checked_alert::alert_type, "recheck after file deletion", 30s));
 
 	torrent_status const st = h.status();
 	TEST_CHECK(!st.errc);
@@ -628,8 +618,7 @@ TORRENT_TEST(inconsistent_hybrid_hashes)
 	session ses(settings());
 	torrent_handle h = ses.add_torrent(p, ec);
 	TEST_CHECK(!ec);
-	TEST_CHECK(wait_for_alert(
-		ses, torrent_error_alert::alert_type, "check", pop_alerts::pop_all, seconds(30)));
+	TEST_CHECK(wait_for_alert(ses, torrent_error_alert::alert_type, "check", 30s));
 	TEST_EQUAL(h.status().errc, error_code(errors::torrent_inconsistent_hashes));
 
 	remove_all(test_dir, ec);
