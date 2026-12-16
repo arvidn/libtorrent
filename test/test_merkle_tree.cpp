@@ -227,6 +227,21 @@ TORRENT_TEST(load_sparse_tree)
 }
 
 namespace {
+
+// the hash of node idx if it only covers padding, otherwise zeros
+sha256_hash padding_hash(int idx, int const block_count)
+{
+	int const first_leaf = merkle_first_leaf(merkle_num_leafs(block_count));
+	int width = 1;
+	while (idx < first_leaf)
+	{
+		idx = merkle_get_first_child(idx);
+		width *= 2;
+	}
+	if (idx - first_leaf < block_count) return {};
+	return merkle_pad(width, 1);
+}
+
 void test_roundtrip(aux::merkle_tree const& t
 	, int const block_count
 	, int const blocks_per_piece)
@@ -239,9 +254,17 @@ void test_roundtrip(aux::merkle_tree const& t
 	aux::merkle_tree t2(block_count, blocks_per_piece, f[0].data());
 	t2.load_sparse_tree(tree, mask, empty_verified);
 
-	TEST_CHECK(t.build_vector() == t2.build_vector());
 	for (int i = 0; i < int(t.size()); ++i)
 	{
+		// loading restores padding that may be missing from the original
+		if (!t.has_node(i) && t2.has_node(i))
+		{
+			sha256_hash const pad = padding_hash(i, block_count);
+			TEST_CHECK(!pad.is_all_zeros());
+			TEST_EQUAL(t2[i], pad);
+			continue;
+		}
+
 		TEST_EQUAL(t[i], t2[i]);
 		TEST_EQUAL(t.has_node(i), t2.has_node(i));
 
@@ -254,6 +277,85 @@ void test_roundtrip(aux::merkle_tree const& t
 		TEST_CHECK(t2.compare_node(i, t[i]));
 	}
 }
+}
+
+TORRENT_TEST(load_sparse_tree_restores_piece_layer_padding)
+{
+	int const blocks_per_piece = 4;
+	int const num_pieces = (num_blocks + blocks_per_piece - 1) / blocks_per_piece;
+	int const piece_layer_size = merkle_num_leafs(num_pieces);
+	int const first_piece = merkle_first_leaf(piece_layer_size);
+	int const end_piece_layer = merkle_get_first_child(first_piece);
+
+	// with a piece missing, this can't be loaded as a piece layer
+	int const missing_piece = first_piece + 3;
+	std::vector<bool> mask(std::size_t(end_piece_layer), false);
+	std::vector<sha256_hash> sparse;
+	for (int i = 0; i < end_piece_layer; ++i)
+	{
+		if (!padding_hash(i, num_blocks).is_all_zeros() || i == missing_piece) continue;
+		mask[std::size_t(i)] = true;
+		sparse.push_back(f[i]);
+	}
+
+	aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+	t.load_sparse_tree(sparse, mask, empty_verified);
+
+	for (int i = 0; i < end_piece_layer; ++i)
+	{
+		// a hash can't be validated without its sibling
+		if (i == missing_piece || i == merkle_get_sibling(missing_piece))
+		{
+			TEST_CHECK(!t.has_node(i));
+			continue;
+		}
+		TEST_CHECK(t.has_node(i));
+		TEST_CHECK(t.compare_node(i, f[i]));
+	}
+
+	// the second half of the piece layer is mostly padding
+	auto const hashes = t.get_hashes(2, piece_layer_size / 2, piece_layer_size / 2, 0);
+	TEST_EQUAL(int(hashes.size()), piece_layer_size / 2);
+	for (int i = 0; i < int(hashes.size()); ++i)
+		TEST_CHECK(hashes[std::size_t(i)] == f[first_piece + piece_layer_size / 2 + i]);
+}
+
+// the torrent loads the piece layer from the .torrent file before loading the
+// merkle tree from resume data. An incomplete piece layer in the resume data
+// must not lose any of it
+TORRENT_TEST(load_sparse_tree_onto_piece_layer)
+{
+	int const blocks_per_piece = 4;
+	int const num_pieces = (num_blocks + blocks_per_piece - 1) / blocks_per_piece;
+	int const piece_layer_size = merkle_num_leafs(num_pieces);
+	int const first_piece = merkle_first_leaf(piece_layer_size);
+	int const end_piece_layer = merkle_get_first_child(first_piece);
+
+	int const missing_piece = first_piece + 3;
+	std::vector<bool> mask(std::size_t(end_piece_layer), false);
+	std::vector<sha256_hash> sparse;
+	for (int i = 0; i < end_piece_layer; ++i)
+	{
+		if (!padding_hash(i, num_blocks).is_all_zeros() || i == missing_piece) continue;
+		mask[std::size_t(i)] = true;
+		sparse.push_back(f[i]);
+	}
+
+	aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+	TEST_CHECK(t.load_piece_layer(span<char const>(f[first_piece].data()
+		, sha256_hash::size() * num_pieces)));
+	t.load_sparse_tree(sparse, mask, empty_verified);
+
+	for (int i = 0; i < end_piece_layer; ++i)
+	{
+		TEST_CHECK(t.has_node(i));
+		TEST_CHECK(t.compare_node(i, f[i]));
+	}
+
+	auto const piece_layer = t.get_piece_layer();
+	TEST_EQUAL(int(piece_layer.size()), num_pieces);
+	for (int i = 0; i < num_pieces; ++i)
+		TEST_CHECK(piece_layer[i] == f[first_piece + i]);
 }
 
 TORRENT_TEST(roundtrip_empty_tree)
