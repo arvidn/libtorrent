@@ -1119,6 +1119,61 @@ TORRENT_TEST(self_connection_i2p)
 	TEST_EQUAL(con_in->was_disconnected(), true);
 }
 
+namespace {
+
+// We ("us") and the i2p peer "them" connect to each other at the same time.
+// Returns true if we keep the connection we made, and false if we keep the one
+// they made. As in a session, only outgoing connections know our own destination.
+bool keeps_outgoing_i2p(char const us, char const them, bool const outgoing_first)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	st.allow_multiple_connections_per_ip = false;
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	auto con_in = std::make_shared<mock_peer_connection>(&t, false, i2p_dest(them));
+	std::shared_ptr<mock_peer_connection> con_out;
+
+	if (outgoing_first)
+	{
+		torrent_peer* peer = add_i2p_peer(p, st, i2p_dest(them));
+		connect_peer(p, t, st);
+		con_out = shared_from_this(peer->connection);
+		con_out->m_i2p_destination = i2p_dest(them);
+		con_out->m_local_i2p_endpoint = i2p_dest(us);
+		p.new_connection(*con_in, 0, &st);
+	}
+	else
+	{
+		con_out = std::make_shared<mock_peer_connection>(&t, true, i2p_dest(them));
+		con_out->m_local_i2p_endpoint = i2p_dest(us);
+		p.new_connection(*con_in, 0, &st);
+		p.new_connection(*con_out, 0, &st);
+	}
+
+	// exactly one of them is closed
+	TEST_CHECK(con_out->was_disconnected() != con_in->was_disconnected());
+	return !con_out->was_disconnected();
+}
+
+}
+
+// when two i2p peers connect to each other at the same time, both ends must
+// keep the same connection, whichever order each of them sees the two in
+TORRENT_TEST(simultaneous_connections_i2p)
+{
+	for (bool const b_first : {true, false})
+	{
+		for (bool const f_first : {true, false})
+		{
+			// the end with the smaller destination keeps its outgoing connection
+			TEST_EQUAL(keeps_outgoing_i2p('b', 'f', b_first), true);
+			TEST_EQUAL(keeps_outgoing_i2p('f', 'b', f_first), false);
+		}
+	}
+}
+
 TORRENT_TEST(invalid_i2p_destination)
 {
 	torrent_state st = init_state();
@@ -1235,8 +1290,8 @@ TORRENT_TEST(double_connection_win_i2p)
 	p.new_connection(*con_in, 0, &st);
 
 	// the rules are documented in peer_list.cpp
-	TEST_EQUAL(con_out->was_disconnected(), true);
-	TEST_EQUAL(con_in->was_disconnected(), false);
+	TEST_EQUAL(con_out->was_disconnected(), false);
+	TEST_EQUAL(con_in->was_disconnected(), true);
 }
 #endif
 
