@@ -735,12 +735,18 @@ namespace libtorrent::aux {
 #ifndef TORRENT_DISABLE_LOGGING
 					if (c.should_log(peer_log_alert::info))
 					{
-						c.peer_log(peer_log_alert::info, peer_log_alert::duplicate_peer_resolution
-							, "our: %s other: %s disconnecting: %s"
-							, our_dest.c_str(), i2p_dest.c_str(), disconnect1 ? "yes" : "no");
-						i->connection->peer_log(peer_log_alert::info, peer_log_alert::duplicate_peer_resolution
-							, "our: %s other: %s disconnecting: %s"
-							, our_dest.c_str(), i2p_dest.c_str(), disconnect1 ? "no" : "yes");
+						c.peer_log(peer_log_alert::info,
+							peer_log_alert::duplicate_peer_resolution,
+							"our: %s other: %s disconnecting: %s",
+							our_dest.c_str(),
+							i2p_dest.c_str(),
+							disconnect1 ? "yes" : "no");
+						i->connection->peer_log(peer_log_alert::info,
+							peer_log_alert::duplicate_peer_resolution,
+							"our: %s other: %s disconnecting: %s",
+							our_dest.c_str(),
+							i2p_dest.c_str(),
+							disconnect1 ? "no" : "yes");
 					}
 #endif
 
