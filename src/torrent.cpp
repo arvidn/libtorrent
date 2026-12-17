@@ -1194,9 +1194,8 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 
 	void torrent::handle_inconsistent_hashes(piece_index_t const piece)
 	{
-		auto const file_slices = torrent_file().map_block(piece, 0, 0);
-		file_index_t const file = file_slices.empty() ? torrent_status::error_file_none : file_slices[0].file_index;
-		set_error(errors::torrent_inconsistent_hashes, file);
+		set_error(errors::torrent_inconsistent_hashes
+			, torrent_file().files().file_index_at_piece(piece));
 		// if this is a hybrid torrent, we may have marked some more pieces
 		// as "have" but not yet validated them against the v2 hashes. At
 		// this point, just assume we have no pieces
