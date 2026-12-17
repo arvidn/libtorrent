@@ -6,7 +6,7 @@ name: cibuildwheel
 # sample.
 
 # The full list of cibuildwheel's build targets can be found here:
-# https://github.com/pypa/cibuildwheel/blob/v2.23.4/cibuildwheel/resources/build-platforms.toml
+# https://github.com/pypa/cibuildwheel/blob/v4.4.0/cibuildwheel/resources/build-platforms.toml
 
 # Notes on build targets we (don't) support:
 # - pypy: libtorrent doesn't build with pypy as of writing
@@ -151,7 +151,7 @@ jobs:
       id: cache-wheel
       with:
         path: wheelhouse
-        key: wheel-${{ matrix.os }}-${{ matrix.CIBW_BUILD }}
+        key: wheel-cibw4.4.0-${{ matrix.os }}-${{ matrix.CIBW_BUILD }}
 
     - uses: docker/setup-qemu-action@v4
       if: steps.cache-wheel.outputs.cache-hit != 'true' && runner.os == 'Linux'
@@ -171,7 +171,7 @@ jobs:
       if: runner.os == 'Windows'
       uses: microsoft/setup-msbuild@v2
 
-    - uses: pypa/cibuildwheel@v2.23.4
+    - uses: pypa/cibuildwheel@v4.4.0
       if: ${{ steps.cache-wheel.outputs.cache-hit != 'true' || github.event_name == 'pull_request' }}
 
     - uses: actions/upload-artifact@v7
