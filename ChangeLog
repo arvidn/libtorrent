@@ -1,5 +1,7 @@
 2.1.4 not released
 
+	* look up the i2p destinations a peer introduces (i2p_pex) gradually, at most max_pex_peers of them at a time
+	* limit the queue of i2p name lookups, keeping room for trackers and peers added by the client
 	* reject IPv4-mapped IPv6 UPnP device hosts that resolve to the local host
 	* fix incoming i2p connections after the SAM bridge restarts
 	* fix per socket-type peer counters for SSL peers, SSL uTP peers were counted as half-open

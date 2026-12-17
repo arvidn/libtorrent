@@ -595,8 +595,24 @@ public:
 	char const* session_id() const { return m_session_id.c_str(); }
 	std::string const& local_endpoint() const { return m_i2p_local_endpoint; }
 
+	// lookups are made one at a time over the SAM control socket, each one a
+	// round-trip through the i2p network. This is the most lookups that may
+	// wait for their turn. Once the queue is full, new lookups fail right away
+	// with boost::asio::error::no_buffer_space, rather than wait behind
+	// lookups that can take many minutes to get through
+	static constexpr int max_name_lookup_queue = 1000;
+
+	// lookups of destinations introduced by other peers (PEX) fail once the
+	// queue is this long. This keeps room in the queue for the lookups of
+	// trackers and of peers added by the client
+	static constexpr int max_peer_introduced_name_lookup_queue = 500;
+
+	int num_queued_name_lookups() const { return int(m_name_lookup.size()); }
+
+	// a lookup of a name that's already queued doesn't take a new place in the
+	// queue, its handler is called with the result of the queued one
 	template <typename Handler>
-	void async_name_lookup(char const* name, Handler handler)
+	void async_name_lookup(char const* name, Handler handler, bool const peer_introduced = false)
 	{
 		// without a SAM session nothing would ever drain the queue
 		if (!m_sam_socket)
@@ -617,10 +633,29 @@ public:
 			return;
 		}
 		if (m_state == sam_idle && m_name_lookup.empty() && is_open())
+		{
 			do_name_lookup(name, std::move(handler));
-		else
-			m_name_lookup.emplace_back(std::string(name)
-				, std::move(handler));
+			return;
+		}
+		for (auto& nl : m_name_lookup)
+		{
+			if (nl.name != n)
+				continue;
+			nl.handlers.emplace_back(std::move(handler));
+			return;
+		}
+		int const limit =
+			peer_introduced ? max_peer_introduced_name_lookup_queue : max_name_lookup_queue;
+		if (int(m_name_lookup.size()) >= limit)
+		{
+			post(m_io_service, [h = std::move(handler)]() mutable {
+				h(error_code(boost::asio::error::no_buffer_space), nullptr);
+			});
+			return;
+		}
+		m_name_lookup.emplace_back();
+		m_name_lookup.back().name = name;
+		m_name_lookup.back().handlers.emplace_back(std::move(handler));
 	}
 
 private:
@@ -703,7 +738,12 @@ private:
 		// must not be left in the queue
 		auto nl = std::move(m_name_lookup.front());
 		m_name_lookup.pop_front();
-		do_name_lookup(nl.first, std::move(nl.second));
+		do_name_lookup(nl.name,
+			name_lookup_handler(
+				[hs = std::move(nl.handlers)](error_code const& e, char const* dst) {
+					for (auto const& h : hs)
+						h(e, dst);
+				}));
 	}
 
 
@@ -741,7 +781,13 @@ private:
 	std::string m_i2p_local_endpoint;
 	std::string m_session_id;
 
-	std::list<std::pair<std::string, name_lookup_handler>> m_name_lookup;
+	struct queued_name_lookup
+	{
+		std::string name;
+		// everyone waiting for this name
+		std::vector<name_lookup_handler> handlers;
+	};
+	std::list<queued_name_lookup> m_name_lookup;
 
 	enum state_t
 	{

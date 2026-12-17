@@ -26,6 +26,11 @@ see LICENSE file.
 #include "libtorrent/performance_counters.hpp" // for counters
 #include "libtorrent/extensions/i2p_pex.hpp"
 #include "libtorrent/aux_/time.hpp"
+#include "libtorrent/aux_/session_interface.hpp"
+#include "libtorrent/i2p_stream.hpp"
+
+#include <algorithm> // for lower_bound, find
+#include <vector>
 
 namespace libtorrent { namespace {
 
@@ -230,51 +235,122 @@ namespace libtorrent { namespace {
 				return true;
 			}
 
-			// we ignore the "dropped" field, because we don't need the
-			// ut_pex_peer_store and was_introduced_by() for i2p
-			// we also ignore the "added.f" (flags) field, since we don't have
+			// we don't need the ut_pex_peer_store and was_introduced_by() for
+			// i2p. We ignore the "added.f" (flags) field, since we don't have
 			// any flags that apply to i2p peers (yet).
 
-			bdecode_node p = pex_msg.dict_find_string("added");
+			// every destination a peer introduces needs a name lookup with the
+			// SAM bridge before we can connect to it. We remember the
+			// destinations this peer has introduced and not dropped, up to
+			// max_pex_peers, and look them up gradually, in tick(). Once a
+			// peer has introduced max_pex_peers destinations it has to drop
+			// some to introduce new ones. A destination dropped before it was
+			// looked up is never looked up.
 
-			bool peers_added = false;
+			bdecode_node p = pex_msg.dict_find_string("dropped");
 #ifndef TORRENT_DISABLE_LOGGING
-			int num_added = 0;
+			int num_dropped = 0;
 #endif
 			if (p)
 			{
 				int const num_peers = p.string_length() / 32;
 				char const* in = p.string_ptr();
 
-#ifndef TORRENT_DISABLE_LOGGING
-				num_added = num_peers;
-#endif
-
 				for (int i = 0; i < num_peers; ++i)
 				{
 					sha256_hash remote;
 					std::copy(in, in + 32, remote.begin());
 					in += 32;
-					m_torrent.add_i2p_peer(remote, peer_info::pex, pex_flags_t{});
-					peers_added = true;
+
+					auto const j = std::lower_bound(m_peers.begin(), m_peers.end(), remote);
+					if (j == m_peers.end() || *j != remote)
+						continue;
+					m_peers.erase(j);
+
+					auto const k = std::find(m_pending.begin(), m_pending.end(), remote);
+					if (k != m_pending.end())
+						m_pending.erase(k);
+#ifndef TORRENT_DISABLE_LOGGING
+					++num_dropped;
+#endif
+				}
+			}
+
+			p = pex_msg.dict_find_string("added");
+
+#ifndef TORRENT_DISABLE_LOGGING
+			int num_added = 0;
+#endif
+			if (p)
+			{
+				// this also limits the number of peers we accept from a single
+				// message
+				int const max_peers = m_torrent.settings().get_int(settings_pack::max_pex_peers);
+				int const num_peers = p.string_length() / 32;
+				char const* in = p.string_ptr();
+
+				for (int i = 0; i < num_peers && int(m_peers.size()) < max_peers; ++i)
+				{
+					sha256_hash remote;
+					std::copy(in, in + 32, remote.begin());
+					in += 32;
+
+					auto const j = std::lower_bound(m_peers.begin(), m_peers.end(), remote);
+					// this peer already introduced this destination
+					if (j != m_peers.end() && *j == remote)
+						continue;
+					m_peers.insert(j, remote);
+					m_pending.push_back(remote);
+#ifndef TORRENT_DISABLE_LOGGING
+					++num_added;
+#endif
 				}
 			}
 
 #ifndef TORRENT_DISABLE_LOGGING
-			m_pc.peer_log(peer_log_alert::incoming_message, peer_log_alert::i2p_pex, "added: %d"
-				, num_added);
+			m_pc.peer_log(peer_log_alert::incoming_message,
+				peer_log_alert::i2p_pex,
+				"added: %d dropped: %d",
+				num_added,
+				num_dropped);
 #endif
 
 			m_pc.stats_counters().inc_stats_counter(counters::num_incoming_pex);
-
-			if (peers_added) m_torrent.do_connect_boost();
 			return true;
+		}
+
+		// look up one of the destinations this peer introduced, per second. A
+		// peer may introduce up to max_peer_entries (50) destinations per
+		// minute, which this keeps up with, while a peer introducing more
+		// can't make us queue more than one lookup per second. The lookups are
+		// made one at a time, over the session's SAM control socket, each one
+		// a round-trip through the i2p network, so there is no point in
+		// queuing them faster.
+		void lookup_pending()
+		{
+			if (m_pending.empty())
+				return;
+			if (m_torrent.flags() & torrent_flags::disable_pex)
+				return;
+
+			// while the session's lookup queue is this long, the lookup would
+			// fail. Keep the destination until there's room
+			if (m_torrent.session().i2p_conn().num_queued_name_lookups()
+				>= i2p_connection::max_peer_introduced_name_lookup_queue)
+				return;
+
+			sha256_hash const remote = m_pending.front();
+			m_pending.erase(m_pending.begin());
+			TORRENT_ASSERT(std::binary_search(m_peers.begin(), m_peers.end(), remote));
+			m_torrent.add_i2p_peer(remote, peer_info::pex, pex_flags_t{});
 		}
 
 		// the peers second tick
 		// every minute we send a pex message
 		void tick() override
 		{
+			lookup_pending();
+
 			// no handshake yet
 			if (!m_message_index) return;
 
@@ -401,6 +477,15 @@ namespace libtorrent { namespace {
 		// we look at 6 pex messages back.
 		// TODO: factor this out into "sliding window"? It's shared with ut_pex
 		aux::array<time_point, 6> m_last_pex;
+
+		// the i2p destinations this peer has introduced and not dropped,
+		// sorted. At most max_pex_peers. Destinations in "dropped" make room
+		// for new ones, the way ut_pex does
+		std::vector<sha256_hash> m_peers;
+
+		// the destinations in m_peers we haven't looked up yet, in the order
+		// they were introduced
+		std::vector<sha256_hash> m_pending;
 
 		time_point m_last_msg;
 		int m_message_index = 0;
