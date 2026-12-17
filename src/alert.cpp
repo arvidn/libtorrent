@@ -33,6 +33,7 @@ see LICENSE file.
 #include "libtorrent/aux_/torrent.hpp"
 #include "libtorrent/performance_counters.hpp"
 #include "libtorrent/aux_/stack_allocator.hpp"
+#include "libtorrent/aux_/array.hpp"
 #include "libtorrent/piece_block.hpp"
 #include "libtorrent/hex.hpp" // to_hex
 #include "libtorrent/session_stats.hpp"
@@ -3205,7 +3206,8 @@ namespace {
 			"tracker_list",
 			"file_priorities",
 			"file_status",
-			"ip_ban"}};
+			"ip_ban",
+			"ca_cert"}};
 
 		TORRENT_ASSERT(alert_type >= 0);
 		TORRENT_ASSERT(alert_type < num_alert_types);
@@ -3412,5 +3414,31 @@ namespace {
 #endif
 	}
 #endif
+
+	ca_cert_alert::ca_cert_alert(aux::stack_allocator& alloc,
+		sha1_hash const& fp,
+		string_view const subject_str,
+		string_view const common_name_str)
+		: fingerprint(fp)
+		, m_alloc(alloc)
+		, m_subject_idx(alloc.copy_string(subject_str))
+		, m_common_name_idx(
+			  common_name_str.empty() ? aux::allocation_slot() : alloc.copy_string(common_name_str))
+	{}
+
+	char const* ca_cert_alert::subject() const { return m_alloc.get().ptr(m_subject_idx); }
+
+	char const* ca_cert_alert::common_name() const { return m_alloc.get().ptr(m_common_name_idx); }
+
+	std::string ca_cert_alert::message() const
+	{
+#ifdef TORRENT_DISABLE_ALERT_MSG
+		return {};
+#else
+		// a few roots have no CN, the full subject is the only name they have
+		char const* const name = common_name()[0] != '\0' ? common_name() : subject();
+		return "SSL CA certificate " + aux::to_hex(fingerprint) + " \"" + name + "\"";
+#endif
+	}
 
 } // namespace libtorrent

@@ -151,6 +151,10 @@ namespace alert_category {
 	// high rate.
 	inline constexpr alert_category_t block_progress = 24_bit;
 
+	// enables ca_cert_alert, posted for every root CA certificate loaded
+	// from the operating system
+	inline constexpr alert_category_t ca_cert = 25_bit;
+
 	// The full bitmask, representing all available categories.
 	//
 	// since the enum is signed, make sure this isn't

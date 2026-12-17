@@ -26,6 +26,10 @@ see LICENSE file.
 
 #include <functional>
 #include <fstream>
+#include <optional>
+#include <cstdlib>
+#include "libtorrent/aux_/scope_end.hpp"
+#include "libtorrent/hex.hpp"
 
 using namespace std::placeholders;
 using namespace lt;
@@ -407,14 +411,14 @@ auto const count_dht_inits = [](session& ses)
 		for (auto a : alerts)
 		{
 			std::printf("%d: [%s] %s\n", num, a->what(), a->message().c_str());
+			// the number of system CA certificates varies by machine
+			if (a->type() == ca_cert_alert::alert_type)
+				continue;
 			if (a->type() == log_alert::alert_type)
 			{
 				std::string const msg = a->message();
 				if (msg.find("starting DHT, running: ") != std::string::npos)
 					count++;
-				// the number of system trust anchors varies by machine
-				if (msg.find("SSL trust anchor") != std::string::npos)
-					continue;
 			}
 			num--;
 		}
@@ -534,6 +538,9 @@ TORRENT_TEST(reopen_network_sockets)
 			for (auto a : alerts)
 			{
 				std::printf("%d: [%s] %s\n", num, a->what(), a->message().c_str());
+				// the number of system CA certificates varies by machine
+				if (a->type() == ca_cert_alert::alert_type)
+					continue;
 				std::string const msg = a->message();
 				if (msg.find("successfully listening on") != std::string::npos)
 					count_listen++;
@@ -543,9 +550,6 @@ TORRENT_TEST(reopen_network_sockets)
 				// natpmp
 				if (msg.find("add-mapping: proto:") != std::string::npos)
 					count_portmap++;
-				// the number of system trust anchors varies by machine
-				if (msg.find("SSL trust anchor") != std::string::npos)
-					continue;
 				num--;
 			}
 			if (expecting_something && count_listen >= listen && count_portmap >= portmap)
@@ -592,3 +596,47 @@ TORRENT_TEST(reopen_network_sockets)
 #endif // TORRENT_DISABLE_ALERT_MSG
 #endif
 
+
+#if TORRENT_USE_SSL && defined TORRENT_USE_OPENSSL && !defined TORRENT_WINDOWS \
+	&& !defined TORRENT_DISABLE_ALERT_MSG
+TORRENT_TEST(ca_cert_alert_bundle_file)
+{
+	// SSL_CERT_FILE overrides the default bundle file loaded by
+	// set_default_verify_paths(). On Windows the store is replaced by one
+	// with only the system certificate store's roots
+	std::string const cert_file = combine_path("..", combine_path("ssl", "root_ca_cert.pem"));
+	char const* const prev_env = std::getenv("SSL_CERT_FILE");
+	std::optional<std::string> const prev =
+		prev_env != nullptr ? std::optional<std::string>(prev_env) : std::nullopt;
+	::setenv("SSL_CERT_FILE", cert_file.c_str(), 1);
+	auto const restore_env = aux::scope_end([&] {
+		if (prev)
+			::setenv("SSL_CERT_FILE", prev->c_str(), 1);
+		else
+			::unsetenv("SSL_CERT_FILE");
+	});
+
+	settings_pack p = settings();
+	p.set_int(settings_pack::alert_mask, alert_category::ca_cert);
+	lt::session ses(p);
+
+	std::vector<alert*> alerts;
+	ses.wait_for_alert(seconds(5));
+	ses.pop_alerts(&alerts);
+
+	int found = 0;
+	for (auto const* a : alerts)
+	{
+		auto const* ca = alert_cast<ca_cert_alert>(a);
+		// openssl x509 -in root_ca_cert.pem -noout -fingerprint -sha1
+		if (ca == nullptr
+			|| aux::to_hex(ca->fingerprint) != "6a2c77533834dfa19b7baa4d5f1ba8eeb00f02bb")
+			continue;
+		std::printf("%s\n", ca->message().c_str());
+		TEST_CHECK(std::string(ca->subject()).find("CN=test") != std::string::npos);
+		TEST_EQUAL(std::string(ca->common_name()), "test");
+		++found;
+	}
+	TEST_EQUAL(found, 1);
+}
+#endif

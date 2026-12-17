@@ -11,6 +11,7 @@ see LICENSE file.
 
 #include "libtorrent/aux_/alert_manager.hpp"
 #include "libtorrent/alert_types.hpp"
+#include "libtorrent/hex.hpp"
 #include "test.hpp"
 #include "setup_transfer.hpp"
 
@@ -173,10 +174,11 @@ TORRENT_TEST(alerts_types)
 #else
 	++count_alert_types;
 #endif
+	TEST_ALERT_TYPE(ca_cert_alert, 108, alert_priority::normal, alert_category::ca_cert);
 
 #undef TEST_ALERT_TYPE
 
-	TEST_EQUAL(num_alert_types, 108);
+	TEST_EQUAL(num_alert_types, 109);
 	TEST_EQUAL(num_alert_types, count_alert_types);
 }
 
@@ -203,6 +205,39 @@ TORRENT_TEST(ip_ban_alert)
 #endif
 }
 #endif
+
+TORRENT_TEST(ca_cert_alert)
+{
+	aux::alert_manager mgr(10, ca_cert_alert::static_category);
+
+	TEST_EQUAL(mgr.should_post<ca_cert_alert>(), true);
+
+	sha1_hash const fingerprint("abcdefghijklmnopqrst");
+	mgr.emplace_alert<ca_cert_alert>(fingerprint, "/CN=Test Root CA", "Test Root CA");
+	mgr.emplace_alert<ca_cert_alert>(fingerprint, "/OU=No Common Name", "");
+
+	std::vector<alert*> alerts;
+	mgr.get_all(alerts);
+	TEST_EQUAL(alerts.size(), 2);
+	auto const* a = alert_cast<ca_cert_alert>(alerts[0]);
+	TEST_CHECK(a != nullptr);
+	TEST_CHECK(a->fingerprint == fingerprint);
+	TEST_EQUAL(std::string(a->subject()), "/CN=Test Root CA");
+	TEST_EQUAL(std::string(a->common_name()), "Test Root CA");
+
+	auto const* b = alert_cast<ca_cert_alert>(alerts[1]);
+	TEST_CHECK(b != nullptr);
+	TEST_EQUAL(std::string(b->subject()), "/OU=No Common Name");
+	TEST_EQUAL(std::string(b->common_name()), "");
+
+#ifndef TORRENT_DISABLE_ALERT_MSG
+	std::string const msg = a->message();
+	TEST_CHECK(msg.find(aux::to_hex(fingerprint)) != std::string::npos);
+	TEST_CHECK(msg.find("\"Test Root CA\"") != std::string::npos);
+	TEST_CHECK(msg.find("/CN=") == std::string::npos);
+	TEST_CHECK(b->message().find("\"/OU=No Common Name\"") != std::string::npos);
+#endif
+}
 
 TORRENT_TEST(dht_get_peers_reply_alert)
 {

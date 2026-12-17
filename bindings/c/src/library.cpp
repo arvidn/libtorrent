@@ -373,7 +373,7 @@ int alert_torrent_handle(struct libtorrent_alert const* alert)
 	int const type = a->type();
 	// when adding an alert, add it below if it derives from torrent_alert,
 	// then update this count
-	static_assert(lt::num_alert_types == 108, "update the list of torrent_alert types");
+	static_assert(lt::num_alert_types == 109, "update the list of torrent_alert types");
 	switch (type)
 	{
 		// torrent_alert
