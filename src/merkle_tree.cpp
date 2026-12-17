@@ -199,6 +199,18 @@ namespace {
 			if (cursor >= t.size()) break;
 			m_tree[int(i)] = t[cursor++];
 		}
+
+		// the piece layer padding is implied, and may not be included in the
+		// resume data. Without it, hashes next to the padding would be dropped
+		// for lack of a sibling to validate against
+		if (m_blocks_per_piece_log > 0)
+		{
+			int const first_piece = piece_layer_start();
+			int const end_layer = first_piece + merkle_num_leafs(num_pieces());
+			sha256_hash const pad_hash = merkle_pad(1 << m_blocks_per_piece_log, 1);
+			for (int i = first_piece + num_pieces(); i < end_layer; ++i)
+				m_tree[i] = pad_hash;
+		}
 		merkle_fill_partial_tree(m_tree);
 
 		// this suggests that none of the hashes in the tree can be
