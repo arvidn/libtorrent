@@ -13225,24 +13225,37 @@ namespace {
 					fails = a.fails;
 
 #ifndef TORRENT_DISABLE_LOGGING
-					debug_log("*** increment tracker fail count [ep: %s url: %s %d]"
-						, print_endpoint(aep->local_endpoint).c_str(), r.url.c_str(), a.fails);
+					if (should_log())
+					{
+						debug_log("*** increment tracker fail count [ep: %s url: %s %d]",
+							print_endpoint(aep->local_endpoint).c_str(),
+							r.url.c_str(),
+							a.fails);
+					}
 #endif
 					if (ec == boost::system::errc::address_family_not_supported)
 					{
 						// don't try to announce from this endpoint again
 						aep->enabled = false;
 #ifndef TORRENT_DISABLE_LOGGING
-						debug_log("*** disabling endpoint [ep: %s url: %s ]"
-							, print_endpoint(aep->local_endpoint).c_str(), r.url.c_str());
+						if (should_log())
+						{
+							debug_log("*** disabling endpoint [ep: %s url: %s ]",
+								print_endpoint(aep->local_endpoint).c_str(),
+								r.url.c_str());
+						}
 #endif
 					}
 				}
 				else if (r.outgoing_socket)
 				{
 #ifndef TORRENT_DISABLE_LOGGING
-					debug_log("*** no matching endpoint for request [%s, %s]"
-						, r.url.c_str(), print_endpoint(r.outgoing_socket.get_local_endpoint()).c_str());
+					if (should_log())
+					{
+						debug_log("*** no matching endpoint for request [%s, %s]",
+							r.url.c_str(),
+							print_endpoint(r.outgoing_socket.get_local_endpoint()).c_str());
+					}
 #endif
 				}
 
