@@ -78,9 +78,11 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 }
 
 	hash_picker::hash_picker(file_storage const& files
-		, aux::vector<aux::merkle_tree, file_index_t>& trees)
+		, aux::vector<aux::merkle_tree, file_index_t>& trees
+		, aux::vector<download_priority_t, file_index_t> const* const file_priority)
 		: m_files(files)
 		, m_merkle_trees(trees)
+		, m_file_priority(file_priority)
 		, m_piece_layer(merkle_num_layers(files.piece_length() / default_block_size))
 		, m_piece_tree_root_layer(m_piece_layer + merkle_num_layers(512))
 	{
@@ -171,6 +173,8 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 		for (auto const fidx : m_piece_hash_requested.range())
 		{
 			if (m_files.pad_file_at(fidx) || m_files.file_size(fidx) == 0) continue;
+			if (skip_file(fidx))
+				continue;
 
 			int const file_first_piece = int(m_files.file_offset(fidx) / m_files.piece_length());
 			int const num_layers = file_num_layers(fidx);
@@ -275,6 +279,11 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 		if (base_layer_idx <= 0)
 			return add_hashes_result(false);
 
+		// drop hashes requested before the file was set to dont_download, so
+		// they don't allocate its full tree
+		if (skip_file(req.file))
+			return add_hashes_result(true);
+
 		auto& dst_tree = m_merkle_trees[req.file];
 		int const dest_start_idx = merkle_to_flat_index(base_layer_idx, req.index);
 		auto const file_piece_offset = m_files.piece_index_at_file(req.file) - piece_index_t{0};
@@ -322,6 +331,26 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 		}
 
 		return ret;
+	}
+
+	void hash_picker::hashes_released(file_index_t const file)
+	{
+		auto const of_file = [file](piece_block_request const& r) { return r.file == file; };
+		auto& reqs = m_piece_block_requests;
+		reqs.erase(std::remove_if(reqs.begin(), reqs.end(), of_file), reqs.end());
+
+		if (m_piece_hash_requested[file].empty()) return;
+		int const piece_layer_idx = merkle_num_layers(
+			merkle_num_leafs(m_files.file_num_blocks(file))) - m_piece_layer;
+		if (m_merkle_trees[file].has_node(merkle_layer_start(piece_layer_idx))) return;
+		for (auto& r : m_piece_hash_requested[file])
+			r = piece_hash_request{};
+	}
+
+	bool hash_picker::skip_file(file_index_t const file) const
+	{
+		return m_file_priority && file < m_file_priority->end_index()
+			&& (*m_file_priority)[file] == dont_download && !m_merkle_trees[file].is_full_tree();
 	}
 
 	// h must be the hash of data already written to disk; add_hashes() later

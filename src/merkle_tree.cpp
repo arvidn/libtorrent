@@ -1036,6 +1036,21 @@ namespace {
 		}
 	}
 
+	bool merkle_tree::release_unused()
+	{
+		if (m_mode != mode_t::full_tree)
+			return false;
+		if (std::any_of(m_tree.begin() + block_layer_start(),
+				m_tree.end(),
+				[](sha256_hash const& h) { return !h.is_all_zeros(); }))
+			return false;
+
+		optimize_storage_piece_layer();
+		if (m_mode == mode_t::full_tree)
+			clear();
+		return true;
+	}
+
 	std::vector<sha256_hash> merkle_tree::get_hashes(int const base
 		, int const index, int const count, int const proof_layers) const
 	{

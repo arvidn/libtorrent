@@ -1007,3 +1007,196 @@ TORRENT_TEST(add_hashes_lone_leaf_with_proof)
 	aux::add_hashes_result const result = picker.add_hashes(picked, hashes);
 	TEST_CHECK(result.valid);
 }
+
+TORRENT_TEST(unwanted_file_not_picked)
+{
+	file_storage fs;
+	fs.set_piece_length(16 * 1024);
+
+	fs.add_file("test/tmp1", 4 * 512 * 16 * 1024);
+	fs.add_file("test/tmp2", 4 * 512 * 16 * 1024);
+
+	aux::vector<aux::merkle_tree, file_index_t> trees;
+	sha256_hash root = from_hex("0000000000000000000000000000000000000000000000000000000000000001");
+	trees.emplace_back(4 * 512, 1, root.data());
+	trees.emplace_back(4 * 512, 1, root.data());
+
+	aux::vector<download_priority_t, file_index_t> const prio{dont_download, default_priority};
+	aux::hash_picker picker(fs, trees, &prio);
+
+	typed_bitfield<piece_index_t> const pieces(2 * 4 * 512, true);
+	aux::hash_request const picked = picker.pick_hashes(pieces);
+	TEST_EQUAL(picked.file, 1_file);
+	TEST_CHECK(!trees[0_file].is_full_tree());
+}
+
+TORRENT_TEST(unwanted_file_with_block_hashes_picked)
+{
+	file_storage fs;
+	fs.set_piece_length(16 * 1024);
+
+	fs.add_file("test/tmp1", 4 * 512 * 16 * 1024);
+
+	aux::vector<aux::merkle_tree, file_index_t> trees;
+	auto const full_tree = build_tree(4 * 512);
+	trees.emplace_back(4 * 512, 1, full_tree[0].data());
+
+	aux::vector<download_priority_t, file_index_t> const prio{dont_download};
+	aux::hash_picker picker(fs, trees, &prio);
+
+	// a block hash from data on disk makes the tree full. It still needs the
+	// piece layer to be verified
+	auto const leafs_start = full_tree.end_index() - merkle_num_leafs(4 * 512);
+	picker.set_block_hash(0_piece, 0, full_tree[leafs_start]);
+	TEST_CHECK(trees[0_file].is_full_tree());
+
+	typed_bitfield<piece_index_t> const pieces(4 * 512, true);
+	aux::hash_request const picked = picker.pick_hashes(pieces);
+	TEST_EQUAL(picked.file, 0_file);
+	TEST_EQUAL(picked.count, 512);
+}
+
+TORRENT_TEST(unwanted_file_hashes_not_added)
+{
+	file_storage fs;
+	fs.set_piece_length(4 * 16 * 1024);
+
+	fs.add_file("test/tmp1", 4 * 512 * 16 * 1024);
+
+	aux::vector<aux::merkle_tree, file_index_t> trees;
+	auto const full_tree = build_tree(4 * 512);
+	trees.emplace_back(4 * 512, 4, full_tree[0].data());
+
+	aux::vector<download_priority_t, file_index_t> prio{default_priority};
+	aux::hash_picker picker(fs, trees, &prio);
+
+	typed_bitfield<piece_index_t> const pieces(512, true);
+	aux::hash_request const picked = picker.pick_hashes(pieces);
+	TEST_EQUAL(picked.count, 512);
+
+	// the file is set to dont_download while the request is in flight
+	prio[0_file] = dont_download;
+
+	auto const pieces_start = full_tree.begin() + merkle_num_nodes(512) - 512;
+	std::vector<sha256_hash> hashes(pieces_start, pieces_start + 512);
+	aux::add_hashes_result const result = picker.add_hashes(picked, hashes);
+	TEST_CHECK(result.valid);
+	TEST_CHECK(!trees[0_file].is_full_tree());
+	TEST_CHECK(!picker.have_hash(0_piece));
+}
+
+TORRENT_TEST(release_unused_keeps_complete_piece_layer)
+{
+	file_storage fs;
+	fs.set_piece_length(4 * 16 * 1024);
+
+	fs.add_file("test/tmp1", 4 * 512 * 16 * 1024);
+
+	aux::vector<aux::merkle_tree, file_index_t> trees;
+	auto const full_tree = build_tree(4 * 512);
+	trees.emplace_back(4 * 512, 4, full_tree[0].data());
+
+	aux::hash_picker picker(fs, trees);
+
+	typed_bitfield<piece_index_t> const pieces(512, true);
+	aux::hash_request const picked = picker.pick_hashes(pieces);
+	auto const pieces_start = full_tree.begin() + merkle_num_nodes(512) - 512;
+	std::vector<sha256_hash> hashes(pieces_start, pieces_start + 512);
+	TEST_CHECK(picker.add_hashes(picked, hashes).valid);
+	TEST_CHECK(trees[0_file].is_full_tree());
+
+	TEST_CHECK(trees[0_file].release_unused());
+	picker.hashes_released(0_file);
+	TEST_CHECK(!trees[0_file].is_full_tree());
+	TEST_CHECK(picker.have_hash(0_piece));
+	TEST_CHECK(picker.have_hash(511_piece));
+	TEST_EQUAL(picker.pick_hashes(pieces).count, 0);
+}
+
+TORRENT_TEST(release_unused_drops_block_requests)
+{
+	file_storage fs;
+	fs.set_piece_length(4 * 16 * 1024);
+
+	fs.add_file("test/tmp1", 4 * 512 * 16 * 1024);
+
+	aux::vector<aux::merkle_tree, file_index_t> trees;
+	auto const full_tree = build_tree(4 * 512);
+	trees.emplace_back(4 * 512, 4, full_tree[0].data());
+
+	aux::vector<download_priority_t, file_index_t> prio{default_priority};
+	aux::hash_picker picker(fs, trees, &prio);
+
+	typed_bitfield<piece_index_t> const pieces(512, true);
+	aux::hash_request const picked = picker.pick_hashes(pieces);
+	auto const pieces_start = full_tree.begin() + merkle_num_nodes(512) - 512;
+	std::vector<sha256_hash> hashes(pieces_start, pieces_start + 512);
+	TEST_CHECK(picker.add_hashes(picked, hashes).valid);
+
+	// a piece failed its hash check, so its block hashes are requested
+	picker.verify_block_hashes(0_piece);
+	TEST_EQUAL(picker.pick_hashes(pieces).base, 0);
+
+	// the file is set to dont_download before the block hashes arrive. Their
+	// reply would be dropped, so they must not be requested again
+	prio[0_file] = dont_download;
+	TEST_CHECK(trees[0_file].release_unused());
+	picker.hashes_released(0_file);
+	TEST_EQUAL(picker.pick_hashes(pieces).count, 0);
+	TEST_CHECK(picker.have_hash(0_piece));
+}
+
+TORRENT_TEST(release_unused_drops_partial_piece_layer)
+{
+	file_storage fs;
+	fs.set_piece_length(4 * 16 * 1024);
+
+	fs.add_file("test/tmp1", 4 * 1024 * 16 * 1024);
+
+	aux::vector<aux::merkle_tree, file_index_t> trees;
+	auto const full_tree = build_tree(4 * 1024);
+	trees.emplace_back(4 * 1024, 4, full_tree[0].data());
+
+	aux::hash_picker picker(fs, trees);
+
+	auto const pieces_start = full_tree.begin() + merkle_num_nodes(1024) - 1024;
+	std::vector<sha256_hash> hashes(pieces_start, pieces_start + 512);
+	hashes.push_back(full_tree[2]);
+	// the first half of the piece layer (base 2, index 0, 512 hashes), and
+	// the uncle hash that proves it against the root (proof layers 9)
+	TEST_CHECK(picker.add_hashes(aux::hash_request(0_file, 2, 0, 512, 9), hashes).valid);
+	TEST_CHECK(trees[0_file].is_full_tree());
+
+	TEST_CHECK(trees[0_file].release_unused());
+	picker.hashes_released(0_file);
+	TEST_CHECK(!trees[0_file].is_full_tree());
+	TEST_CHECK(!picker.have_hash(0_piece));
+
+	// the hashes are requested again
+	typed_bitfield<piece_index_t> const pieces(1024, true);
+	aux::hash_request const picked = picker.pick_hashes(pieces);
+	TEST_EQUAL(picked.file, 0_file);
+	TEST_EQUAL(picked.index, 0);
+	TEST_EQUAL(picked.count, 512);
+}
+
+TORRENT_TEST(release_unused_keeps_block_hashes)
+{
+	file_storage fs;
+	fs.set_piece_length(4 * 16 * 1024);
+
+	fs.add_file("test/tmp1", 4 * 512 * 16 * 1024);
+
+	aux::vector<aux::merkle_tree, file_index_t> trees;
+	auto const full_tree = build_tree(4 * 512);
+	trees.emplace_back(4 * 512, 4, full_tree[0].data());
+
+	aux::hash_picker picker(fs, trees);
+
+	auto const leafs_start = full_tree.end_index() - merkle_num_leafs(4 * 512);
+	picker.set_block_hash(0_piece, 0, full_tree[leafs_start]);
+	TEST_CHECK(trees[0_file].is_full_tree());
+
+	TEST_CHECK(!trees[0_file].release_unused());
+	TEST_CHECK(trees[0_file].is_full_tree());
+}

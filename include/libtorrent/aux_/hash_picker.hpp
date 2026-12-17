@@ -21,6 +21,7 @@ see LICENSE file.
 #include "libtorrent/bitfield.hpp"
 #include "libtorrent/time.hpp"
 #include "libtorrent/index_range.hpp"
+#include "libtorrent/download_priority.hpp"
 #include <deque>
 #include <map>
 
@@ -128,8 +129,12 @@ namespace libtorrent::aux
 	class TORRENT_EXTRA_EXPORT hash_picker
 	{
 	public:
-		hash_picker(file_storage const& files
-			, aux::vector<aux::merkle_tree, file_index_t>& trees);
+		// no hashes are requested or accepted for a file whose priority in
+		// file_priority is dont_download, unless its tree is full (it may hold
+		// block hashes to verify)
+		hash_picker(file_storage const& files,
+			aux::vector<aux::merkle_tree, file_index_t>& trees,
+			aux::vector<download_priority_t, file_index_t> const* file_priority = nullptr);
 
 		hash_request pick_hashes(typed_bitfield<piece_index_t> const& pieces);
 
@@ -138,6 +143,11 @@ namespace libtorrent::aux
 		set_block_hash_result set_block_hash(piece_index_t piece, int offset, sha256_hash const& h);
 		void hashes_rejected(hash_request const& req);
 		void verify_block_hashes(piece_index_t index);
+
+		// forget the hashes requested for a file whose tree was shrunk: all
+		// block hash requests, and the piece hash requests unless the tree
+		// kept its piece layer
+		void hashes_released(file_index_t file);
 
 		// do we know the piece layer hash for a piece
 		bool have_hash(piece_index_t index) const;
@@ -151,6 +161,7 @@ namespace libtorrent::aux
 	private:
 		// returns the number of proof layers needed to verify the node's hash
 		int layers_to_verify(node_index idx) const;
+		bool skip_file(file_index_t file) const;
 		int file_num_layers(file_index_t idx) const;
 
 		// a request must match one of hash_picker's two known shapes: a
@@ -218,9 +229,14 @@ namespace libtorrent::aux
 		aux::vector<priority_block_request> m_priority_block_requests;
 #endif
 
-		// when a piece fails hash check a request is queued to download the piece's
-		// block hashes
+		// when a piece fails its hash check, a request is queued to download the
+		// piece's block hashes. The file's tree is full by then, so skip_file()
+		// does not apply to these requests until hashes_released() drops them
 		aux::vector<piece_block_request> m_piece_block_requests;
+
+		// the torrent's file priorities, if any. A file past its end has the
+		// default priority
+		aux::vector<download_priority_t, file_index_t> const* m_file_priority;
 
 		// this is the number of tree levels in a piece. if the piece size is 16
 		// kiB, this is 0, since there is no tree per piece. If the piece size is

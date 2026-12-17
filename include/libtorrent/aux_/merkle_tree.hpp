@@ -99,6 +99,16 @@ struct TORRENT_EXTRA_EXPORT merkle_tree
 	// returns true if the entire tree is known and verified
 	bool is_complete() const;
 
+	// returns true if every node is allocated, including padding. This is the
+	// case once hashes or block hashes have been added to an incomplete tree
+	bool is_full_tree() const { return m_mode == mode_t::full_tree; }
+
+	// shrinks a full tree with no block hashes to its piece layer, or to the
+	// root if the piece layer does not verify against the root. Returns true
+	// if the tree was shrunk. With 16 kiB pieces, piece hashes are block
+	// hashes, so a tree holding them is left unchanged
+	bool release_unused();
+
 	// returns true if all block hashes in the specified range have been verified
 	bool blocks_verified(int block_idx, int num_blocks) const;
 

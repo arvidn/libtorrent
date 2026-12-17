@@ -9,6 +9,8 @@ see LICENSE file.
 
 #include "transfer_sim.hpp"
 #include "libtorrent/load_torrent.hpp"
+#include "libtorrent/read_resume_data.hpp"
+#include "libtorrent/write_resume_data.hpp"
 
 #include <functional>
 #include <set>
@@ -418,6 +420,120 @@ TORRENT_TEST(is_finished)
 			TEST_EQUAL(is_finished(*ses[0]), true);
 			TEST_EQUAL(is_finished(*ses[1]), true);
 		});
+}
+
+namespace {
+
+// with tx::v2_only | tx::multiple_files, files are file-1, a pad file, file-2,
+// a pad file, file-3 and a pad file. file-2 spans more than one piece, and a magnet
+// download has no piece layer for it until peers send one
+lt::file_index_t const middle_file{2};
+
+// sets file-2 to dont_download before the metadata arrives. Without metadata
+// the priorities are only stored, test_disk_io (which fails every
+// async_set_file_priority()) is not involved
+void skip_middle_file(lt::torrent_handle const& h)
+{
+	std::vector<lt::download_priority_t> prio(6, lt::default_priority);
+	prio[std::size_t(static_cast<int>(middle_file))] = lt::dont_download;
+	h.prioritize_files(prio);
+}
+
+void check_layout(lt::torrent_handle const& h)
+{
+	auto const& fs = h.torrent_file()->layout();
+	TEST_EQUAL(fs.num_files(), 6);
+	TEST_CHECK(!fs.pad_file_at(middle_file));
+	TEST_CHECK(fs.file_size(middle_file) > fs.piece_length());
+}
+
+bool has_piece_layer(lt::torrent_handle const& h)
+{
+	auto const layers = h.piece_layers();
+	return int(layers[std::size_t(static_cast<int>(middle_file))].size())
+		== h.torrent_file()->layout().file_num_pieces(middle_file);
+}
+
+} // anonymous namespace
+
+// a priority 0 file of a v2 magnet download never gets its piece layer. The
+// torrent finishes without it, and a copy of the torrent with hashes is not
+// available (see the check at the end of run_test())
+TORRENT_TEST(v2_magnet_priority_0_file)
+{
+	run_test(
+		no_init,
+		[](lt::session&, lt::alert const* a) {
+			if (auto const* ta = alert_cast<add_torrent_alert>(a))
+				skip_middle_file(ta->handle);
+			else if (auto const* ma = alert_cast<metadata_received_alert>(a))
+				check_layout(ma->handle);
+		},
+		[](std::shared_ptr<lt::session> ses[2]) {
+			TEST_EQUAL(is_seed(*ses[0]), false);
+			TEST_EQUAL(is_finished(*ses[0]), true);
+			TEST_CHECK(!has_piece_layer(ses[0]->get_torrents()[0]));
+		},
+		tx::v2_only | tx::magnet_download | tx::multiple_files);
+}
+
+// a priority 0 file without its piece layer survives a resume. The resume
+// data can only be written as a .torrent file that leaves that piece layer
+// out, and once the file is wanted again, the torrent completes
+TORRENT_TEST(v2_magnet_priority_0_file_resume)
+{
+	bool saved = false;
+	bool readded = false;
+	std::vector<char> resume;
+	run_test(
+		no_init,
+		[&](lt::session& ses, lt::alert const* a) {
+			if (auto const* ta = alert_cast<add_torrent_alert>(a))
+			{
+				if (!readded) skip_middle_file(ta->handle);
+			}
+			else if (auto const* ma = alert_cast<metadata_received_alert>(a))
+				check_layout(ma->handle);
+			else if (auto const* fa = alert_cast<torrent_finished_alert>(a))
+			{
+				if (saved) return;
+				saved = true;
+				TEST_CHECK(!has_piece_layer(fa->handle));
+				fa->handle.save_resume_data(torrent_handle::save_info_dict);
+			}
+			else if (auto const* rd = alert_cast<save_resume_data_alert>(a))
+			{
+				lt::error_code ec;
+				try { lt::write_torrent_file(rd->params); }
+				catch (lt::system_error const& e) { ec = e.code(); }
+				TEST_EQUAL(ec, lt::error_code(lt::errors::torrent_invalid_piece_layer));
+
+				lt::entry const e = lt::write_torrent_file(rd->params
+					, lt::write_flags::allow_missing_piece_layer);
+				auto const& fs = rd->params.ti->layout();
+				auto const& layers = e["piece layers"].dict();
+				TEST_CHECK(layers.find(fs.root(middle_file).to_string()) == layers.end());
+
+				resume = lt::write_resume_data_buf(rd->params);
+				ses.remove_torrent(rd->handle);
+			}
+			else if (alert_cast<torrent_removed_alert>(a))
+			{
+				lt::add_torrent_params atp = lt::read_resume_data(resume);
+				// the resume data also holds the piece priorities that follow
+				// from the file priorities
+				atp.file_priorities.assign(6, lt::default_priority);
+				atp.piece_priorities.clear();
+				readded = true;
+				ses.async_add_torrent(std::move(atp));
+			}
+		},
+		[&](std::shared_ptr<lt::session> ses[2]) {
+			TEST_CHECK(readded);
+			TEST_EQUAL(is_seed(*ses[0]), true);
+			TEST_CHECK(has_piece_layer(ses[0]->get_torrents()[0]));
+		},
+		tx::v2_only | tx::magnet_download | tx::multiple_files);
 }
 
 TORRENT_TEST(v1_only_magnet)
