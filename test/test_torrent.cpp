@@ -1067,8 +1067,7 @@ TORRENT_TEST(resume_keeps_user_rename_to_original_duplicate_name)
 		torrent_handle h = ses.add_torrent(std::move(p));
 
 		h.rename_file(1_file, user_name);
-		alert const* a =
-			wait_for_alert(ses, file_renamed_alert::alert_type, "ses", pop_alerts::cache_alerts);
+		alert const* a = wait_for_alert(ses, file_renamed_alert::alert_type, "ses");
 		TEST_CHECK(a);
 		{
 			lt::renamed_files const rf = h.get_renamed_files();
@@ -1077,8 +1076,7 @@ TORRENT_TEST(resume_keeps_user_rename_to_original_duplicate_name)
 		}
 
 		h.save_resume_data();
-		a = wait_for_alert(
-			ses, save_resume_data_alert::alert_type, "ses", pop_alerts::cache_alerts);
+		a = wait_for_alert(ses, save_resume_data_alert::alert_type, "ses");
 		TEST_CHECK(a);
 		if (!a)
 			return;

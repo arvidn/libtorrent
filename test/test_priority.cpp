@@ -241,34 +241,18 @@ void test_transfer(settings_pack const& sett,
 
 	std::vector<char> resume_data;
 
-	time_point start = clock_type::now();
-	while (true)
-	{
-		ses2.wait_for_alert(seconds(10));
-		std::vector<alert*> alerts;
-		ses2.pop_alerts(&alerts);
-		if (alerts.empty()) break;
-		for (std::vector<alert*>::iterator i = alerts.begin()
-			, end(alerts.end()); i != end; ++i)
-		{
-			alert* a = *i;
-			std::cout << "ses2: " << a->message() << std::endl;
-			if (alert_cast<save_resume_data_alert>(a))
+	wait_for_alert(
+		ses2,
+		"ses2",
+		[&](alert const* a) {
+			if (auto const* rd = alert_cast<save_resume_data_alert>(a))
 			{
-				resume_data = write_resume_data_buf(alert_cast<save_resume_data_alert>(a)->params);
-				std::printf("saved resume data\n");
-				goto done;
+				resume_data = write_resume_data_buf(rd->params);
+				return true;
 			}
-			else if (alert_cast<save_resume_data_failed_alert>(a))
-			{
-				std::printf("save resume failed\n");
-				goto done;
-			}
-			if (total_seconds(clock_type::now() - start) > 10)
-				goto done;
-		}
-	}
-done:
+			return alert_cast<save_resume_data_failed_alert>(a) != nullptr;
+		},
+		10s);
 	TEST_CHECK(resume_data.size());
 
 	if (resume_data.empty())

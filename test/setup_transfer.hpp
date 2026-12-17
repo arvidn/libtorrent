@@ -45,12 +45,12 @@ EXPORT lt::sha1_hash to_hash(char const* s);
 
 EXPORT std::map<std::string, std::int64_t> get_counters(lt::session& s);
 
-enum class pop_alerts { pop_all, cache_alerts };
-
+// wait_for_alert(), print_alerts() and the wait_for_*() functions share a
+// per-session cache of popped alerts. Calling pop_alerts() directly on the
+// session frees the cached alerts, so these must not be used on that session
+// afterwards. Alerts left in the cache are also not seen by pop_alerts().
 EXPORT lt::alert const* wait_for_alert(
-	lt::session& ses, int type, char const* name = ""
-	, pop_alerts const p = pop_alerts::pop_all
-	, lt::time_duration timeout = lt::seconds(10));
+	lt::session& ses, int type, char const* name = "", lt::time_duration timeout = lt::seconds(10));
 
 EXPORT void print_ses_rate(lt::clock_type::time_point start_time
 	, lt::torrent_status const* st1
@@ -66,7 +66,7 @@ EXPORT bool print_alerts(lt::session& ses, char const* name
 
 // waits until 'predicate' returns true for one of the session's alerts, or
 // until 'timeout' elapses. returns whether the predicate was satisfied. all
-// alerts are printed (via print_alerts()) while waiting.
+// alerts are printed while waiting.
 EXPORT bool wait_for_alert(lt::session& ses,
 	char const* name,
 	std::function<bool(lt::alert const*)> predicate,
