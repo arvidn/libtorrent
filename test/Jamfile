@@ -166,6 +166,7 @@ run test_ip_filter.cpp ;
 run test_peer_classes.cpp ;
 run test_settings_pack.cpp ;
 run test_fence.cpp ;
+run test_deferred_handler.cpp ;
 run test_dos_blocker.cpp ;
 run test_stat_cache.cpp ;
 run test_enum_net.cpp ;
@@ -275,6 +276,7 @@ alias deterministic-tests :
 	test_buffer
 	test_crc32
 	test_create_torrent
+	test_deferred_handler
 	test_dht
 	test_dos_blocker
 	test_ed25519

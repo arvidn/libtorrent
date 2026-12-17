@@ -1488,6 +1488,7 @@ namespace libtorrent::aux {
 		void update_tracker_timer(time_point32 now);
 
 		void on_tracker_announce(error_code const& ec);
+		void on_tracker_failure_reannounce(bool high_priority);
 
 #ifndef TORRENT_DISABLE_DHT
 		static void on_dht_announce_response_disp(std::weak_ptr<torrent> t
@@ -1808,7 +1809,10 @@ namespace libtorrent::aux {
 		// for a reannounce
 		std::int8_t m_waiting_tracker = 0;
 
-// ----
+		// coalesces the re-announces triggered by tracker failures
+		aux::deferred_handler m_deferred_reannounce;
+
+		// ----
 
 		// in case the piece picker hasn't been constructed
 		// when this settings is set, this variable will keep

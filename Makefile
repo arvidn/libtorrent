@@ -927,6 +927,7 @@ TEST_SOURCES = \
   test_copy_file.cpp \
   test_crc32.cpp \
   test_create_torrent.cpp \
+  test_deferred_handler.cpp \
   test_dht.cpp \
   test_dht_storage.cpp \
   test_direct_dht.cpp \

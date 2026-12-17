@@ -13298,19 +13298,33 @@ namespace {
 					, local_endpoint, hash_version, r.url, ec);
 			}
 		}
+		// if the tracker that failed was high-priority, make the next attempt high priority as well
+		bool const high_priority = bool(r.kind & tracker_request::high_priority);
+		if (r.event == event_t::stopped)
+		{
+			announce_with_tracker(r.event, high_priority);
+			return;
+		}
+
+		// every announce pass visits all trackers and endpoints. Failures tend
+		// to arrive in bursts (one per tracker and listen socket), so coalesce
+		// them into a single pass. A burst comes from one announce pass, so its
+		// failures share the same priority
+		m_deferred_reannounce.post_deferred(
+			m_ses.get_context(), [self = shared_from_this(), high_priority] {
+				self->wrap(&torrent::on_tracker_failure_reannounce, high_priority);
+			});
+	}
+
+	void torrent::on_tracker_failure_reannounce(bool const high_priority)
+	{
 		// announce to the next working tracker
 		// We may have changed state into checking by now, in which case we
 		// shouldn't keep trying to announce
-		if ((!m_abort && !is_paused() && state() != torrent_status::checking_files)
-			|| r.event == event_t::stopped)
-		{
-			// if the tracker that failed was high-priority, make the next attempt high priority as well
-			announce_with_tracker(r.event, bool(r.kind & tracker_request::high_priority));
-		}
+		if (!m_abort && !is_paused() && state() != torrent_status::checking_files)
+			announce_with_tracker(event_t::none, high_priority);
 		else
-		{
 			update_tracker_timer(aux::time_now32());
-		}
 	}
 
 #ifndef TORRENT_DISABLE_LOGGING
