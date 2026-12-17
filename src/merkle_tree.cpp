@@ -530,7 +530,16 @@ namespace {
 						int const piece_blocks =
 							std::min(blocks_per_piece(), m_num_blocks - piece_block_start);
 
-						if (++current_piece_matched == piece_blocks)
+						// a leaf verified before this call was already reported
+						// (by set_block() or an earlier add_hashes()). It may no
+						// longer match the data on disk: a later download that
+						// fails against a verified leaf doesn't replace it. So
+						// it must not report the piece as passed again, e.g.
+						// when a second peer answers the same hash request, or
+						// when the piece fails again and its block hashes are
+						// requested once more.
+						bool const newly_verified = !m_block_verified.get_bit(pos);
+						if (newly_verified && ++current_piece_matched == piece_blocks)
 						{
 							// piece order is strictly increasing, so this can
 							// only trigger once per piece
@@ -575,6 +584,12 @@ namespace {
 				if (std::any_of(m_tree.begin() + block_idx
 					, m_tree.begin() + block_end_idx
 					, [](sha256_hash const& h) { return h.is_all_zeros(); }))
+					continue;
+
+				// these block hashes were verified (and the piece reported)
+				// before; see the comment on newly_verified above
+				int const piece_leafs_start = block_idx - block_layer_start();
+				if (blocks_verified(piece_leafs_start, block_end_idx - block_idx))
 					continue;
 
 				// TODO: instead of overwriting the root and comparing it
