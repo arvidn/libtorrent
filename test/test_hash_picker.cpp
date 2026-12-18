@@ -1133,12 +1133,13 @@ TORRENT_TEST(release_unused_drops_block_requests)
 	std::vector<sha256_hash> hashes(pieces_start, pieces_start + 512);
 	TEST_CHECK(picker.add_hashes(picked, hashes).valid);
 
-	// a piece failed its hash check, so its block hashes are requested
+	// a piece failed its hash check, so its block hashes are queued. They are
+	// not picked here: a picked request is not picked again for
+	// min_request_interval, which would hide a request left queued below
 	picker.verify_block_hashes(0_piece);
-	TEST_EQUAL(picker.pick_hashes(pieces).base, 0);
 
-	// the file is set to dont_download before the block hashes arrive. Their
-	// reply would be dropped, so they must not be requested again
+	// the file is set to dont_download before the block hashes are requested.
+	// Their reply would be dropped, so they must not be requested at all
 	prio[0_file] = dont_download;
 	TEST_CHECK(trees[0_file].release_unused());
 	picker.hashes_released(0_file);
