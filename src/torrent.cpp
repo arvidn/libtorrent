@@ -12295,10 +12295,10 @@ namespace {
 
 		need_peer_list();
 		torrent_state st = get_peer_list_state();
-		m_peer_list->update_peer_port(port, p, src, &st);
+		bool const ret = m_peer_list->update_peer_port(port, p, src, &st);
 		peers_erased(st.erased);
 		update_want_peers();
-		return true;
+		return ret;
 	}
 
 	// verify piece is used when checking resume data or when the user

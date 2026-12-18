@@ -827,7 +827,9 @@ namespace libtorrent::aux {
 		torrent_peer* add_peer(tcp::endpoint const& adr
 			, peer_source_flags_t source, pex_flags_t flags = {});
 		bool ban_peer(torrent_peer* tp);
-		// returns false if the port was not accepted
+		// returns false if the port was not accepted, or if it duplicates
+		// another peer's endpoint, in which case p's connection has been
+		// disconnected and p erased
 		bool update_peer_port(int port, torrent_peer* p, peer_source_flags_t src);
 		void set_seed(torrent_peer* p, bool s);
 		void set_upload_only(torrent_peer* p, bool s);
