@@ -11,6 +11,7 @@ see LICENSE file.
 #include "test.hpp"
 #include "setup_transfer.hpp" // for supports_ipv6
 #include "libtorrent/aux_/enum_net.hpp"
+#include "libtorrent/aux_/ip_notifier.hpp"
 #include "libtorrent/address.hpp"
 #include "libtorrent/aux_/ip_helpers.hpp"
 #include "libtorrent/error_code.hpp"
@@ -364,5 +365,48 @@ TORRENT_TEST(darwin_ipv4_interface_route)
 	}
 	msg.header.rtm_flags = 0;
 	TEST_CHECK(!parse_sysctl_route(&msg.header, route));
+}
+#endif
+
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+TORRENT_TEST(darwin_route_change_notification)
+{
+	struct
+	{
+		rt_msghdr header{};
+		char destination[sizeof(sockaddr_in6)]{};
+	} msg;
+	msg.header.rtm_version = RTM_VERSION;
+	msg.header.rtm_addrs = RTA_DST;
+
+	auto const changed = [&] {
+		return is_ip_route_change({reinterpret_cast<char const*>(&msg), msg.header.rtm_msglen});
+	};
+	for (int family : {AF_INET, AF_INET6})
+	{
+		msg.destination[0] = family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+		msg.destination[1] = static_cast<char>(family);
+		msg.header.rtm_msglen = sizeof(rt_msghdr) + msg.destination[0];
+		for (int type : {RTM_ADD, RTM_DELETE, RTM_CHANGE})
+		{
+			msg.header.rtm_type = static_cast<unsigned char>(type);
+			// A route mutation can omit the outgoing interface index.
+			TEST_CHECK(changed());
+		}
+		for (int type : {RTM_GET, RTM_MISS, RTM_IFINFO})
+		{
+			msg.header.rtm_type = static_cast<unsigned char>(type);
+			TEST_CHECK(!changed());
+		}
+	}
+
+	msg.header.rtm_type = RTM_ADD;
+	// Even a truncated mutation should trigger an authoritative route check.
+	TEST_CHECK(is_ip_route_change({reinterpret_cast<char const*>(&msg), sizeof(rt_msghdr)}));
+	msg.header.rtm_errno = EEXIST;
+	TEST_CHECK(!changed());
+	msg.header.rtm_errno = 0;
+	msg.destination[1] = AF_LINK;
+	TEST_CHECK(!changed());
 }
 #endif

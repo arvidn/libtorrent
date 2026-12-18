@@ -36,6 +36,17 @@ see LICENSE file.
 
 #include "libtorrent/aux_/netlink_utils.hpp"
 
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+#include <boost/asio/posix/stream_descriptor.hpp>
+#include <net/route.h>
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstddef>
+#include <cstring>
+#endif
+
 namespace libtorrent::aux {
 
 namespace {
@@ -447,7 +458,105 @@ private:
 };
 #endif
 
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+using route_descriptor = boost::asio::posix::stream_descriptor;
+using route_callback = std::function<void(error_code const&)>;
+
+void wait_for_routes(std::shared_ptr<route_descriptor> const& socket, route_callback cb)
+{
+	socket->async_wait(route_descriptor::wait_read
+		, [socket, handler = std::move(cb)](error_code ec) mutable
+		{
+			if (!socket->is_open()) ec = boost::asio::error::operation_aborted;
+			if (ec)
+			{
+				handler(ec);
+				return;
+			}
+
+			bool changed = false;
+			// A VPN can install several routes together. Drain queued messages
+			// in one turn, with a bound to avoid starving other session work.
+			for (int i = 0; i < 64; ++i)
+			{
+				char buf[2048];
+				auto const n = ::recv(socket->native_handle(), buf, sizeof(buf), MSG_DONTWAIT);
+				if (n < 0)
+				{
+					if (errno == EINTR) continue;
+					if (errno == ENOBUFS) changed = true; // a change may have been lost
+					else if (errno != EAGAIN && errno != EWOULDBLOCK)
+						ec.assign(errno, system_category());
+					break;
+				}
+				if (n == 0)
+				{
+					ec = boost::asio::error::eof;
+					break;
+				}
+				changed |= is_ip_route_change({buf, n});
+			}
+			if (ec || changed) handler(ec);
+			else wait_for_routes(socket, std::move(handler));
+		});
+}
+
+struct route_change_notifier final : ip_change_notifier
+{
+	explicit route_change_notifier(std::shared_ptr<route_descriptor> socket)
+		: m_socket(std::move(socket)) {}
+	~route_change_notifier() override { cancel(); }
+
+	void async_wait(route_callback cb) override
+	{ wait_for_routes(m_socket, std::move(cb)); }
+
+	void cancel() override
+	{
+		error_code ec;
+		m_socket->close(ec);
+	}
+
+private:
+	// Pending handlers retain the descriptor until cancellation is delivered.
+	std::shared_ptr<route_descriptor> m_socket;
+};
+#endif
+
 } // anonymous namespace
+
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+	bool is_ip_route_change(span<char const> const msg)
+	{
+		rt_msghdr header;
+		if (msg.size() < int(sizeof(header))) return false;
+		std::memcpy(&header, msg.data(), sizeof(header));
+		if (header.rtm_version != RTM_VERSION || header.rtm_errno != 0) return false;
+		if (header.rtm_type != RTM_ADD && header.rtm_type != RTM_DELETE
+			&& header.rtm_type != RTM_CHANGE) return false;
+
+		// RTAX_DST is the first sockaddr when present. An incomplete mutation
+		// still warrants checking the current table, even without an ifindex.
+		constexpr int family_offset = sizeof(header) + offsetof(sockaddr, sa_family);
+		if (!(header.rtm_addrs & RTA_DST) || header.rtm_msglen > msg.size()
+			|| header.rtm_msglen <= family_offset) return true;
+		return msg[family_offset] == AF_INET || msg[family_offset] == AF_INET6;
+	}
+
+	std::unique_ptr<ip_change_notifier> create_route_notifier(io_context& ios)
+	{
+		auto socket = std::make_shared<route_descriptor>(ios);
+		int const fd = ::socket(PF_ROUTE, SOCK_RAW, AF_UNSPEC);
+		if (fd < 0) return {};
+		error_code ec;
+		if (::fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) socket->assign(fd, ec);
+		if (!socket->is_open())
+		{
+			::close(fd);
+			return {};
+		}
+		return std::make_unique<route_change_notifier>(std::move(socket));
+	}
+#endif
 
 	std::unique_ptr<ip_change_notifier> create_ip_notifier(io_context& ios)
 	{

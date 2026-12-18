@@ -239,6 +239,11 @@ namespace aux {
 		transport ssl = transport::plaintext;
 
 		listen_socket_flags_t flags = accept_incoming;
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+		// Only expanded point-to-point listeners whose scope depends on routes.
+		bool watch_routes = false;
+		bool route_classification_changed(span<ip_route const> routes) const;
+#endif
 
 		// the actual sockets (TCP listen socket and UDP socket)
 		// An entry does not necessarily have a UDP or TCP socket. One of these
@@ -297,6 +302,9 @@ namespace aux {
 			std::string device;
 			transport ssl;
 			listen_socket_flags_t flags;
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+			bool watch_routes = false;
+#endif
 		};
 
 		// partitions sockets based on whether they match one of the given endpoints
@@ -412,7 +420,12 @@ namespace aux {
 			void on_error(error_code const& ec) override;
 
 			void on_ip_change(error_code const& ec);
-			void reopen_listen_sockets(bool map_ports = true);
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+			void on_route_change(error_code const& ec);
+			void check_route_changes();
+#endif
+			void reopen_listen_sockets(bool map_ports = true
+				, std::optional<std::vector<ip_route>> routes = {});
 			void reopen_network_sockets(reopen_network_flags_t options);
 
 			torrent_peer_allocator_interface& get_peer_allocator() override
@@ -1043,6 +1056,11 @@ namespace aux {
 
 			// posts a notification when the set of local IPs changes
 			std::unique_ptr<ip_change_notifier> m_ip_notifier;
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+			std::unique_ptr<ip_change_notifier> m_route_notifier;
+			static constexpr seconds route_check_retry_interval{5};
+			time_point m_retry_route_check = max_time();
+#endif
 
 			// the addresses or device names of the interfaces we are supposed to
 			// listen on. if empty, it means that we should let the os decide
