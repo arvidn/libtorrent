@@ -188,8 +188,9 @@ TORRENT_TEST(reject_piece_request)
 	auto const picked = picker.pick_hashes(pieces);
 	picker.hashes_rejected(picked);
 
-	auto const picked2 = picker.pick_hashes(pieces);
-	TEST_CHECK(picked == picked2);
+	// the rejecting peer is asked again on its next message, so a rejection
+	// must not bypass min_request_interval
+	TEST_CHECK(!(picker.pick_hashes(pieces) == picked));
 }
 
 TORRENT_TEST(reject_block_hash_request)
@@ -369,6 +370,8 @@ TORRENT_TEST(block_hash_request_cleared_when_piece_and_block_layer_coincide)
 
 TORRENT_TEST(block_hash_request_retried_when_piece_and_block_layer_coincide)
 {
+	using namespace std::chrono_literals;
+
 	file_storage fs;
 	// one block per piece, so m_piece_layer == 0 and the piece and block
 	// layers coincide
@@ -399,9 +402,12 @@ TORRENT_TEST(block_hash_request_retried_when_piece_and_block_layer_coincide)
 	picker.hashes_rejected(picked);
 
 	// the request satisfies both the block-layer and piece-layer shapes at
-	// once; a rejection must reset the block-request bookkeeping so the
-	// request is immediately retryable (e.g. from another peer), regardless
-	// of which bookkeeping branch runs
+	// once; a rejection must leave it in the block-request queue, to be
+	// retried once min_request_interval has passed
+	TEST_CHECK(picker.pick_hashes(pieces) == aux::hash_request());
+
+	std::this_thread::sleep_for(4s);
+
 	TEST_CHECK(picker.pick_hashes(pieces) == picked);
 }
 
@@ -485,6 +491,8 @@ TORRENT_TEST(add_piece_hashes)
 
 TORRENT_TEST(add_piece_hashes_marks_request_complete)
 {
+	using namespace std::chrono_literals;
+
 	file_storage fs;
 	fs.set_piece_length(4 * 16 * 1024);
 
@@ -505,9 +513,8 @@ TORRENT_TEST(add_piece_hashes_marks_request_complete)
 	TEST_EQUAL(picked.index, 0);
 	TEST_EQUAL(picked.count, 512);
 
-	// Make the same request immediately eligible again. This simulates the
-	// retry interval expiring before the valid response is processed.
-	picker.hashes_rejected(picked);
+	// let the retry interval expire before the valid response is processed
+	std::this_thread::sleep_for(4s);
 
 	auto pieces_start = full_tree.begin() + merkle_num_nodes(512) - 512;
 

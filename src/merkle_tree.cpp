@@ -177,6 +177,18 @@ namespace {
 			if (cursor >= t.size()) break;
 			m_tree[int(i)] = t[cursor++];
 		}
+
+		// the piece layer padding is implied, and may not be included in the
+		// resume data. Without it, hashes next to the padding would be dropped
+		// for lack of a sibling to validate against
+		if (m_blocks_per_piece_log > 0)
+		{
+			int const first_piece = piece_layer_start();
+			int const end_layer = first_piece + merkle_num_leafs(num_pieces());
+			sha256_hash const pad_hash = merkle_pad(1 << m_blocks_per_piece_log, 1);
+			for (int i = first_piece + num_pieces(); i < end_layer; ++i)
+				m_tree[i] = pad_hash;
+		}
 		merkle_fill_partial_tree(m_tree);
 
 		// this suggests that none of the hashes in the tree can be
@@ -497,7 +509,16 @@ namespace {
 						int const piece_blocks =
 							std::min(blocks_per_piece(), m_num_blocks - piece_block_start);
 
-						if (++current_piece_matched == piece_blocks)
+						// a leaf verified before this call was already reported
+						// (by set_block() or an earlier add_hashes()). It may no
+						// longer match the data on disk: a later download that
+						// fails against a verified leaf doesn't replace it. So
+						// it must not report the piece as passed again, e.g.
+						// when a second peer answers the same hash request, or
+						// when the piece fails again and its block hashes are
+						// requested once more.
+						bool const newly_verified = !m_block_verified.get_bit(pos);
+						if (newly_verified && ++current_piece_matched == piece_blocks)
 						{
 							// piece order is strictly increasing, so this can
 							// only trigger once per piece
@@ -542,6 +563,12 @@ namespace {
 				if (std::any_of(m_tree.begin() + block_idx
 					, m_tree.begin() + block_end_idx
 					, [](sha256_hash const& h) { return h.is_all_zeros(); }))
+					continue;
+
+				// these block hashes were verified (and the piece reported)
+				// before; see the comment on newly_verified above
+				int const piece_leafs_start = block_idx - block_layer_start();
+				if (blocks_verified(piece_leafs_start, block_end_idx - block_idx))
 					continue;
 
 				// TODO: instead of overwriting the root and comparing it
