@@ -130,7 +130,9 @@ private:
 
 	rtc_offer_id generate_offer_id() const;
 
-	connection& create_connection(rtc_offer_id const& offer_id, description_handler handler);
+	connection& create_connection(rtc_offer_id const& offer_id,
+		description_handler handler,
+		std::function<void(connection&)> ready_handler);
 	void on_generated_offer(error_code const& ec, rtc_offer offer);
 	void on_generated_answer(error_code const& ec, rtc_answer answer, rtc_offer offer);
 	void on_data_channel(error_code const& ec, rtc_offer_id offer_id, std::shared_ptr<rtc::DataChannel> dc);
