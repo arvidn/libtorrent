@@ -12080,7 +12080,8 @@ namespace {
 		TORRENT_ASSERT(is_single_thread());
 		for (auto& w : m_web_seeds)
 		{
-			if (w.removed || w.disabled) continue;
+			if (w.removed || w.disabled)
+				continue;
 			if (static_cast<int>(file) >= w.redirected_files.size()
 				|| !w.redirected_files.get_bit(file))
 				continue;
@@ -12091,15 +12092,17 @@ namespace {
 			w.interesting = true;
 
 #ifndef TORRENT_DISABLE_LOGGING
-			debug_log("web seed %s: redirect target refused file %d, asking this seed again"
-				, w.url.c_str(), static_cast<int>(file));
+			debug_log("web seed %s: redirect target refused file %d, asking this seed again",
+				w.url.c_str(),
+				static_cast<int>(file));
 #endif
 
 			if (w.peer_info.connection != nullptr)
 			{
 				// connected right now: it has the file's pieces again
 				auto* pc = static_cast<peer_connection*>(w.peer_info.connection);
-				for (piece_index_t const i : aux::file_piece_range_inclusive(m_torrent_file->layout(), file))
+				for (piece_index_t const i :
+					aux::file_piece_range_inclusive(m_torrent_file->layout(), file))
 					pc->incoming_have(i);
 			}
 		}

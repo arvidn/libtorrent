@@ -1035,8 +1035,7 @@ void web_peer_connection::on_receive(error_code const& error
 					// all of them, and let the web seeds that redirected us ask for
 					// new ones. Dropping only this file would fix one file per retry
 					// (urlseed_wait_retry) and stall the download meanwhile
-					if (m_web->ephemeral
-						&& m_parser.status_code() == 403
+					if (m_web->ephemeral && m_parser.status_code() == 403
 						&& m_web->redirects.count(file_req.file_index) > 0
 						&& file_req.file_index < m_web->served_redirects.end_index()
 						&& m_web->served_redirects.get_bit(file_req.file_index))

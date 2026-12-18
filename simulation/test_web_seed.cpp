@@ -364,37 +364,39 @@ namespace {
 
 // serves the first num_requests requests for the file, and refuses all later
 // ones, like a signed URL that expires
-void serve_then_refuse(sim::http_server& http, std::string const& path
-	, lt::file_storage const& fs, file_index_t const file, int const num_requests
-	, int& refused)
+void serve_then_refuse(sim::http_server& http,
+	std::string const& path,
+	lt::file_storage const& fs,
+	file_index_t const file,
+	int const num_requests,
+	int& refused)
 {
 	std::int64_t const file_offset = fs.file_offset(file);
 	std::int64_t const file_size = fs.file_size(file);
 	int const piece_size = fs.piece_length();
 	auto served = std::make_shared<int>(0);
-	http.register_handler(path, [=, &refused](std::string, std::string
-		, std::map<std::string, std::string>& headers)
-	{
-		if ((*served)++ >= num_requests)
-		{
-			++refused;
-			return sim::send_response(403, "Forbidden", 0);
-		}
-		std::int64_t start = 0;
-		std::int64_t end = file_size;
-		auto const it = headers.find("range");
-		if (it != headers.end())
-		{
-			std::string const range = it->second.substr(it->second.find('=') + 1);
-			start = std::stoll(range.substr(0, range.find('-')));
-			end = std::stoll(range.substr(range.find('-') + 1)) + 1;
-		}
-		std::string const header = "Content-Range: bytes " + std::to_string(start)
-			+ "-" + std::to_string(end - 1) + "/" + std::to_string(file_size) + "\r\n";
-		char const* extra_headers[4] = {header.c_str(), "", "", ""};
-		return sim::send_response(206, "Partial Content", int(end - start), extra_headers)
-			+ generate_content(file_offset, piece_size, start, end - start);
-	});
+	http.register_handler(
+		path, [=, &refused](std::string, std::string, std::map<std::string, std::string>& headers) {
+			if ((*served)++ >= num_requests)
+			{
+				++refused;
+				return sim::send_response(403, "Forbidden", 0);
+			}
+			std::int64_t start = 0;
+			std::int64_t end = file_size;
+			auto const it = headers.find("range");
+			if (it != headers.end())
+			{
+				std::string const range = it->second.substr(it->second.find('=') + 1);
+				start = std::stoll(range.substr(0, range.find('-')));
+				end = std::stoll(range.substr(range.find('-') + 1)) + 1;
+			}
+			std::string const header = "Content-Range: bytes " + std::to_string(start) + "-"
+				+ std::to_string(end - 1) + "/" + std::to_string(file_size) + "\r\n";
+			char const* extra_headers[4] = {header.c_str(), "", "", ""};
+			return sim::send_response(206, "Partial Content", int(end - start), extra_headers)
+				+ generate_content(file_offset, piece_size, start, end - start);
+		});
 }
 
 struct expiry_result
@@ -431,8 +433,7 @@ expiry_result test_expired_redirect(int const num_served, bool const fresh_urls)
 			if (lt::alert_cast<lt::torrent_finished_alert>(alert))
 				ret.seeding = true;
 		},
-		[&](sim::simulation& sim, lt::session&)
-		{
+		[&](sim::simulation& sim, lt::session&) {
 			sim::asio::io_context web_server1(sim, make_address_v4("2.2.2.2"));
 			sim::http_server http1(web_server1, 8080);
 			sim::asio::io_context web_server2(sim, make_address_v4("3.3.3.3"));
@@ -451,16 +452,19 @@ expiry_result test_expired_redirect(int const num_served, bool const fresh_urls)
 						char const* extra_headers[4] = {header.c_str(), "", "", ""};
 						return sim::send_response(302, "Found", 0, extra_headers);
 					});
-				serve_then_refuse(http2, "/expiring/" + name, fs, file_index_t(f)
-					, num_served, ret.refused);
+				serve_then_refuse(
+					http2, "/expiring/" + name, fs, file_index_t(f), num_served, ret.refused);
 				serve_content_for(http2, "/fresh/" + name, fs, file_index_t(f));
 			}
 
 			sim.run();
 		});
 
-	std::printf("seeding: %d refused: %d redirects: %d %d\n", ret.seeding
-		, ret.refused, ret.redirects[0], ret.redirects[1]);
+	std::printf("seeding: %d refused: %d redirects: %d %d\n",
+		ret.seeding,
+		ret.refused,
+		ret.redirects[0],
+		ret.redirects[1]);
 	return ret;
 }
 
