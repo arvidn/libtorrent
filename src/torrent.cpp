@@ -6839,7 +6839,10 @@ bool trigger_announce(aux::session_interface& ses,
 
 		need_peer_list();
 		torrent_state st = get_peer_list_state();
-		if(torrent_peer* peerinfo = m_peer_list->add_rtc_peer(endpoint, peer_source_flags_t{}, {}, &st))
+		torrent_peer* peerinfo =
+			m_peer_list->add_rtc_peer(endpoint, peer_source_flags_t{}, {}, &st);
+		peers_erased(st.erased);
+		if (peerinfo)
 			create_peer_connection(peerinfo, std::move(s), std::move(endpoint));
 	}
 #endif
