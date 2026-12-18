@@ -347,7 +347,9 @@ void websocket_stream::on_tcp_connect(error_code const& ec)
 			return;
 		}
 		if (auto handler = std::exchange(m_connect_handler, nullptr))
+		{
 			post(m_io_service, std::bind(std::move(handler), ec));
+		}
 		return;
 	}
 

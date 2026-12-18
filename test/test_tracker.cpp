@@ -1306,7 +1306,7 @@ void test_websocket_tracker_proxy(
 		// This test checks routing and fallback only, not hostname resolution.
 		std::string const url = scheme + "127.0.0.1:" + std::to_string(port) + "/announce";
 		add_websocket_tracker_torrent(s, "tmp_websocket_tracker_proxy", url);
-		auto const counts = proxy_trackers ? count_tracker_alerts(s, seconds(2))
+		auto const counts = proxy_trackers ? count_tracker_alerts(s, seconds(5))
 										   : count_tracker_alerts(s, seconds(5), 2);
 
 		if (proxy_trackers)

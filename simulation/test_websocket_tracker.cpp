@@ -19,6 +19,7 @@ see LICENSE file.
 #include <boost/beast/http.hpp>
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 #include <array>
+#include <cstdint>
 #include <string_view>
 #include "libtorrent/flags.hpp"
 #include "libtorrent/aux_/tracker_manager.hpp"
@@ -513,10 +514,10 @@ void test_proxy(settings_pack::proxy_type_t const type, proxy_flags_t const flag
 	if (available)
 	{
 		if (type == settings_pack::http)
-			http = std::make_unique<connect_proxy>(proxy_ios, 4444);
+			http = std::make_unique<connect_proxy>(proxy_ios, static_cast<std::uint16_t>(4444));
 		else
 			socks = std::make_unique<sim::socks_server>(
-				proxy_ios, 4444, type == settings_pack::socks4 ? 4 : 5);
+				proxy_ios, static_cast<std::uint16_t>(4444), type == settings_pack::socks4 ? 4 : 5);
 	}
 
 	lt::aux::session_settings sett;
@@ -803,11 +804,11 @@ void test_proxy_endpoint_retry(settings_pack::proxy_type_t const type)
 	std::unique_ptr<connect_proxy> http;
 	if (type == settings_pack::http)
 	{
-		http = std::make_unique<connect_proxy>(proxy_ios, 4444);
+		http = std::make_unique<connect_proxy>(proxy_ios, static_cast<std::uint16_t>(4444));
 		http->reject_first = true;
 	}
 	else
-		socks = std::make_unique<sim::socks_server>(proxy_ios, 4444);
+		socks = std::make_unique<sim::socks_server>(proxy_ios, static_cast<std::uint16_t>(4444));
 
 	lt::aux::session_settings sett;
 	configure_proxy(sett, type);

@@ -68,7 +68,8 @@ void report_error(std::weak_ptr<request_callback> const& cb,
 	error_code const& ec,
 	operation_t const op)
 {
-	if (auto c = cb.lock())
+	auto c = cb.lock();
+	if (c)
 		c->tracker_request_error(req, ec, op, ec.message(), seconds32(120));
 }
 }
@@ -137,16 +138,16 @@ void websocket_tracker_connection::close(error_code const& ec, operation_t const
 	{
 		auto [msg, callback] = std::move(m_pending.front());
 		m_pending.pop_front();
-		if (callback.lock())
-		{
-			// Unsent requests are aborted, or skipped on a policy change.
-			auto const* req = std::get_if<tracker_request>(&msg);
-			TORRENT_ASSERT(req);
-			if (ec == errors::announce_skipped)
-				report_error(callback, *req, ec, op);
-			else
-				report_error(callback, *req, error::operation_aborted, operation_t::unknown);
-		}
+		// Unsent requests are aborted, or skipped on a policy change.
+		auto const* req = std::get_if<tracker_request>(&msg);
+		TORRENT_ASSERT(req);
+		auto const cb = callback.lock();
+		if (!cb)
+			continue;
+		if (ec == errors::announce_skipped)
+			report_error(callback, *req, ec, op);
+		else
+			report_error(callback, *req, error::operation_aborted, operation_t::unknown);
 	}
 
 	// any request still marked pending here never got a response. This is

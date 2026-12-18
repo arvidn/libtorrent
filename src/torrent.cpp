@@ -12980,8 +12980,9 @@ namespace {
 					m_trackers.deprioritize_tracker(ae);
 				}
 			}
-			if (m_ses.alerts().should_post<tracker_error_alert>()
-				|| r.triggered_manually)
+			bool const post_error_alert =
+				m_ses.alerts().should_post<tracker_error_alert>() || r.triggered_manually;
+			if (post_error_alert)
 			{
 				m_ses.alerts().emplace_alert<tracker_error_alert>(get_handle()
 					, local_endpoint, fails, hash_version, r.url, op, ec, msg);
