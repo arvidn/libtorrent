@@ -139,7 +139,7 @@ TORRENT_TEST(resolve_links)
 			for (file_index_t idx{0}; idx != links.end_index(); ++idx)
 			{
 				TORRENT_ASSERT(idx < file_index_t{fs.num_files()});
-				std::printf("%*s --> %s : %d\n"
+				std::printf("%.*s --> %s : %d\n"
 					, int(fs.file_name(idx).size())
 					, fs.file_name(idx).data()
 					, links[idx].ti
