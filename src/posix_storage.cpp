@@ -461,11 +461,11 @@ namespace aux {
 #endif
 
 #ifdef TORRENT_WINDOWS
-		FILE* f = ::_wfopen(convert_to_native_path_string(fn).c_str(), mode_str);
+		file_pointer f(::_wfopen(convert_to_native_path_string(fn).c_str(), mode_str));
 #else
-		FILE* f = std::fopen(fn.c_str(), mode_str);
+		file_pointer f(std::fopen(fn.c_str(), mode_str));
 #endif
-		if (f == nullptr)
+		if (!f)
 		{
 			ec.ec.assign(errno, generic_category());
 
@@ -499,11 +499,11 @@ namespace aux {
 				// reading and writing, but doesn't create the file. "w+" creates
 				// the file and truncates it
 #ifdef TORRENT_WINDOWS
-				f = ::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+");
+				f = file_pointer(::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+"));
 #else
-				f = std::fopen(fn.c_str(), "wb+");
+				f = file_pointer(std::fopen(fn.c_str(), "wb+"));
 #endif
-				if (f == nullptr)
+				if (!f)
 				{
 					ec.ec.assign(errno, generic_category());
 					ec.file(idx);
@@ -521,7 +521,7 @@ namespace aux {
 
 		if (offset != 0)
 		{
-			if (portable_fseeko(f, offset, SEEK_SET) != 0)
+			if (portable_fseeko(f.file(), offset, SEEK_SET) != 0)
 			{
 				ec.ec.assign(errno, generic_category());
 				ec.file(idx);
@@ -530,7 +530,7 @@ namespace aux {
 			}
 		}
 
-		return file_pointer{f};
+		return f;
 	}
 
 	bool posix_storage::use_partfile(file_index_t const index) const
