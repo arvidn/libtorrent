@@ -840,6 +840,8 @@ void web_peer_connection::handle_redirect(int const bytes_left)
 		// the new web seed we're adding only has this file for now
 		// we may add more files later
 		web->redirects[file_index] = redirect_path;
+		web->served_redirects.resize(t->torrent_file().num_files(), false);
+		web->served_redirects.clear_bit(file_index);
 		if (web->have_files.get_bit(file_index) == false)
 		{
 			web->have_files.set_bit(file_index);
@@ -1027,20 +1029,24 @@ void web_peer_connection::on_receive(error_code const& error
 #endif
 
 					// this web seed was created by a redirect, and refuses access
-					// to the file now: the redirect was most likely to a signed URL
-					// that has expired. The other files' URLs were handed out the
-					// same way and expire about as soon, so forget all of them,
-					// and let the web seeds that redirected us ask for new ones.
-					// Dropping only this file would fix one file per retry
+					// to a file it has served before: the redirect was most likely
+					// to a signed URL that has expired. The other files' URLs were
+					// handed out the same way and expire about as soon, so forget
+					// all of them, and let the web seeds that redirected us ask for
+					// new ones. Dropping only this file would fix one file per retry
 					// (urlseed_wait_retry) and stall the download meanwhile
-					int const status = m_parser.status_code();
-					if (m_web->ephemeral && (status == 401 || status == 403 || status == 410))
+					if (m_web->ephemeral
+						&& m_parser.status_code() == 403
+						&& m_web->redirects.count(file_req.file_index) > 0
+						&& file_req.file_index < m_web->served_redirects.end_index()
+						&& m_web->served_redirects.get_bit(file_req.file_index))
 					{
 						auto const expired = std::move(m_web->redirects);
 						m_web->redirects.clear();
 						for (auto const& r : expired)
 						{
 							m_web->have_files.clear_bit(r.first);
+							m_web->served_redirects.clear_bit(r.first);
 							t->restore_redirected_file(r.first);
 						}
 					}
@@ -1056,6 +1062,16 @@ void web_peer_connection::on_receive(error_code const& error
 			}
 
 			m_server_string = get_peer_name(m_parser, m_host);
+
+			if (m_web->ephemeral && !m_file_requests.empty())
+			{
+				file_index_t const file = m_file_requests.front().file_index;
+				if (m_web->redirects.count(file) > 0)
+				{
+					m_web->served_redirects.resize(t->torrent_file().num_files(), false);
+					m_web->served_redirects.set_bit(file);
+				}
+			}
 
 			recv_buffer = recv_buffer.subspan(m_body_start);
 

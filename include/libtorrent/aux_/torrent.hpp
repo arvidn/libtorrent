@@ -240,6 +240,11 @@ namespace libtorrent::aux {
 		// given back to their web seeds, so the next requests are redirected
 		// to fresh URLs.
 		typed_bitfield<file_index_t> redirected_files;
+
+		// the files in redirects this web seed has served since they were
+		// redirected here. Only refusing one of those means the redirect has
+		// expired; a file refused from the start would be redirected here again
+		typed_bitfield<file_index_t> served_redirects;
 #if defined __GNUC__ && defined _GLIBCXX_DEBUG
 		// this works around a bug in libstdc++'s checked iterators
 		// http://stackoverflow.com/questions/22915325/avoiding-self-assignment-in-stdshuffle

@@ -360,29 +360,76 @@ TORRENT_TEST(redirect_chain_limit)
 	TEST_EQUAL(num_requests, 6);
 }
 
-// a web seed may redirect to signed URLs that expire, e.g. on a CDN. Once the
-// redirect target refuses a file, the web seed that redirected it must be asked
-// again, for a fresh URL. Here, the first URLs handed out have expired already
-TORRENT_TEST(expired_redirect)
+namespace {
+
+// serves the first num_requests requests for the file, and refuses all later
+// ones, like a signed URL that expires
+void serve_then_refuse(sim::http_server& http, std::string const& path
+	, lt::file_storage const& fs, file_index_t const file, int const num_requests
+	, int& refused)
+{
+	std::int64_t const file_offset = fs.file_offset(file);
+	std::int64_t const file_size = fs.file_size(file);
+	int const piece_size = fs.piece_length();
+	auto served = std::make_shared<int>(0);
+	http.register_handler(path, [=, &refused](std::string, std::string
+		, std::map<std::string, std::string>& headers)
+	{
+		if ((*served)++ >= num_requests)
+		{
+			++refused;
+			return sim::send_response(403, "Forbidden", 0);
+		}
+		std::int64_t start = 0;
+		std::int64_t end = file_size;
+		auto const it = headers.find("range");
+		if (it != headers.end())
+		{
+			std::string const range = it->second.substr(it->second.find('=') + 1);
+			start = std::stoll(range.substr(0, range.find('-')));
+			end = std::stoll(range.substr(range.find('-') + 1)) + 1;
+		}
+		std::string const header = "Content-Range: bytes " + std::to_string(start)
+			+ "-" + std::to_string(end - 1) + "/" + std::to_string(file_size) + "\r\n";
+		char const* extra_headers[4] = {header.c_str(), "", "", ""};
+		return sim::send_response(206, "Partial Content", int(end - start), extra_headers)
+			+ generate_content(file_offset, piece_size, start, end - start);
+	});
+}
+
+struct expiry_result
+{
+	bool seeding = false;
+	int refused = 0;
+	std::array<int, 2> redirects{};
+};
+
+// the web seed at 2.2.2.2 redirects both files to 3.3.3.3. The first URLs it
+// hands out serve num_served requests and refuse all later ones. Later URLs
+// work, unless fresh_urls is false
+expiry_result test_expired_redirect(int const num_served, bool const fresh_urls)
 {
 	using namespace lt;
 	std::vector<lt::create_file_entry> files;
-	files.emplace_back(combine_path("foo", "1"), 0xc000);
-	files.emplace_back(combine_path("foo", "2"), 0xc030);
+	// with 1 MiB requests (see below), each file takes several
+	files.emplace_back(combine_path("foo", "1"), 0x400000);
+	files.emplace_back(combine_path("foo", "2"), 0x400000);
 	lt::add_torrent_params params = ::create_torrent(std::move(files));
 	params.url_seeds.push_back("http://2.2.2.2:8080/");
 
 	file_storage const& fs = params.ti->layout();
-
-	bool seeding = false;
-	std::array<int, 2> redirects{};
-	int refused = 0;
+	expiry_result ret;
 
 	run_test(
-		[&params](lt::session& ses) { ses.async_add_torrent(params); },
+		[&params](lt::session& ses) {
+			settings_pack pack;
+			pack.set_int(settings_pack::urlseed_max_request_bytes, 0x100000);
+			ses.apply_settings(pack);
+			ses.async_add_torrent(params);
+		},
 		[&](lt::session&, lt::alert const* alert) {
 			if (lt::alert_cast<lt::torrent_finished_alert>(alert))
-				seeding = true;
+				ret.seeding = true;
 		},
 		[&](sim::simulation& sim, lt::session&)
 		{
@@ -395,30 +442,49 @@ TORRENT_TEST(expired_redirect)
 			{
 				std::string const name = "file" + std::to_string(f + 1);
 				http1.register_handler("/foo/" + std::to_string(f + 1),
-					[&redirects, f, name](
+					[&ret, f, name, fresh_urls](
 						std::string, std::string, std::map<std::string, std::string>&) {
+						bool const first = ret.redirects[std::size_t(f)]++ == 0;
 						std::string const target = "http://3.3.3.3:4444/"
-							+ std::string(redirects[std::size_t(f)]++ == 0 ? "expired/" : "fresh/")
-							+ name;
+							+ std::string(first || !fresh_urls ? "expiring/" : "fresh/") + name;
 						std::string const header = "Location: " + target + "\r\n";
 						char const* extra_headers[4] = {header.c_str(), "", "", ""};
 						return sim::send_response(302, "Found", 0, extra_headers);
 					});
-				http2.register_handler("/expired/" + name,
-					[&refused](std::string, std::string, std::map<std::string, std::string>&) {
-						++refused;
-						return sim::send_response(403, "Forbidden", 0);
-					});
+				serve_then_refuse(http2, "/expiring/" + name, fs, file_index_t(f)
+					, num_served, ret.refused);
 				serve_content_for(http2, "/fresh/" + name, fs, file_index_t(f));
 			}
 
 			sim.run();
 		});
 
-	TEST_EQUAL(seeding, true);
-	TEST_CHECK(refused > 0);
-	TEST_CHECK(redirects[0] >= 2);
-	TEST_CHECK(redirects[1] >= 2);
+	std::printf("seeding: %d refused: %d redirects: %d %d\n", ret.seeding
+		, ret.refused, ret.redirects[0], ret.redirects[1]);
+	return ret;
+}
+
+} // anonymous namespace
+
+// a web seed may redirect to signed URLs that expire, e.g. on a CDN. Once the
+// redirect target refuses a file it has served before, the web seed that
+// redirected it must be asked again, for a fresh URL
+TORRENT_TEST(expired_redirect)
+{
+	auto const r = test_expired_redirect(1, true);
+	TEST_CHECK(r.refused > 0);
+	TEST_CHECK(r.seeding);
+}
+
+// a redirect target that refuses a file from the start has not expired. The
+// web seed must not be asked for the same redirect over and over
+TORRENT_TEST(redirect_refused_from_start)
+{
+	auto const r = test_expired_redirect(0, false);
+	TEST_CHECK(!r.seeding);
+	TEST_CHECK(r.refused > 0);
+	TEST_EQUAL(r.redirects[0], 1);
+	TEST_EQUAL(r.redirects[1], 1);
 }
 
 // test redirecting *unaligned* but padded files to separate servers
