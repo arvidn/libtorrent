@@ -507,7 +507,7 @@ namespace {
 #endif // TORRENT_USE_NETLINK
 #endif // !BUILD_SIMULATOR
 
-} // anonymous namespace
+	} // anonymous namespace
 
 #if TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
 #ifdef TORRENT_OS2
@@ -551,9 +551,7 @@ bool parse_sysctl_route(rt_msghdr* rtm, ip_route& route)
 	}
 
 	sa = rti_info[RTAX_GATEWAY];
-	if (sa == nullptr
-		|| rti_info[RTAX_DST] == nullptr
-		|| rti_info[RTAX_NETMASK] == nullptr)
+	if (sa == nullptr || rti_info[RTAX_DST] == nullptr || rti_info[RTAX_NETMASK] == nullptr)
 		return false;
 
 	if (!valid_addr_family(sa->sa_family))
@@ -570,10 +568,11 @@ bool parse_sysctl_route(rt_msghdr* rtm, ip_route& route)
 
 	route.gateway = sockaddr_to_address(rti_info[RTAX_GATEWAY]);
 	route.destination = sockaddr_to_address(rti_info[RTAX_DST]);
-	route.netmask = sockaddr_to_address(rti_info[RTAX_NETMASK]
-		, route.destination.is_v4() ? AF_INET : AF_INET6);
+	route.netmask =
+		sockaddr_to_address(rti_info[RTAX_NETMASK], route.destination.is_v4() ? AF_INET : AF_INET6);
 	if_indextoname(rtm->rtm_index, route.name);
-	if (rti_info[RTAX_IFA]) route.source_hint = sockaddr_to_address(rti_info[RTAX_IFA]);
+	if (rti_info[RTAX_IFA])
+		route.source_hint = sockaddr_to_address(rti_info[RTAX_IFA]);
 	return true;
 }
 #endif
@@ -633,7 +632,7 @@ namespace {
 		}
 	}
 
-} // <anonymous>
+	} // <anonymous>
 
 	int family(address const& a) { return a.is_v4() ? AF_INET : AF_INET6; }
 
@@ -1271,7 +1270,8 @@ namespace {
 		}
 
 		ip_route r;
-		if (parse_sysctl_route(rtm, r)) ret.push_back(r);
+		if (parse_sysctl_route(rtm, r))
+			ret.push_back(r);
 	}
 #elif TORRENT_USE_GETIPFORWARDTABLE
 /*
