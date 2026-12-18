@@ -77,7 +77,7 @@ TORRENT_EXPORT signature sign_mutable_item(
 class TORRENT_EXTRA_EXPORT item
 {
 public:
-	item() {}
+	item() = default;
 	item(public_key const& pk, span<char const> salt);
 	explicit item(entry v);
 	item(entry v
@@ -120,7 +120,7 @@ private:
 	std::string m_salt;
 	public_key m_pk;
 	signature m_sig;
-	sequence_number m_seq{0};
+	sequence_number m_seq;
 	bool m_mutable = false;
 };
 

@@ -68,6 +68,8 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <cstdarg>
 #include <tuple>
 #include <iostream>
+#include <cstring>
+#include <new>
 #include <iomanip>
 #include <cstdio> // for vsnprintf
 
@@ -2864,6 +2866,29 @@ TORRENT_TEST(signing_test3)
 
 	sha1_hash target_id = item_target_id(test_content);
 	TEST_EQUAL(aux::to_hex(target_id), "e5f96f6f38320f0f33959cb4d3d656452117aadb");
+}
+
+TORRENT_TEST(item_unassigned_signature)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	std::string const salt = "foobar";
+	alignas(item) char storage[sizeof(item)];
+	std::memset(storage, 0xcc, sizeof(storage));
+	item* i = new (storage) item(pk, salt);
+	TEST_CHECK(i->is_mutable());
+	TEST_CHECK(i->empty());
+	TEST_CHECK(i->pk() == pk);
+	TEST_CHECK(i->sig() == signature{});
+	TEST_CHECK(i->seq() == sequence_number(0));
+	i->~item();
+	std::memset(storage, 0xcc, sizeof(storage));
+	i = new (storage) item;
+	TEST_CHECK(!i->is_mutable());
+	TEST_CHECK(i->pk() == public_key{});
+	TEST_CHECK(i->sig() == signature{});
+	i->~item();
 }
 
 // TODO: 2 split this up into smaller test cases
