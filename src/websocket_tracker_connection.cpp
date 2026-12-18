@@ -25,6 +25,7 @@ see LICENSE file.
 #include "libtorrent/aux_/scope_end.hpp"
 #include "libtorrent/span.hpp"
 #include "libtorrent/aux_/tracker_manager.hpp"
+#include "libtorrent/aux_/proxy_settings.hpp"
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/system/system_error.hpp>
@@ -67,7 +68,8 @@ void report_error(std::weak_ptr<request_callback> const& cb,
 	error_code const& ec,
 	operation_t const op)
 {
-	if (auto c = cb.lock())
+	auto c = cb.lock();
+	if (c)
 		c->tracker_request_error(req, ec, op, ec.message(), seconds32(120));
 }
 }
@@ -93,9 +95,8 @@ void websocket_tracker_connection::start()
 
 	auto const& settings = m_man.settings();
 	auto const& req = tracker_req();
-	// always the session's context, see session_impl::queue_tracker_request()
-	m_websocket =
-		std::make_shared<aux::websocket_stream>(m_io_context, m_man.host_resolver(), req.ssl_ctx);
+	m_websocket = std::make_shared<aux::websocket_stream>(
+		m_io_context, m_man.host_resolver(), req.ssl_ctx, proxy_settings(settings));
 
 	// in anonymous mode we omit the user agent to mitigate fingerprinting of
 	// the client. Private torrents is an exception because some private
@@ -137,16 +138,16 @@ void websocket_tracker_connection::close(error_code const& ec, operation_t const
 	{
 		auto [msg, callback] = std::move(m_pending.front());
 		m_pending.pop_front();
-		if (callback.lock())
-		{
-			// only tracker_request messages ever carry a non-empty
-			// callback (queue_answer() always passes an empty one). These
-			// were never sent, so they were aborted rather than failed,
-			// regardless of what ec/op close() was called with.
-			auto const* req = std::get_if<tracker_request>(&msg);
-			TORRENT_ASSERT(req);
+		// Unsent requests are aborted, or skipped on a policy change.
+		auto const* req = std::get_if<tracker_request>(&msg);
+		TORRENT_ASSERT(req);
+		auto const cb = callback.lock();
+		if (!cb)
+			continue;
+		if (ec == errors::announce_skipped)
+			report_error(callback, *req, ec, op);
+		else
 			report_error(callback, *req, error::operation_aborted, operation_t::unknown);
-		}
 	}
 
 	// any request still marked pending here never got a response. This is
