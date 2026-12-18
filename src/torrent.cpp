@@ -1138,7 +1138,7 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 #ifndef TORRENT_DISABLE_LOGGING
 		if (should_log())
 		{
-			debug_log("disk error: (%d) %s [%*s : %s] in file: %s"
+			debug_log("disk error: (%d) %s [%.*s : %s] in file: %s"
 				, error.ec.value(), error.ec.message().c_str()
 				, int(job_name.size()), job_name.data()
 				, operation_name(error.operation)
