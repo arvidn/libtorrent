@@ -30,6 +30,7 @@ see LICENSE file.
 #include "make_proxy_settings.hpp"
 #include "setup_transfer.hpp"
 #include "simulator/utils.hpp"
+#include <array>
 #include <iostream>
 #include <numeric>
 
@@ -357,6 +358,67 @@ TORRENT_TEST(redirect_chain_limit)
 	int num_requests = 0;
 	TEST_CHECK(!test_redirect_chain(20, num_requests));
 	TEST_EQUAL(num_requests, 6);
+}
+
+// a web seed may redirect to signed URLs that expire, e.g. on a CDN. Once the
+// redirect target refuses a file, the web seed that redirected it must be asked
+// again, for a fresh URL. Here, the first URLs handed out have expired already
+TORRENT_TEST(expired_redirect)
+{
+	using namespace lt;
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back(combine_path("foo", "1"), 0xc000);
+	files.emplace_back(combine_path("foo", "2"), 0xc030);
+	lt::add_torrent_params params = ::create_torrent(std::move(files));
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+
+	file_storage const& fs = params.ti->layout();
+
+	bool seeding = false;
+	std::array<int, 2> redirects{};
+	int refused = 0;
+
+	run_test(
+		[&params](lt::session& ses) { ses.async_add_torrent(params); },
+		[&](lt::session&, lt::alert const* alert) {
+			if (lt::alert_cast<lt::torrent_finished_alert>(alert))
+				seeding = true;
+		},
+		[&](sim::simulation& sim, lt::session&)
+		{
+			sim::asio::io_context web_server1(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http1(web_server1, 8080);
+			sim::asio::io_context web_server2(sim, make_address_v4("3.3.3.3"));
+			sim::http_server http2(web_server2, 4444);
+
+			for (int f = 0; f < 2; ++f)
+			{
+				std::string const name = "file" + std::to_string(f + 1);
+				http1.register_handler("/foo/" + std::to_string(f + 1),
+					[&redirects, f, name](
+						std::string, std::string, std::map<std::string, std::string>&) {
+						std::string const target = "http://3.3.3.3:4444/"
+							+ std::string(redirects[std::size_t(f)]++ == 0 ? "expired/" : "fresh/")
+							+ name;
+						std::string const header = "Location: " + target + "\r\n";
+						char const* extra_headers[4] = {header.c_str(), "", "", ""};
+						return sim::send_response(302, "Found", 0, extra_headers);
+					});
+				http2.register_handler("/expired/" + name,
+					[&refused](std::string, std::string, std::map<std::string, std::string>&) {
+						++refused;
+						return sim::send_response(403, "Forbidden", 0);
+					});
+				serve_content_for(http2, "/fresh/" + name, fs, file_index_t(f));
+			}
+
+			sim.run();
+		});
+
+	TEST_EQUAL(seeding, true);
+	TEST_CHECK(refused > 0);
+	TEST_CHECK(redirects[0] >= 2);
+	TEST_CHECK(redirects[1] >= 2);
 }
 
 // test redirecting *unaligned* but padded files to separate servers

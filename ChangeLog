@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* ask a web seed for a new redirect once its redirect target refuses access (expired signed URLs)
 	* fix data race adding a session plugin while another thread pops alerts
 	* reject IPv4-mapped IPv6 UPnP device hosts that resolve to the local host
 	* fix incoming i2p connections after the SAM bridge restarts

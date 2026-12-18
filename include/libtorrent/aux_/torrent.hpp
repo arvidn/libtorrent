@@ -232,6 +232,14 @@ namespace libtorrent::aux {
 		// if this bitfield is non-empty, it represents the files this web server
 		// has.
 		typed_bitfield<file_index_t> have_files;
+
+		// the files this web seed answered with a redirect, and that were
+		// cleared from have_files for that reason. Redirect targets can be
+		// signed URLs that expire (a CDN behind a download server). When the
+		// target refuses one of them later, all files redirected to it are
+		// given back to their web seeds, so the next requests are redirected
+		// to fresh URLs.
+		typed_bitfield<file_index_t> redirected_files;
 #if defined __GNUC__ && defined _GLIBCXX_DEBUG
 		// this works around a bug in libstdc++'s checked iterators
 		// http://stackoverflow.com/questions/22915325/avoiding-self-assignment-in-stdshuffle
@@ -784,6 +792,10 @@ namespace libtorrent::aux {
 		void retry_web_seed(peer_connection* p, std::optional<seconds32> retry = std::nullopt);
 
 		void remove_web_seed_conn(web_seed_t* w);
+
+		// a redirect target refused this file: give it back to the web seeds
+		// that redirected it, so they are asked (and redirect) again
+		void restore_redirected_file(file_index_t file);
 
 		std::set<std::string> web_seeds() const;
 

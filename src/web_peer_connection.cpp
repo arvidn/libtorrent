@@ -865,6 +865,8 @@ void web_peer_connection::handle_redirect(int const bytes_left)
 		if (m_web->have_files[file_index])
 		{
 			m_web->have_files.clear_bit(file_index);
+			m_web->redirected_files.resize(t->torrent_file().num_files(), false);
+			m_web->redirected_files.set_bit(file_index);
 #ifndef TORRENT_DISABLE_LOGGING
 			peer_log(peer_log_alert::info, peer_log_alert::missing_file, "redirection | file: %d"
 				, static_cast<int>(file_index));
@@ -1023,6 +1025,25 @@ void web_peer_connection::on_receive(error_code const& error
 					peer_log(peer_log_alert::info, peer_log_alert::missing_file, "http-code: %d | file: %d"
 						, m_parser.status_code(), static_cast<int>(file_req.file_index));
 #endif
+
+					// this web seed was created by a redirect, and refuses access
+					// to the file now: the redirect was most likely to a signed URL
+					// that has expired. The other files' URLs were handed out the
+					// same way and expire about as soon, so forget all of them,
+					// and let the web seeds that redirected us ask for new ones.
+					// Dropping only this file would fix one file per retry
+					// (urlseed_wait_retry) and stall the download meanwhile
+					int const status = m_parser.status_code();
+					if (m_web->ephemeral && (status == 401 || status == 403 || status == 410))
+					{
+						auto const expired = std::move(m_web->redirects);
+						m_web->redirects.clear();
+						for (auto const& r : expired)
+						{
+							m_web->have_files.clear_bit(r.first);
+							t->restore_redirected_file(r.first);
+						}
+					}
 				}
 				handle_error(int(recv_buffer.size()));
 				return;
