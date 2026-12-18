@@ -2305,6 +2305,46 @@ TORRENT_TEST(set_piece_priority_passed_hash_check_bulk_filter)
 	TEST_EQUAL(p->have_want().num_pieces, 0);
 }
 
+// num_want_left() is the number of pieces we want and don't have. Strict
+// end-game mode compares it against the number of partial pieces. Pieces we
+// have must not be counted, whether they are filtered or not.
+TORRENT_TEST(num_want_left_have_filtered)
+{
+	auto p = setup_picker("1111111", "***    ", "", "");
+	TEST_EQUAL(p->num_want_left(), 4);
+
+	// filtering pieces we have does not affect the number of pieces left
+	p->set_piece_priority(0_piece, dont_download);
+	p->set_piece_priority(1_piece, dont_download);
+	TEST_EQUAL(p->num_want_left(), 4);
+	TEST_EQUAL(p->want().num_pieces - p->have_want().num_pieces, 4);
+
+	// filtering a piece we don't have does
+	p->set_piece_priority(6_piece, dont_download);
+	TEST_EQUAL(p->num_want_left(), 3);
+
+	// completing a filtered piece doesn't change anything
+	p->piece_flushed(6_piece);
+	TEST_EQUAL(p->num_want_left(), 3);
+
+	// completing a piece we want does
+	p->piece_flushed(3_piece);
+	TEST_EQUAL(p->num_want_left(), 2);
+	TEST_EQUAL(p->want().num_pieces - p->have_want().num_pieces, 2);
+
+	// un-filtering a piece we have
+	p->set_piece_priority(0_piece, default_priority);
+	TEST_EQUAL(p->num_want_left(), 2);
+
+	// losing a filtered piece, and then wanting it again
+	p->we_dont_have(1_piece);
+	TEST_EQUAL(p->num_want_left(), 2);
+	p->set_piece_priority(1_piece, default_priority);
+	TEST_EQUAL(p->num_want_left(), 3);
+	TEST_EQUAL(p->want().num_pieces - p->have_want().num_pieces, 3);
+	TEST_CHECK(!p->is_finished());
+}
+
 TORRENT_TEST(piece_passed_causing_we_have)
 {
 	auto p = setup_picker("1111111", "*      ", "", "0700000");

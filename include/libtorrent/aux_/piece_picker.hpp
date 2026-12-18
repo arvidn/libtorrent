@@ -492,7 +492,7 @@ namespace libtorrent::aux {
 		bool is_seeding() const { return m_num_have == num_pieces(); }
 
 		// the number of pieces we want and don't have
-		int num_want_left() const { return num_pieces() - m_num_have - m_num_filtered + m_num_have_filtered; }
+		int num_want_left() const { return num_pieces() - m_num_have - m_num_filtered; }
 
 #if TORRENT_USE_INVARIANT_CHECKS
 		void check_piece_state() const;
