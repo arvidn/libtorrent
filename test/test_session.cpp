@@ -390,6 +390,64 @@ TORRENT_TEST(move_session)
 
 #if !defined TORRENT_DISABLE_DHT
 
+namespace {
+
+void check_bootstrap_router(bool const add_socket_later)
+{
+	io_context io;
+	udp::socket router(io, udp::endpoint(address_v4::loopback(), 0));
+	auto p = settings();
+	p.set_bool(settings_pack::enable_dht, true);
+	p.set_str(settings_pack::dht_bootstrap_nodes
+		, "127.0.0.1:" + std::to_string(router.local_endpoint().port()));
+	p.set_str(settings_pack::listen_interfaces, add_socket_later ? "" : "127.0.0.1:0");
+	lt::session ses(p);
+
+	// Startup waits for the configured router to resolve. Add the socket
+	// only after that callback has already run.
+	auto const deadline = clock_type::now() + seconds(5);
+	while (!ses.is_dht_running() && clock_type::now() < deadline)
+		std::this_thread::sleep_for(milliseconds(10));
+	TEST_CHECK(ses.is_dht_running());
+	if (add_socket_later)
+	{
+		settings_pack update;
+		update.set_str(settings_pack::listen_interfaces, "127.0.0.1:0");
+		ses.apply_settings(update);
+	}
+
+	std::array<char, 1500> packet;
+	udp::endpoint source;
+	std::size_t size = 0;
+	router.async_receive_from(boost::asio::buffer(packet), source
+		, [&](error_code const& ec, std::size_t const n) { if (!ec) size = n; });
+	io.run_for(seconds(5));
+	router.cancel();
+	io.run();
+	TEST_CHECK(size > 0);
+	if (size == 0) return;
+
+	error_code ec;
+	auto const message = bdecode(span<char const>(packet).first(int(size)), ec);
+	TEST_CHECK(!ec);
+	if (ec) return;
+	TEST_EQUAL(source, udp::endpoint(address_v4::loopback(), ses.listen_port()));
+	TEST_EQUAL(message.dict_find_string_value("q"), "get_peers");
+	TEST_EQUAL(message.dict_find_dict("a").dict_find_int_value("bs"), 1);
+}
+
+}
+
+TORRENT_TEST(dht_bootstrap_router_at_startup)
+{
+	check_bootstrap_router(false);
+}
+
+TORRENT_TEST(dht_bootstrap_router_on_new_socket)
+{
+	check_bootstrap_router(true);
+}
+
 auto const count_dht_inits = [](session& ses)
 {
 	int count = 0;

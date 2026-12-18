@@ -3840,6 +3840,46 @@ TORRENT_TEST(dht_ip_filter)
 	TEST_EQUAL(std::get<0>(table.size()), 2);
 }
 
+TORRENT_TEST(dht_new_socket_without_routers)
+{
+	io_context ios;
+	obs observer;
+	aux::session_settings const sett = test_settings();
+	counters cnt;
+	auto storage = dht_default_storage_constructor(sett);
+	int packets = 0;
+	auto const send = [&](aux::listen_socket_handle const&, udp::endpoint const&
+		, span<char const>, error_code&, aux::udp_send_flags_t) { ++packets; };
+	auto tracker = std::make_shared<dht_tracker>(&observer, ios, send
+		, sett, cnt, *storage, dht_state{});
+	auto first = dummy_listen_socket(udp::endpoint(addr("10.0.0.1"), 6881));
+	auto second = dummy_listen_socket(udp::endpoint(addr("10.0.0.2"), 6881));
+	std::array<udp::endpoint, 1> const routers{{udp::endpoint(addr("4.4.4.4"), 4)}};
+	tracker->new_socket(first, routers);
+	tracker->start({});
+	auto const before = tracker->dht_status();
+	TEST_EQUAL(before.size(), 1);
+	TEST_EQUAL(packets, 1);
+
+	tracker->new_socket(second, {});
+	TEST_EQUAL(packets, 1);
+	auto const after = tracker->dht_status();
+	TEST_EQUAL(after.size(), 2);
+	if (before.size() == 1)
+	{
+		auto const original = std::find_if(after.begin(), after.end()
+			, [&](dht_status const& n) { return n.local_endpoint == before[0].local_endpoint; });
+		TEST_CHECK(original != after.end());
+		if (original != after.end())
+		{
+			TEST_EQUAL(original->our_id, before[0].our_id);
+			TEST_CHECK(!original->requests.empty());
+		}
+	}
+	tracker->stop();
+	ios.run();
+}
+
 TORRENT_TEST(dht_tracker_ip_filter)
 {
 	io_context ios;
