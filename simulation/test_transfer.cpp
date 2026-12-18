@@ -473,6 +473,10 @@ TORRENT_TEST(v2_magnet_priority_0_file)
 			TEST_EQUAL(is_seed(*ses[0]), false);
 			TEST_EQUAL(is_finished(*ses[0]), true);
 			TEST_CHECK(!has_piece_layer(ses[0]->get_torrents()[0]));
+#if TORRENT_ABI_VERSION < 4
+			// a torrent missing a piece layer is not a valid copy
+			TEST_CHECK(!ses[0]->get_torrents()[0].torrent_file_with_hashes());
+#endif
 		},
 		tx::v2_only | tx::magnet_download | tx::multiple_files);
 }
