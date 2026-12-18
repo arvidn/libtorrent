@@ -25,6 +25,7 @@ see LICENSE file.
 #include <vector>
 #include <memory> // for shared_ptr
 #include <cstdarg>
+#include <functional>
 
 using namespace lt;
 using namespace lt::aux;
@@ -103,6 +104,7 @@ struct mock_peer_connection
 	peer_id m_our_id;
 	bool m_disconnect_called;
 	mock_torrent& m_torrent;
+	std::function<void()> m_on_disconnect;
 
 #if TORRENT_USE_I2P
 	std::string const& destination() const override
@@ -158,6 +160,8 @@ struct mock_torrent
 
 void mock_peer_connection::disconnect(error_code const&, operation_t, disconnect_severity_t)
 {
+	if (m_on_disconnect)
+		m_on_disconnect();
 	m_torrent.m_p->connection_closed(*this, 0, m_torrent.m_state);
 	auto const i = std::find(m_torrent.m_connections.begin(), m_torrent.m_connections.end()
 		, std::static_pointer_cast<mock_peer_connection>(shared_from_this()));
@@ -566,8 +570,7 @@ TORRENT_TEST(ip_filter)
 	// now, filter one of the IPs and make sure the peer is removed
 	ip_filter filter;
 	filter.add_rule(addr4("11.0.0.0"), addr4("255.255.255.255"), 1);
-	std::vector<address> banned;
-	p.apply_ip_filter(filter, &st, banned);
+	std::vector<address> const banned = p.apply_ip_filter(filter, &st);
 	// we just erased a peer, because it was filtered by the ip filter
 	TEST_EQUAL(st.erased.size(), 1);
 	TEST_EQUAL(p.num_connect_candidates(), 0);
@@ -604,8 +607,7 @@ TORRENT_TEST(port_filter)
 	// now, filter one of the IPs and make sure the peer is removed
 	port_filter filter;
 	filter.add_rule(9000, 10000, 1);
-	std::vector<tcp::endpoint> banned;
-	p.apply_port_filter(filter, &st, banned);
+	std::vector<tcp::endpoint> const banned = p.apply_port_filter(filter, &st);
 	// we just erased a peer, because it was filtered by the ip filter
 	TEST_EQUAL(st.erased.size(), 1);
 	TEST_EQUAL(p.num_connect_candidates(), 0);
@@ -614,6 +616,87 @@ TORRENT_TEST(port_filter)
 	TEST_EQUAL(banned[0], ep("11.0.0.2", 9020));
 	TEST_EQUAL(con2->was_disconnected(), true);
 	TEST_EQUAL(con1->was_disconnected(), false);
+}
+
+// disconnecting a peer re-enters the torrent, which must not see entries that
+// were freed but not yet passed to torrent::peers_erased()
+TORRENT_TEST(ip_filter_disconnect_before_erase)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	add_peer(p, st, ep("11.0.0.1", 4000));
+	torrent_peer* connected = add_peer(p, st, ep("11.0.0.2", 4000));
+	TEST_CHECK(t.connect_to_peer(connected));
+
+	auto const con = shared_from_this(connected->connection);
+	int erased_at_disconnect = -1;
+	con->m_on_disconnect = [&] { erased_at_disconnect = int(st.erased.size()); };
+
+	ip_filter filter;
+	filter.add_rule(addr4("11.0.0.0"), addr4("11.255.255.255"), ip_filter::blocked);
+	std::vector<address> const banned = p.apply_ip_filter(filter, &st);
+
+	TEST_EQUAL(erased_at_disconnect, 0);
+	TEST_EQUAL(st.erased.size(), 2);
+	TEST_EQUAL(p.num_peers(), 0);
+	TEST_EQUAL(banned.size(), 1);
+}
+
+TORRENT_TEST(port_filter_disconnect_before_erase)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	add_peer(p, st, ep("11.0.0.1", 9010));
+	torrent_peer* connected = add_peer(p, st, ep("11.0.0.2", 9020));
+	TEST_CHECK(t.connect_to_peer(connected));
+
+	auto const con = shared_from_this(connected->connection);
+	int erased_at_disconnect = -1;
+	con->m_on_disconnect = [&] { erased_at_disconnect = int(st.erased.size()); };
+
+	port_filter filter;
+	filter.add_rule(9000, 10000, port_filter::blocked);
+	std::vector<tcp::endpoint> const banned = p.apply_port_filter(filter, &st);
+
+	TEST_EQUAL(erased_at_disconnect, 0);
+	TEST_EQUAL(st.erased.size(), 2);
+	TEST_EQUAL(p.num_peers(), 0);
+	TEST_EQUAL(banned.size(), 1);
+}
+
+// with multiple connections per IP, disconnecting an incoming peer that never
+// told us its listen port makes connection_closed() erase its entry. That must
+// not happen while the filter holds pointers to the blocked entries
+TORRENT_TEST(ip_filter_incoming_multiple_connections_per_ip)
+{
+	torrent_state st = init_state();
+	st.allow_multiple_connections_per_ip = true;
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	auto const c1 = std::make_shared<mock_peer_connection>(&t, false, ep("11.0.0.1", 5000));
+	auto const c2 = std::make_shared<mock_peer_connection>(&t, false, ep("11.0.0.2", 5000));
+	TEST_CHECK(p.new_connection(*c1, 0, &st));
+	TEST_CHECK(p.new_connection(*c2, 0, &st));
+	TEST_EQUAL(p.num_peers(), 2);
+	st.erased.clear();
+
+	ip_filter filter;
+	filter.add_rule(addr4("11.0.0.0"), addr4("11.255.255.255"), ip_filter::blocked);
+	std::vector<address> const banned = p.apply_ip_filter(filter, &st);
+
+	TEST_EQUAL(banned.size(), 2);
+	TEST_EQUAL(st.erased.size(), 2);
+	TEST_EQUAL(p.num_peers(), 0);
+	TEST_CHECK(c1->was_disconnected());
+	TEST_CHECK(c2->was_disconnected());
 }
 
 // test banning peers
@@ -693,7 +776,6 @@ TORRENT_TEST(erase_peers)
 TORRENT_TEST(set_ip_filter)
 {
 	torrent_state st = init_state();
-	std::vector<address> banned;
 
 	mock_torrent t(&st);
 	peer_list p(allocator);
@@ -712,7 +794,7 @@ TORRENT_TEST(set_ip_filter)
 	// trigger the removal of one peer
 	ip_filter filter;
 	filter.add_rule(addr4("10.13.0.0"), addr4("10.13.255.255"), ip_filter::blocked);
-	p.apply_ip_filter(filter, &st, banned);
+	p.apply_ip_filter(filter, &st);
 	TEST_EQUAL(st.erased.size(), 1);
 	TEST_EQUAL(st.erased[0]->address(), addr4("10.13.0.0"));
 	TEST_EQUAL(p.num_peers(), 99);
@@ -723,7 +805,6 @@ TORRENT_TEST(set_ip_filter)
 TORRENT_TEST(set_port_filter)
 {
 	torrent_state st = init_state();
-	std::vector<tcp::endpoint> banned;
 
 	mock_torrent t(&st);
 	peer_list p(allocator);
@@ -742,7 +823,7 @@ TORRENT_TEST(set_port_filter)
 	// trigger the removal of one peer
 	port_filter filter;
 	filter.add_rule(13, 13, port_filter::blocked);
-	p.apply_port_filter(filter, &st, banned);
+	p.apply_port_filter(filter, &st);
 	TEST_EQUAL(st.erased.size(), 1);
 	TEST_EQUAL(st.erased[0]->address(), addr4("10.13.0.0"));
 	TEST_EQUAL(st.erased[0]->port, 13);
@@ -868,7 +949,6 @@ TORRENT_TEST(set_upload_only)
 TORRENT_TEST(has_peer)
 {
 	torrent_state st = init_state();
-	std::vector<address> banned;
 
 	mock_torrent t(&st);
 	peer_list p(allocator);
@@ -885,7 +965,7 @@ TORRENT_TEST(has_peer)
 
 	ip_filter filter;
 	filter.add_rule(addr4("10.10.0.1"), addr4("10.10.0.1"), ip_filter::blocked);
-	p.apply_ip_filter(filter, &st, banned);
+	p.apply_ip_filter(filter, &st);
 	TEST_EQUAL(st.erased.size(), 1);
 	st.erased.clear();
 
@@ -900,7 +980,6 @@ TORRENT_TEST(has_peer)
 TORRENT_TEST(connect_candidates_finish)
 {
 	torrent_state st = init_state();
-	std::vector<address> banned;
 
 	mock_torrent t(&st);
 	peer_list p(allocator);

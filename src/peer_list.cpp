@@ -171,55 +171,25 @@ namespace libtorrent::aux {
 	// with torrent_peer pointers that were removed from the peer list. Any
 	// references to these peers must be cleared immediately after this call
 	// returns. For instance, in the piece picker.
-	void peer_list::apply_ip_filter(ip_filter const& filter
-		, torrent_state* state, std::vector<address>& banned)
+	std::vector<address> peer_list::apply_ip_filter(ip_filter const& filter, torrent_state* state)
 	{
 		TORRENT_ASSERT(is_single_thread());
 		INVARIANT_CHECK;
 
-		for (auto i = m_peers.begin(); i != m_peers.end();)
+		std::vector<address> banned;
+		std::vector<torrent_peer*> blocked;
+		for (torrent_peer* const p : m_peers)
 		{
-			if ((filter.access((*i)->address()) & ip_filter::blocked) == 0)
-			{
-				++i;
+			if (p == m_locked_peer)
 				continue;
-			}
-			if (*i == m_locked_peer)
-			{
-				++i;
+			if ((filter.access(p->address()) & ip_filter::blocked) == 0)
 				continue;
-			}
-
-			int const current = int(i - m_peers.begin());
-			TORRENT_ASSERT(current >= 0);
-			TORRENT_ASSERT(m_peers.size() > 0);
-			TORRENT_ASSERT(i != m_peers.end());
-
-			if ((*i)->connection)
-			{
-				// disconnecting the peer here may also delete the
-				// peer_info_struct. If that is the case, just continue
-				size_t count = m_peers.size();
-				peer_connection_interface* p = (*i)->connection;
-
-				banned.push_back(p->remote().address());
-
-				p->disconnect(errors::banned_by_ip_filter
-					, operation_t::bittorrent);
-
-				// what *i refers to has changed, i.e. cur was deleted
-				if (m_peers.size() < count)
-				{
-					i = m_peers.begin() + current;
-					continue;
-				}
-				TORRENT_ASSERT((*i)->connection == nullptr
-					|| (*i)->connection->peer_info_struct() == nullptr);
-			}
-
-			erase_peer(i, state);
-			i = m_peers.begin() + current;
+			if (p->connection)
+				banned.push_back(p->connection->remote().address());
+			blocked.push_back(p);
 		}
+		disconnect_and_erase(blocked, errors::banned_by_ip_filter, state);
+		return banned;
 	}
 
 	void peer_list::clear_peer_prio()
@@ -233,52 +203,51 @@ namespace libtorrent::aux {
 	// fills in 'erased' with torrent_peer pointers that were removed
 	// from the peer list. Any references to these peers must be cleared
 	// immediately after this call returns. For instance, in the piece picker.
-	void peer_list::apply_port_filter(port_filter const& filter
-		, torrent_state* state, std::vector<tcp::endpoint>& banned)
+	std::vector<tcp::endpoint> peer_list::apply_port_filter(
+		port_filter const& filter, torrent_state* state)
 	{
 		TORRENT_ASSERT(is_single_thread());
 		INVARIANT_CHECK;
 
-		for (auto i = m_peers.begin(); i != m_peers.end();)
+		std::vector<tcp::endpoint> banned;
+		std::vector<torrent_peer*> blocked;
+		for (torrent_peer* const p : m_peers)
 		{
-			if ((filter.access((*i)->port) & port_filter::blocked) == 0)
-			{
-				++i;
+			if (p == m_locked_peer)
 				continue;
-			}
-			if (*i == m_locked_peer)
-			{
-				++i;
+			if ((filter.access(p->port) & port_filter::blocked) == 0)
 				continue;
-			}
+			if (p->connection)
+				banned.push_back(p->connection->remote());
+			blocked.push_back(p);
+		}
+		disconnect_and_erase(blocked, errors::banned_by_port_filter, state);
+		return banned;
+	}
 
-			int const current = int(i - m_peers.begin());
-			TORRENT_ASSERT(current >= 0);
-			TORRENT_ASSERT(m_peers.size() > 0);
-			TORRENT_ASSERT(i != m_peers.end());
+	void peer_list::disconnect_and_erase(
+		span<torrent_peer* const> const peers, error_code const& ec, torrent_state* state)
+	{
+		// disconnect all of them before erasing any entry. Disconnecting
+		// re-enters torrent::remove_peer(), which must not run while the piece
+		// picker still refers to entries we've already freed. Each entry is
+		// locked while it's disconnected, to keep connection_closed() from
+		// erasing it, since we hold pointers to them
+		TORRENT_ASSERT(m_locked_peer == nullptr);
+		for (torrent_peer* const p : peers)
+		{
+			if (p->connection == nullptr)
+				continue;
+			m_locked_peer = p;
+			p->connection->disconnect(ec, operation_t::bittorrent);
+			m_locked_peer = nullptr;
+		}
 
-			if ((*i)->connection)
-			{
-				// disconnecting the peer here may also delete the
-				// peer_info_struct. If that is the case, just continue
-				int count = int(m_peers.size());
-				peer_connection_interface* p = (*i)->connection;
-
-				banned.push_back(p->remote());
-
-				p->disconnect(errors::banned_by_port_filter, operation_t::bittorrent);
-				// what *i refers to has changed, i.e. cur was deleted
-				if (int(m_peers.size()) < count)
-				{
-					i = m_peers.begin() + current;
-					continue;
-				}
-				TORRENT_ASSERT((*i)->connection == nullptr
-					|| (*i)->connection->peer_info_struct() == nullptr);
-			}
-
-			erase_peer(i, state);
-			i = m_peers.begin() + current;
+		for (torrent_peer* const p : peers)
+		{
+			TORRENT_ASSERT(
+				p->connection == nullptr || p->connection->peer_info_struct() == nullptr);
+			erase_peer(p, state);
 		}
 	}
 
