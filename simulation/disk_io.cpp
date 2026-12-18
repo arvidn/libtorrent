@@ -832,6 +832,11 @@ struct test_disk_io final : lt::disk_interface
 			, lt::aux::vector<lt::download_priority_t, lt::file_index_t>)> handler) override
 	{
 		TORRENT_ASSERT(m_files);
+		if (m_state.file_priority_supported)
+		{
+			post(m_ioc, [=] { handler(lt::storage_error(), std::move(prio)); });
+			return;
+		}
 		post(m_ioc, [=]{
 			handler(lt::storage_error(lt::error_code(
 				boost::system::errc::operation_not_supported, lt::system_category())), std::move(prio));
