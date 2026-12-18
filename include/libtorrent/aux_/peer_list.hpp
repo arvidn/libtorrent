@@ -68,6 +68,13 @@ namespace libtorrent::aux {
 		// a connect candidate
 		int max_failcount = 3;
 
+#if TORRENT_USE_I2P
+		// set when the torrent can't start any more i2p destination lookups.
+		// Peers whose destination hasn't been resolved are then skipped as
+		// connect candidates
+		bool skip_unresolved_i2p = false;
+#endif
+
 		// if any peer were removed during this call, they are returned in
 		// this vector. The caller would want to make sure there are no
 		// references to these torrent_peers anywhere
@@ -89,9 +96,22 @@ namespace libtorrent::aux {
 		peer_list& operator=(peer_list const&) = delete;
 
 #if TORRENT_USE_I2P
+		// destination is the base64 destination. Returns nullptr if it's invalid
 		torrent_peer* add_i2p_peer(string_view destination
 			, peer_source_flags_t src, pex_flags_t flags
 			, torrent_state* state);
+
+		// adds a peer only known by the hash of its destination. Its
+		// destination has to be resolved before connecting to it
+		torrent_peer* add_i2p_peer(sha256_hash const& dest_hash,
+			peer_source_flags_t src,
+			pex_flags_t flags,
+			torrent_state* state);
+
+		torrent_peer* find_i2p_peer(sha256_hash const& dest_hash) const;
+
+		// dest must be a valid destination whose hash is p's destination hash
+		void set_i2p_destination(torrent_peer* p, string_view dest);
 #endif
 
 #if TORRENT_USE_RTC

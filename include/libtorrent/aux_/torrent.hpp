@@ -1101,6 +1101,9 @@ namespace libtorrent::aux {
 		void on_i2p_resolve(
 			error_code const& ec, char const* dest, peer_source_flags_t source, pex_flags_t flags);
 		void add_i2p_peer(sha256_hash const& dest, peer_source_flags_t source, pex_flags_t flags);
+		void resolve_i2p_peer(sha256_hash const& dest_hash);
+		void on_i2p_peer_resolve(
+			error_code const& ec, char const* dest, sha256_hash const& dest_hash);
 		bool is_i2p() const { return m_i2p; }
 #else
 		bool is_i2p() const { return false; }
@@ -1758,6 +1761,17 @@ namespace libtorrent::aux {
 		// kick out these connections when we get incoming
 		// connections (if we've reached the connection limit)
 		std::uint16_t m_num_connecting = 0;
+
+#if TORRENT_USE_I2P
+		// the number of i2p peer destination lookups we're waiting for. They
+		// share the session's SAM connection, which handles one lookup at a time
+		std::uint8_t m_pending_i2p_lookups = 0;
+
+		// lookups of unknown destinations can take long, and peers may
+		// introduce arbitrary ones. Limiting the lookups per torrent keeps one
+		// torrent from holding up every other lookup on the SAM connection
+		static constexpr int max_pending_i2p_lookups = 4;
+#endif
 
 		// this is the peer id we generate when we add the torrent. Peers won't
 		// use this (they generate their own peer ids) but this is used in case
