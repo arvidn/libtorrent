@@ -50,3 +50,9 @@
 # callback signatures without affecting any caller
 [suppress_variable]
   symbol_name_regexp = ^_ZT[IS]P?F
+
+# torrent_status::error_file_none is an inline static data member. Every
+# binary that odr-uses it emits its own copy, so whether libtorrent.so
+# exports one depends only on how internal uses get optimized
+[suppress_variable]
+  symbol_name = _ZN10libtorrent14torrent_status15error_file_noneE
