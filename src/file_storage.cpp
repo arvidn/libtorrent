@@ -53,6 +53,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <cstring>
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
 #include <atomic>
 
@@ -1344,9 +1345,12 @@ namespace {
 	{
 		// symlinks are unusual, this function is optimized assuming there are no
 		// symbolic links in the torrent. If we find one symbolic link, we'll
-		// build the hash table of files it's allowed to refer to, but don't pay
+		// build the map of files it's allowed to refer to, but don't pay
 		// that price up-front.
-		std::unordered_map<std::string, file_index_t> file_map;
+		// file_map and dir_links are keyed on paths from the torrent. They are
+		// ordered maps because std::hash is unkeyed, and colliding paths are
+		// cheap to construct, which would make building the table quadratic.
+		std::map<std::string, file_index_t> file_map;
 		bool file_map_initialized = false;
 
 		// sorted view of m_paths for is_directory()
@@ -1384,7 +1388,7 @@ namespace {
 		};
 
 		// symbolic links that points to directories
-		std::unordered_map<std::string, std::string> dir_links;
+		std::map<std::string, std::string> dir_links;
 
 		// we validate symlinks in (potentially) 2 passes over the files.
 		// remaining symlinks to validate after the first pass
