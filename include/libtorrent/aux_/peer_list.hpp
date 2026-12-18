@@ -33,6 +33,7 @@ see LICENSE file.
 #include "libtorrent/aux_/deque.hpp"
 #include "libtorrent/peer_info.hpp" // for peer_source_flags_t
 #include "libtorrent/string_view.hpp"
+#include "libtorrent/span.hpp"
 #include "libtorrent/pex_flags.hpp"
 
 namespace libtorrent::aux {
@@ -153,10 +154,10 @@ namespace libtorrent::aux {
 		// the given connection was just closed
 		void connection_closed(const peer_connection_interface& c
 			, int session_time, torrent_state* state);
-		void apply_ip_filter(
-			ip_filter const& filter, torrent_state* state, std::vector<address>& banned);
-		void apply_port_filter(
-			port_filter const& filter, torrent_state* state, std::vector<tcp::endpoint>& banned);
+		// these return the endpoints of the connections they disconnected
+		std::vector<address> apply_ip_filter(ip_filter const& filter, torrent_state* state);
+		std::vector<tcp::endpoint> apply_port_filter(
+			port_filter const& filter, torrent_state* state);
 		torrent_peer* connect_one_peer(int session_time, torrent_state* state);
 		void erase_peer(torrent_peer* p, torrent_state* state);
 		void erase_peer(iterator i, torrent_state* state);
@@ -229,6 +230,9 @@ namespace libtorrent::aux {
 		bool is_erase_candidate(torrent_peer const& p) const;
 		bool is_force_erase_candidate(torrent_peer const& pe) const;
 		bool should_erase_immediately(torrent_peer const& p) const;
+
+		void disconnect_and_erase(
+			span<torrent_peer* const> peers, error_code const& ec, torrent_state* state);
 
 		static inline constexpr erase_peer_flags_t force_erase = 1_bit;
 		void erase_peers(torrent_state* state, erase_peer_flags_t flags = {});

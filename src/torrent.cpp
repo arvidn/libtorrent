@@ -12440,8 +12440,7 @@ namespace {
 		if (!m_ip_filter) return;
 
 		torrent_state st = get_peer_list_state();
-		std::vector<address> banned;
-		m_peer_list->apply_ip_filter(*m_ip_filter, &st, banned);
+		std::vector<address> const banned = m_peer_list->apply_ip_filter(*m_ip_filter, &st);
 
 		if (alerts().should_post<peer_blocked_alert>())
 		{
@@ -12464,8 +12463,7 @@ namespace {
 		ports.add_rule(0, 1023, port_filter::blocked);
 
 		torrent_state st = get_peer_list_state();
-		std::vector<tcp::endpoint> banned;
-		m_peer_list->apply_port_filter(ports, &st, banned);
+		std::vector<tcp::endpoint> const banned = m_peer_list->apply_port_filter(ports, &st);
 
 		if (alerts().should_post<peer_blocked_alert>())
 		{
@@ -12483,8 +12481,8 @@ namespace {
 		if (!m_peer_list) return;
 
 		torrent_state st = get_peer_list_state();
-		std::vector<tcp::endpoint> banned;
-		m_peer_list->apply_port_filter(m_ses.get_port_filter(), &st, banned);
+		std::vector<tcp::endpoint> const banned =
+			m_peer_list->apply_port_filter(m_ses.get_port_filter(), &st);
 
 		if (alerts().should_post<peer_blocked_alert>())
 		{
