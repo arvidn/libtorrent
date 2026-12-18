@@ -112,6 +112,12 @@ struct test_disk
 		ret.hash_jobs = std::move(counter);
 		return ret;
 	}
+	test_disk set_file_priority_supported() const
+	{
+		auto ret = *this;
+		ret.file_priority_supported = true;
+		return ret;
+	}
 
 	// the number of blocks/write jobs in the queue before we exceed the write
 	// queue size. Once the level drops below the low watermark, we allow writes
@@ -176,6 +182,10 @@ struct test_disk
 
 	// incremented for every hash job, when set
 	std::shared_ptr<int> hash_jobs;
+
+	// by default, async_set_file_priority() fails with operation_not_supported
+	// (which pauses the torrent). When set, it succeeds
+	bool file_priority_supported = false;
 };
 
 std::ostream& operator<<(std::ostream& os, existing_files_mode const mode);
