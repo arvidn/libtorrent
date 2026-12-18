@@ -336,21 +336,6 @@ namespace libtorrent::aux {
 		}
 #endif
 	};
-
-	inline bool torrent_peer_equal(torrent_peer const* lhs, torrent_peer const* rhs)
-	{
-#if TORRENT_USE_I2P
-		bool const lhs_i2p = lhs->address_type() == peer_address_type::i2p;
-		bool const rhs_i2p = rhs->address_type() == peer_address_type::i2p;
-		if (lhs_i2p != rhs_i2p)
-			return false;
-
-		if (lhs_i2p)
-			return lhs->dest() == rhs->dest();
-#endif
-		return lhs->address() == rhs->address()
-			&& lhs->port == rhs->port;
-	}
 }
 
 #endif

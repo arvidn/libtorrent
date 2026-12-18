@@ -653,6 +653,13 @@ void file_storage::internal_rename_path_element(path_index_t const idx, string_v
 		--file_iter;
 
 		std::int64_t file_offset = target.offset - file_iter->offset;
+		if (size == 0)
+		{
+			ret.push_back(
+				file_slice{file_index_t(int(file_iter - m_files.begin())), file_offset, 0});
+			return ret;
+		}
+
 		for (; size > 0; file_offset -= file_iter->size, ++file_iter)
 		{
 			TORRENT_ASSERT(file_iter != m_files.end());

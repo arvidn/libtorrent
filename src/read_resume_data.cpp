@@ -20,6 +20,8 @@ see LICENSE file.
 #include "libtorrent/read_resume_data.hpp"
 #include "libtorrent/add_torrent_params.hpp"
 #include "libtorrent/aux_/socket_io.hpp" // for read_*_endpoint()
+#include "libtorrent/aux_/escape_string.hpp" // for maybe_url_encode
+#include "libtorrent/aux_/parse_url.hpp" // for is_valid_tracker_url
 #include "libtorrent/hasher.hpp"
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/aux_/numeric_cast.hpp"
@@ -418,6 +420,10 @@ namespace {
 					string_view const url = url_node.type() == bdecode_node::string_t
 						? url_node.string_value()
 						: string_view();
+					// resume data is parsed input, like a .torrent file or a
+					// magnet link, so hold its tracker URLs to the same standard
+					if (!aux::is_valid_tracker_url(url))
+						continue;
 					ret.trackers.emplace_back(url);
 					ret.tracker_tiers.push_back(tier);
 #if TORRENT_USE_I2P
@@ -443,7 +449,9 @@ namespace {
 				string_view const url =
 					item.type() == bdecode_node::string_t ? item.string_value() : string_view();
 				if (url.empty()) continue;
-				ret.url_seeds.emplace_back(url);
+				// url_seeds holds encoded URLs. this is the same treatment the
+				// url-list of a .torrent file gets when it is loaded
+				ret.url_seeds.push_back(maybe_url_encode(url));
 			}
 		}
 

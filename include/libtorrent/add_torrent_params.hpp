@@ -130,6 +130,14 @@ TORRENT_VERSION_NAMESPACE_3
 
 		// If the torrent doesn't have a tracker, but relies on the DHT to find
 		// peers, the ``trackers`` can specify tracker URLs for the torrent.
+		//
+		// The URLs are expected to be in their encoded form, i.e. any character
+		// that is not valid in a URL has to be percent-encoded already.
+		// libtorrent announces to the URL as it is, it does not encode it, so a
+		// raw string here would form a malformed request. The functions that
+		// build an add_torrent_params from parsed input (load_torrent_file(),
+		// parse_magnet_uri() and read_resume_data()) leave out URLs that are not
+		// valid tracker URLs.
 		std::vector<std::string> trackers;
 
 		// the tiers the URLs in ``trackers`` belong to. Trackers belonging to
@@ -296,6 +304,12 @@ TORRENT_VERSION_NAMESPACE_3
 		//
 		// URLs are expected to be regular web servers, aka "get right" style,
 		// specified in `BEP 19`_.
+		//
+		// As with the tracker URLs above, these are expected to be in their
+		// encoded form. libtorrent puts the path into the request as it is, it
+		// does not encode it, so a raw string here would form a malformed
+		// request. The functions that build an add_torrent_params from parsed
+		// input percent-encode the path for this reason.
 #if TORRENT_ABI_VERSION < 4
 		TORRENT_DEPRECATED
 		std::vector<std::string> http_seeds;
@@ -345,16 +359,17 @@ TORRENT_VERSION_NAMESPACE_3
 		aux::vector<std::vector<sha256_hash>, file_index_t> merkle_trees;
 
 		// if set, indicates which hashes are included in the corresponding
-		// vector of ``merkle_trees``. These bitmasks always cover the full
-		// tree, a cleared bit means the hash is all zeros (i.e. not set) and
-		// set bit means the next hash in the corresponding vector in
-		// ``merkle_trees`` is the hash for that node. This is an optimization
-		// to avoid storing a lot of zeros.
+		// vector of ``merkle_trees``. A cleared bit means the hash is all
+		// zeros (i.e. not set) and set bit means the next hash in the
+		// corresponding vector in ``merkle_trees`` is the hash for that node.
+		// This is an optimization to avoid storing a lot of zeros. A bitmask
+		// may be shorter than the full tree, nodes past its end are not set.
 		aux::vector<bitfield, file_index_t> merkle_tree_mask;
 
 		// bit-fields indicating which v2 leaf hashes have been verified
-		// against the root hash. If this vector is empty and merkle_trees is
-		// non-empty it implies that all hashes in merkle_trees are verified.
+		// against the root hash. A missing or empty bitfield marks none of the
+		// file's leaf hashes as verified. Leaf hashes are only saved when the
+		// piece size is 16 kiB, with larger pieces these bitfields are empty.
 		aux::vector<bitfield, file_index_t> verified_leaf_hashes;
 
 		// this is a map of file indices in the torrent and new filenames to be

@@ -1525,6 +1525,7 @@ namespace libtorrent::aux {
 		void arm_tracker_timer(time_point32 now, time_point32 next_announce);
 
 		void on_tracker_announce(error_code const& ec);
+		void on_tracker_failure_reannounce(bool high_priority);
 
 #ifndef TORRENT_DISABLE_DHT
 		static void on_dht_announce_response_disp(std::weak_ptr<torrent> t
@@ -1822,7 +1823,10 @@ namespace libtorrent::aux {
 		// for a reannounce
 		std::int8_t m_waiting_tracker = 0;
 
-// ----
+		// coalesces the re-announces triggered by tracker failures
+		aux::deferred_handler m_deferred_reannounce;
+
+		// ----
 
 		// the maximum number of uploads for this torrent
 		std::uint32_t m_max_uploads:24;
