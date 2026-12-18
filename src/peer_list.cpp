@@ -119,6 +119,17 @@ namespace {
 		return lhs_peer_rank > rhs_peer_rank;
 	}
 
+	bool deferred_i2p_peer(aux::torrent_peer const& p, aux::torrent_state const& state)
+	{
+#if TORRENT_USE_I2P
+		return state.skip_unresolved_i2p && p.is_i2p_addr && p.dest().empty();
+#else
+		TORRENT_UNUSED(p);
+		TORRENT_UNUSED(state);
+		return false;
+#endif
+	}
+
 } // anonymous namespace
 
 namespace libtorrent::aux {
@@ -551,6 +562,8 @@ namespace libtorrent::aux {
 			++m_round_robin;
 
 			if (!is_connect_candidate(pe)) continue;
+			if (deferred_i2p_peer(pe, *state))
+				continue;
 
 			if (pe.last_connected
 				&& session_time - pe.last_connected <
@@ -618,12 +631,12 @@ namespace libtorrent::aux {
 #if TORRENT_USE_I2P
 			if (!i2p_dest.empty())
 			{
+				sha256_hash const dest_hash = i2p_destination_hash(i2p_dest);
 				iter = std::lower_bound(
-					m_peers.begin(), m_peers.end()
-					, i2p_dest, peer_address_compare()
-					);
+					m_peers.begin(), m_peers.end(), dest_hash, peer_address_compare());
 
-				if (iter != m_peers.end() && (*iter)->is_i2p_addr && (*iter)->dest() == i2p_dest)
+				if (iter != m_peers.end() && (*iter)->is_i2p_addr
+					&& (*iter)->destination_hash() == dest_hash)
 				{
 					TORRENT_ASSERT((*iter)->in_use);
 					found = true;
@@ -656,6 +669,10 @@ namespace libtorrent::aux {
 		{
 			i = *iter;
 			TORRENT_ASSERT(i->in_use);
+#if TORRENT_USE_I2P
+			if (!i2p_dest.empty() && i->dest().empty())
+				set_i2p_destination(i, i2p_dest);
+#endif
 			TORRENT_ASSERT(i->connection != &c);
 			TORRENT_ASSERT(i->address() == c.remote().address());
 
@@ -1026,8 +1043,7 @@ namespace libtorrent::aux {
 			if (p->is_i2p_addr)
 			{
 				iter = std::lower_bound(
-					m_peers.begin(), m_peers.end()
-					, p->dest(), peer_address_compare());
+					m_peers.begin(), m_peers.end(), p->destination_hash(), peer_address_compare());
 			}
 			else
 #endif
@@ -1131,28 +1147,41 @@ namespace libtorrent::aux {
 		, torrent_state* state)
 	{
 		TORRENT_ASSERT(is_single_thread());
-		INVARIANT_CHECK;
-
-		auto iter = std::lower_bound(m_peers.begin(), m_peers.end()
-			, destination, peer_address_compare());
-
-		if (iter != m_peers.end() && (*iter)->dest() == destination)
-		{
-			update_peer(*iter, src, flags, tcp::endpoint());
-			return *iter;
-		}
 
 		// trackers may send arbitrary strings as destinations. Everything
 		// downstream assumes the destination is valid
 		if (!is_valid_i2p_destination(destination))
 			return nullptr;
 
+		torrent_peer* const p = add_i2p_peer(i2p_destination_hash(destination), src, flags, state);
+		if (p != nullptr && p->dest().empty())
+			set_i2p_destination(p, destination);
+		return p;
+	}
+
+	torrent_peer* peer_list::add_i2p_peer(sha256_hash const& dest_hash,
+		peer_source_flags_t const src,
+		pex_flags_t const flags,
+		torrent_state* state)
+	{
+		TORRENT_ASSERT(is_single_thread());
+		INVARIANT_CHECK;
+
+		auto iter =
+			std::lower_bound(m_peers.begin(), m_peers.end(), dest_hash, peer_address_compare());
+
+		if (iter != m_peers.end() && (*iter)->destination_hash() == dest_hash)
+		{
+			update_peer(*iter, src, flags, tcp::endpoint());
+			return *iter;
+		}
+
 		// we don't have any info about this peer.
 		// add a new entry
 		torrent_peer* p = m_peer_allocator.allocate_peer_entry(
 			torrent_peer_allocator_interface::i2p_peer_type);
 		if (p == nullptr) return nullptr;
-		p = new (p) i2p_peer(destination, true, src);
+		p = new (p) i2p_peer(dest_hash, {}, true, src);
 
 		if (!insert_peer(p, iter, flags, state))
 		{
@@ -1160,6 +1189,25 @@ namespace libtorrent::aux {
 			return nullptr;
 		}
 		return p;
+	}
+
+	torrent_peer* peer_list::find_i2p_peer(sha256_hash const& dest_hash) const
+	{
+		TORRENT_ASSERT(is_single_thread());
+		auto const iter =
+			std::lower_bound(m_peers.begin(), m_peers.end(), dest_hash, peer_address_compare());
+		if (iter != m_peers.end() && (*iter)->destination_hash() == dest_hash)
+			return *iter;
+		return nullptr;
+	}
+
+	void peer_list::set_i2p_destination(torrent_peer* p, string_view const dest)
+	{
+		TORRENT_ASSERT(is_single_thread());
+		TORRENT_ASSERT(p->is_i2p_addr);
+		TORRENT_ASSERT(is_valid_i2p_destination(dest));
+		TORRENT_ASSERT(i2p_destination_hash(dest) == p->destination_hash());
+		static_cast<i2p_peer*>(p)->destination = aux::string_ptr(dest);
 	}
 #endif // TORRENT_USE_I2P
 
@@ -1297,7 +1345,7 @@ namespace libtorrent::aux {
 		// are connection candidates
 		for (auto i = m_candidate_cache.begin(); i != m_candidate_cache.end();)
 		{
-			if (!is_connect_candidate(**i))
+			if (!is_connect_candidate(**i) || deferred_i2p_peer(**i, *state))
 				i = m_candidate_cache.erase(i);
 			else
 				++i;

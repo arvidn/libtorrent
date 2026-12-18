@@ -4432,35 +4432,110 @@ bool trigger_announce(aux::session_interface& ses,
 
 #if TORRENT_USE_I2P
 	void torrent::add_i2p_peer(
-		sha256_hash const& dest, peer_source_flags_t const source, pex_flags_t const flags)
+		sha256_hash const& dest, peer_source_flags_t const source, pex_flags_t flags)
 	{
-		// TODO: store i2p addresses as a 32 byte sha256 hash in the
-		// i2p_peer object, rather than resolving it into the full vase64
-		// destination. We should keep the full destination as a cache in the
-		// i2p_peer object still.
+		TORRENT_ASSERT(is_single_thread());
+
+		if (m_abort || m_ses.is_aborted())
+			return;
 
 		if (!allow_i2p_peers())
 			return;
 
-		// i2p_connection queues lookups until the SAM session is up
+		// we couldn't connect to the peer without a SAM bridge
 		if (settings().get_str(settings_pack::i2p_hostname).empty())
 			return;
-		i2p_connection& i2pconn = session().i2p_conn();
 
-		std::string destination = base32encode_i2p(dest);
-		destination += ".b32.i2p";
+		// the destination is looked up once we connect to the peer. Looking up
+		// every destination we hear about would let peers flood the SAM
+		// bridge's lookup queue
+		if (!torrent_file().info_hashes().has_v1())
+			flags |= pex_lt_v2;
+		need_peer_list();
+		torrent_state st = get_peer_list_state();
+		if (m_peer_list->add_i2p_peer(dest, source, flags, &st))
+			state_updated();
+		peers_erased(st.erased);
 
-		ADD_OUTSTANDING_ASYNC("torrent::on_i2p_resolve");
-		i2pconn.async_name_lookup(destination.c_str(),
-			[weak_self = weak_from_this(), source, flags](error_code const& ec, char const* d) {
+		update_want_peers();
+	}
+
+	void torrent::resolve_i2p_peer(sha256_hash const& dest_hash)
+	{
+		TORRENT_ASSERT(is_single_thread());
+
+		std::string const name = base32encode_i2p(dest_hash) + ".b32.i2p";
+
+		if (m_pending_i2p_lookups >= max_pending_i2p_lookups)
+		{
+#ifndef TORRENT_DISABLE_LOGGING
+			if (should_log())
+				debug_log("too many pending i2p peer lookups, deferring %s", name.c_str());
+#endif
+			return;
+		}
+
+		++m_pending_i2p_lookups;
+		ADD_OUTSTANDING_ASYNC("torrent::on_i2p_peer_resolve");
+		m_ses.i2p_conn().async_name_lookup(name.c_str(),
+			[weak_self = weak_from_this(), dest_hash](error_code const& ec, char const* d) {
+				COMPLETE_ASYNC("torrent::on_i2p_peer_resolve");
 				auto const self = weak_self.lock();
 				if (!self)
-				{
-					COMPLETE_ASYNC("torrent::on_i2p_resolve");
 					return;
-				}
-				self->torrent::on_i2p_resolve(ec, d, source, flags);
+				self->torrent::on_i2p_peer_resolve(ec, d, dest_hash);
 			});
+	}
+
+	void torrent::on_i2p_peer_resolve(
+		error_code const& ec, char const* dest, sha256_hash const& dest_hash)
+	try
+	{
+		TORRENT_ASSERT(is_single_thread());
+		TORRENT_ASSERT(m_pending_i2p_lookups > 0);
+		--m_pending_i2p_lookups;
+
+		INVARIANT_CHECK;
+
+		if (m_abort || m_ses.is_aborted() || !m_peer_list)
+			return;
+
+		// the peer may have been evicted while we were looking it up
+		torrent_peer* const p = m_peer_list->find_i2p_peer(dest_hash);
+		if (p == nullptr)
+			return;
+
+		// an incoming connection from the peer may have told us its
+		// destination already
+		if (!p->dest().empty())
+			return;
+
+		if (ec || dest == nullptr || !is_valid_i2p_destination(dest)
+			|| i2p_destination_hash(dest) != dest_hash)
+		{
+#ifndef TORRENT_DISABLE_LOGGING
+			if (should_log())
+				debug_log("i2p peer lookup failed: %s.b32.i2p: %s",
+					base32encode_i2p(dest_hash).c_str(),
+					ec ? ec.message().c_str() : "invalid destination");
+#endif
+			if (ec != boost::asio::error::operation_aborted)
+				m_peer_list->inc_failcount(p);
+			update_want_peers();
+			return;
+		}
+
+		m_peer_list->set_i2p_destination(p, dest);
+
+		// the lookup was counted as the connection attempt, but we haven't
+		// actually tried to connect yet. Don't make the peer wait for the
+		// reconnect timeout
+		p->last_connected = 0;
+		update_want_peers();
+	}
+	catch (...)
+	{
+		handle_exception();
 	}
 
 	void torrent::on_i2p_resolve(
@@ -5363,7 +5438,7 @@ bool trigger_announce(aux::session_interface& ses,
 						? p->connection->pid() : peer_id();
 #if TORRENT_USE_I2P
 					peer_endpoint_t const ep = p->is_i2p_addr
-						? peer_endpoint_t(i2p_destination_hash(p->dest()))
+						? peer_endpoint_t(p->destination_hash())
 						: peer_endpoint_t(p->ip());
 #else
 					peer_endpoint_t const ep = p->ip();
@@ -8333,6 +8408,14 @@ namespace {
 					alerts().emplace_alert<i2p_alert>(errors::no_i2p_router);
 				return false;
 			}
+
+			// the lookup counts as the connection attempt, the peer can be
+			// connected to once it's resolved
+			if (peerinfo->dest().empty())
+			{
+				resolve_i2p_peer(peerinfo->destination_hash());
+				return true;
+			}
 		}
 		else
 #endif
@@ -8381,7 +8464,8 @@ namespace {
 				, proxy, nullptr, nullptr, false, false);
 			auto& str = std::get<i2p_stream>(ret);
 			str.set_local_i2p_endpoint(m_ses.local_i2p_endpoint());
-			str.set_destination(static_cast<i2p_peer*>(peerinfo)->dest());
+			TORRENT_ASSERT(!peerinfo->dest().empty());
+			str.set_destination(peerinfo->dest());
 			str.set_command(i2p_stream::cmd_connect);
 			str.set_session_id(m_ses.i2p_session());
 			return ret;
@@ -12100,6 +12184,9 @@ namespace {
 		ret.ip = m_ses.external_address();
 		ret.port = m_ses.listen_port();
 		ret.max_failcount = settings().get_int(settings_pack::max_failcount);
+#if TORRENT_USE_I2P
+		ret.skip_unresolved_i2p = m_pending_i2p_lookups >= max_pending_i2p_lookups;
+#endif
 		return ret;
 	}
 
