@@ -41,6 +41,9 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <cstdio> // for snprintf
 #include <cinttypes> // for PRId64 et.al.
 #include <algorithm> // for copy
+#include <array>
+#include <vector>
+#include <iterator> // for back_inserter
 
 #if TORRENT_USE_ASSERTS
 #include "libtorrent/bdecode.hpp"
@@ -50,10 +53,9 @@ namespace libtorrent { namespace dht {
 
 namespace {
 
-	int canonical_string(span<char const> v
+	std::vector<char> canonical_string(span<char const> v
 		, sequence_number const seq
-		, span<char const> salt
-		, span<char> out)
+		, span<char const> salt)
 	{
 		// v must be valid bencoding!
 #if TORRENT_USE_ASSERTS
@@ -61,23 +63,22 @@ namespace {
 		error_code ec;
 		TORRENT_ASSERT(bdecode(v.data(), v.data() + v.size(), e, ec) == 0);
 #endif
-		char* ptr = out.data();
-
-		auto left = out.size() - (ptr - out.data());
+		std::vector<char> ret;
+		// "3:seqi" + up to 20 chars + "e1:v" + null terminator, the salt
+		// header is shorter
+		std::array<char, 31> header;
 		if (!salt.empty())
 		{
-			ptr += std::snprintf(ptr, static_cast<std::size_t>(left), "4:salt%d:", int(salt.size()));
-			left = out.size() - (ptr - out.data());
-			std::copy(salt.begin(), salt.begin() + std::min(salt.size(), left), ptr);
-			ptr += std::min(salt.size(), left);
-			left = out.size() - (ptr - out.data());
+			int const len = std::snprintf(header.data(), header.size()
+				, "4:salt%" PRId64 ":", std::int64_t(salt.size()));
+			ret.insert(ret.end(), header.begin(), header.begin() + len);
+			ret.insert(ret.end(), salt.begin(), salt.end());
 		}
-		ptr += std::snprintf(ptr, static_cast<std::size_t>(left), "3:seqi%" PRId64 "e1:v", seq.value);
-		left = out.size() - (ptr - out.data());
-		std::copy(v.begin(), v.begin() + std::min(v.size(), left), ptr);
-		ptr += std::min(v.size(), left);
-		TORRENT_ASSERT((ptr - out.data()) <= int(out.size()));
-		return int(ptr - out.data());
+		int const len = std::snprintf(header.data(), header.size()
+			, "3:seqi%" PRId64 "e1:v", seq.value);
+		ret.insert(ret.end(), header.begin(), header.begin() + len);
+		ret.insert(ret.end(), v.begin(), v.end());
+		return ret;
 	}
 }
 
@@ -103,18 +104,18 @@ bool verify_mutable_item(
 	, public_key const& pk
 	, signature const& sig)
 {
-	char str[1200];
-	int len = canonical_string(v, seq, salt, str);
+	// no node would store an item violating these, so it can't be
+	// legitimate
+	if (v.size() > max_item_size || salt.size() > max_salt_size)
+		return false;
 
-	return ed25519_verify(sig, {str, len}, pk);
+	return ed25519_verify(sig, canonical_string(v, seq, salt), pk);
 }
 
 // given the bencoded buffer ``v``, the salt (which is optional and may have
 // a length of zero to be omitted), sequence number ``seq``, public key (32
 // bytes ed25519 key) ``pk`` and a secret/private key ``sk`` (64 bytes ed25519
-// key) a signature ``sig`` is produced. The ``sig`` pointer must point to
-// at least 64 bytes of available space. This space is where the signature is
-// written.
+// key) the signature is returned.
 signature sign_mutable_item(
 	span<char const> v
 	, span<char const> salt
@@ -122,10 +123,7 @@ signature sign_mutable_item(
 	, public_key const& pk
 	, secret_key const& sk)
 {
-	char str[1200];
-	int const len = canonical_string(v, seq, salt, str);
-
-	return ed25519_sign({str, len}, pk, sk);
+	return ed25519_sign(canonical_string(v, seq, salt), pk, sk);
 }
 
 item::item(public_key const& pk, span<char const> salt)
@@ -159,11 +157,9 @@ void item::assign(entry v)
 void item::assign(entry v, span<char const> salt
 	, sequence_number const seq, public_key const& pk, secret_key const& sk)
 {
-	std::array<char, 1000> buffer;
-	int const bsize = bencode(buffer.begin(), v);
-	TORRENT_ASSERT(bsize <= 1000);
-	m_sig = sign_mutable_item(span<char const>(buffer).first(bsize)
-		, salt, seq, pk, sk);
+	std::vector<char> buffer;
+	bencode(std::back_inserter(buffer), v);
+	m_sig = sign_mutable_item(buffer, salt, seq, pk, sk);
 	m_salt.assign(salt.data(), static_cast<std::size_t>(salt.size()));
 	m_pk = pk;
 	m_seq = seq;
@@ -180,7 +176,6 @@ void item::assign(bdecode_node const& v)
 bool item::assign(bdecode_node const& v, span<char const> salt
 	, sequence_number const seq, public_key const& pk, signature const& sig)
 {
-	TORRENT_ASSERT(v.data_section().size() <= 1000);
 	if (!verify_mutable_item(v.data_section(), salt, seq, pk, sig))
 		return false;
 	m_pk = pk;

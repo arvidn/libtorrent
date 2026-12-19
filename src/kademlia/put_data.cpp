@@ -39,6 +39,10 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <libtorrent/kademlia/node.hpp>
 #include <libtorrent/io.hpp>
 #include <libtorrent/performance_counters.hpp>
+#include <libtorrent/bencode.hpp>
+
+#include <iterator>
+#include <vector>
 
 namespace libtorrent { namespace dht {
 
@@ -59,6 +63,23 @@ void put_data::start()
 
 void put_data::set_targets(std::vector<std::pair<node_entry, std::string>> const& targets)
 {
+	// every node would reject the item, so don't send it
+	std::vector<char> buf;
+	bencode(std::back_inserter(buf), m_data.value());
+	if (buf.size() > max_item_size || m_data.salt().size() > max_salt_size)
+	{
+#ifndef TORRENT_DISABLE_LOGGING
+		dht_observer* const logger = get_node().observer();
+		if (logger != nullptr && logger->should_log(dht_logger::traversal))
+		{
+			logger->log(dht_logger::traversal
+				, "[%u] %s not sending put, item too large [ v: %d salt: %d ]"
+				, id(), name(), int(buf.size()), int(m_data.salt().size()));
+		}
+#endif
+		return;
+	}
+
 	for (auto const& p : targets)
 	{
 		auto o = m_node.m_rpc.allocate_observer<put_data_observer>(self(), p.first.ep()
