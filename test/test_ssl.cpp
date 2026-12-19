@@ -44,6 +44,37 @@ using namespace std::placeholders;
 using namespace lt;
 using std::ignore;
 
+#ifdef TORRENT_USE_OPENSSL
+TORRENT_TEST(encrypted_trust_certificate)
+{
+	// the root certificate of an SSL torrent is not trusted. If it claims to be
+	// encrypted, it must be rejected, without OpenSSL prompting for a pass
+	// phrase on the terminal (or stdin)
+	char const pem[] = "-----BEGIN CERTIFICATE-----\n"
+					   "Proc-Type: 4,ENCRYPTED\n"
+					   "DEK-Info: AES-256-CBC,000102030405060708090A0B0C0D0E0F\n"
+					   "\n"
+					   "AAAA\n"
+					   "-----END CERTIFICATE-----\n";
+
+	aux::ssl::context ctx(aux::ssl::context::tls);
+	error_code ec;
+	aux::ssl::set_trust_certificate(ctx.native_handle(), pem, ec);
+	TEST_CHECK(ec);
+	// the asio category is a function-local static in a header, which isn't
+	// unique across DLL boundaries
+	TEST_CHECK(string_view(ec.category().name()) == aux::ssl::error::get_ssl_category().name());
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+#endif
+	TEST_EQUAL(ERR_GET_REASON(static_cast<unsigned long>(ec.value())), PEM_R_BAD_PASSWORD_READ);
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+}
+#endif
+
 namespace {
 
 struct test_config_t

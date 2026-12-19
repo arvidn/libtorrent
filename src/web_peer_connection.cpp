@@ -939,8 +939,11 @@ void web_peer_connection::on_receive(error_code const& error
 #ifndef TORRENT_DISABLE_LOGGING
 				if (should_log(peer_log_alert::info))
 				{
-					peer_log(peer_log_alert::info, peer_log_alert::receive_bytes
-						, "%*s", int(recv_buffer.size()), recv_buffer.data());
+					peer_log(peer_log_alert::info,
+						peer_log_alert::receive_bytes,
+						"%.*s",
+						int(recv_buffer.size()),
+						recv_buffer.data());
 				}
 #endif
 				disconnect(errors::http_parse_error, operation_t::bittorrent, peer_error);
