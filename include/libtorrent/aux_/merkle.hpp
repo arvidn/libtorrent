@@ -80,8 +80,11 @@ namespace libtorrent {
 
 	// fills in nodes that can be computed from a tree with arbitrary nodes set
 	// all "orphan" hashes, i.e ones that do not contribute towards computing
-	// the root, will be cleared.
+	// the root, will be cleared. Leafs past num_valid_leafs are padding, whose
+	// hashes are known to be zero.
 	TORRENT_EXTRA_EXPORT void merkle_fill_partial_tree(span<sha256_hash> tree);
+	TORRENT_EXTRA_EXPORT void merkle_fill_partial_tree(span<sha256_hash> tree
+		, int num_valid_leafs);
 
 	// given a merkle tree (`tree`), clears all hashes in the range of nodes:
 	// [ level_start, level_start+ num_leafs), as well as all of their parents,

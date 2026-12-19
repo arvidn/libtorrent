@@ -120,6 +120,10 @@ namespace {
 	{
 		INVARIANT_CHECK;
 
+		// the tree is already complete, e.g. from the piece layer in the
+		// .torrent file when there's one block per piece
+		if (m_mode == mode_t::block_layer) return;
+
 		// The size of the mask should not exceed the size of the tree, but a mask larger than
 		// the tree can be encountered in the "resume data" for some reason, perhaps there is
 		// a bug in the "resume data" generation algorithm.
@@ -211,7 +215,7 @@ namespace {
 			for (int i = first_piece + num_pieces(); i < end_layer; ++i)
 				m_tree[i] = pad_hash;
 		}
-		merkle_fill_partial_tree(m_tree);
+		merkle_fill_partial_tree(m_tree, m_num_blocks);
 
 		// this suggests that none of the hashes in the tree can be
 		// validated against the root. We effectively have an empty tree.

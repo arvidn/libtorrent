@@ -613,6 +613,25 @@ TORRENT_TEST(merkle_fill_partial_tree)
 		 ab,cd,   ef,gh,
 		a,b,c,d,o,o,o,o}));
 	}
+
+	// padding leafs are known to be zero
+	{
+		v tree{o,
+		   o,      o,
+		 o,  o,   o, o,
+		a,b,c,d,e,o,o,o};
+
+		merkle_fill_partial_tree(tree, 5);
+
+		auto const eo = H(e, o);
+		auto const oo = H(o, o);
+		auto const eooo = H(eo, oo);
+		TEST_CHECK((tree ==
+		     v{H(ad, eooo),
+		   ad,     eooo,
+		 ab,cd,   eo,oo,
+		a,b,c,d,e,o,o,o}));
+	}
 }
 
 TORRENT_TEST(merkle_root)

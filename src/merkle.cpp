@@ -151,6 +151,11 @@ namespace libtorrent {
 
 	void merkle_fill_partial_tree(span<sha256_hash> tree)
 	{
+		merkle_fill_partial_tree(tree, (aux::numeric_cast<int>(tree.size()) + 1) / 2);
+	}
+
+	void merkle_fill_partial_tree(span<sha256_hash> tree, int const num_valid_leafs)
+	{
 		int const num_nodes = aux::numeric_cast<int>(tree.size());
 		// the tree size must be one less than a power of two
 		TORRENT_ASSERT(((num_nodes+1) & num_nodes) == 0);
@@ -160,6 +165,13 @@ namespace libtorrent {
 		// parent (i.e. "orphan" hashes). We clear them since we can't validate
 		// them against the root, which mean they may be incorrect.
 		int const num_leafs = (num_nodes + 1) / 2;
+		TORRENT_ASSERT(num_valid_leafs >= 0);
+		TORRENT_ASSERT(num_valid_leafs <= num_leafs);
+		int const end_valid = merkle_first_leaf(num_leafs) + num_valid_leafs;
+		// a padding leaf is all zeros, just like an unknown hash
+		auto const known = [&](int const idx)
+		{ return idx >= end_valid || !tree[idx].is_all_zeros(); };
+
 		int level_size = num_leafs;
 		int level_start = merkle_first_leaf(num_leafs);
 		while (level_size > 1)
@@ -170,9 +182,7 @@ namespace libtorrent {
 			for (int i = level_start; i < level_start + level_size; ++i)
 			{
 				int const child = merkle_get_first_child(i);
-				bool const zeros_left = tree[child].is_all_zeros();
-				bool const zeros_right = tree[child + 1].is_all_zeros();
-				if (zeros_left || zeros_right) continue;
+				if (!known(child) || !known(child + 1)) continue;
 				hasher256 h;
 				h.update(tree[child]);
 				h.update(tree[child + 1]);
@@ -191,14 +201,14 @@ namespace libtorrent {
 				tree[i].clear();
 				tree[i + 1].clear();
 			}
-			else if (tree[i + 1].is_all_zeros())
+			else if (!known(i + 1))
 			{
-				// if the sibling is all zeros, this hash cannot be validated
+				// if the sibling is unknown, this hash cannot be validated
 				tree[i].clear();
 			}
-			else if (tree[i].is_all_zeros())
+			else if (!known(i))
 			{
-				// if this hash is all zeros, the sibling hash cannot be validated
+				// if this hash is unknown, the sibling hash cannot be validated
 				tree[i + 1].clear();
 			}
 		}

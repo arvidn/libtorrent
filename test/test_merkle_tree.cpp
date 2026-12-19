@@ -358,6 +358,74 @@ TORRENT_TEST(load_sparse_tree_onto_piece_layer)
 		TEST_CHECK(piece_layer[i] == f[first_piece + i]);
 }
 
+// with one block per piece, the piece layer is the block layer, and its
+// padding hashes are zero
+TORRENT_TEST(load_sparse_tree_one_block_per_piece_keeps_last_leaf)
+{
+	int const first_leaf = merkle_first_leaf(num_leafs);
+	int const end_leafs = first_leaf + num_blocks;
+	int const last_leaf = end_leafs - 1;
+	// the last leaf's sibling is padding
+	TEST_CHECK(merkle_get_sibling(last_leaf) >= end_leafs);
+
+	// with a leaf missing, this can't be loaded as a block layer
+	int const missing_leaf = first_leaf;
+	std::vector<bool> mask(std::size_t(end_leafs), false);
+	std::vector<sha256_hash> sparse;
+	for (int i = 0; i < end_leafs; ++i)
+	{
+		if (!padding_hash(i, num_blocks).is_all_zeros() || i == missing_leaf) continue;
+		mask[std::size_t(i)] = true;
+		sparse.push_back(f[i]);
+	}
+
+	aux::merkle_tree t(num_blocks, 1, f[0].data());
+	t.load_sparse_tree(sparse, mask, empty_verified);
+
+	for (int i = 0; i < end_leafs; ++i)
+	{
+		// a hash can't be validated without its sibling
+		if (i == missing_leaf || i == merkle_get_sibling(missing_leaf))
+		{
+			TEST_CHECK(!t.has_node(i));
+			continue;
+		}
+		TEST_CHECK(t.has_node(i));
+		TEST_CHECK(t.compare_node(i, f[i]));
+	}
+}
+
+// the torrent loads the piece layer from the .torrent file before loading the
+// merkle tree from resume data. With one block per piece, that completes the
+// tree
+TORRENT_TEST(load_sparse_tree_onto_block_layer)
+{
+	int const first_leaf = merkle_first_leaf(num_leafs);
+	int const end_leafs = first_leaf + num_blocks;
+
+	int const missing_leaf = first_leaf;
+	std::vector<bool> mask(std::size_t(end_leafs), false);
+	std::vector<sha256_hash> sparse;
+	for (int i = 0; i < end_leafs; ++i)
+	{
+		if (!padding_hash(i, num_blocks).is_all_zeros() || i == missing_leaf) continue;
+		mask[std::size_t(i)] = true;
+		sparse.push_back(f[i]);
+	}
+
+	aux::merkle_tree t(num_blocks, 1, f[0].data());
+	TEST_CHECK(t.load_piece_layer(span<char const>(f[first_leaf].data()
+		, sha256_hash::size() * num_blocks)));
+	t.load_sparse_tree(sparse, mask, empty_verified);
+
+	for (int i = 0; i < end_leafs; ++i)
+	{
+		TEST_CHECK(t.has_node(i));
+		TEST_CHECK(t.compare_node(i, f[i]));
+	}
+	TEST_CHECK(t.blocks_verified(0, num_blocks));
+}
+
 TORRENT_TEST(roundtrip_empty_tree)
 {
 	aux::merkle_tree t(num_blocks, 1, f[0].data());

@@ -1,5 +1,6 @@
 2.0.17 not released
 
+	* fix losing merkle tree hashes when loading resume data for v2 torrents with 16 kiB pieces
 	* fix hybrid torrents failing with "v1 and v2 hashes do not describe the same data" when a piece failed twice
 	* fix hash request loop with peers rejecting hash requests
 	* on macOS, load trusted root certificates from the system keychain
