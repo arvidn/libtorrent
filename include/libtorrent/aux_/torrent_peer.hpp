@@ -48,7 +48,13 @@ namespace libtorrent::aux {
 		std::uint32_t rank(aux::external_ip const& external, int external_port) const;
 
 		libtorrent::address address() const;
+		// the base64 i2p destination. Empty if it hasn't been resolved yet
 		string_view dest() const;
+#if TORRENT_USE_I2P
+		// the sha256 of the binary i2p destination. This is the identity of
+		// i2p peers, and is known before the destination is resolved
+		sha256_hash destination_hash() const;
+#endif
 
 		tcp::endpoint ip() const { return tcp::endpoint(address(), port); }
 
@@ -219,16 +225,22 @@ namespace libtorrent::aux {
 #if TORRENT_USE_I2P
 	struct TORRENT_EXTRA_EXPORT i2p_peer : torrent_peer
 	{
-		i2p_peer(string_view dest, bool connectable, peer_source_flags_t src);
+		// dest is the base64 destination whose hash is dest_hash, or empty if
+		// it's not known yet
+		i2p_peer(sha256_hash const& dest_hash,
+			string_view dest,
+			bool connectable,
+			peer_source_flags_t src);
 		i2p_peer(i2p_peer const&) = delete;
 		i2p_peer& operator=(i2p_peer const&) = delete;
 		i2p_peer(i2p_peer&&) = default;
 		i2p_peer& operator=(i2p_peer&&) & = default;
 
 		// TODO: This destination should probably be kept in binary form (rather than
-		// base64). The peers should primarily be handled by their sha256 hash
-		// of the destination, that should be kept in here as well.
+		// base64).
 		aux::string_ptr destination;
+
+		sha256_hash dest_hash;
 	};
 #endif
 
@@ -273,16 +285,16 @@ namespace libtorrent::aux {
 		}
 
 #if TORRENT_USE_I2P
-		bool operator()(torrent_peer const* lhs, string_view rhs) const
+		bool operator()(torrent_peer const* lhs, sha256_hash const& rhs) const
 		{
 			if (!lhs->is_i2p_addr) return true;
-			return lhs->dest() < rhs;
+			return lhs->destination_hash() < rhs;
 		}
 
-		bool operator()(string_view lhs, torrent_peer const* rhs) const
+		bool operator()(sha256_hash const& lhs, torrent_peer const* rhs) const
 		{
 			if (!rhs->is_i2p_addr) return false;
-			return lhs < rhs->dest();
+			return lhs < rhs->destination_hash();
 		}
 #endif
 
@@ -293,7 +305,7 @@ namespace libtorrent::aux {
 				return lhs->is_i2p_addr < rhs->is_i2p_addr;
 
 			if (lhs->is_i2p_addr)
-				return lhs->dest() < rhs->dest();
+				return lhs->destination_hash() < rhs->destination_hash();
 #endif
 			return lhs->address() < rhs->address();
 		}

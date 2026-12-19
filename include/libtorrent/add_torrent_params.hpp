@@ -357,16 +357,17 @@ TORRENT_VERSION_NAMESPACE_3
 		aux::vector<std::vector<sha256_hash>, file_index_t> merkle_trees;
 
 		// if set, indicates which hashes are included in the corresponding
-		// vector of ``merkle_trees``. These bitmasks always cover the full
-		// tree, a cleared bit means the hash is all zeros (i.e. not set) and
-		// set bit means the next hash in the corresponding vector in
-		// ``merkle_trees`` is the hash for that node. This is an optimization
-		// to avoid storing a lot of zeros.
+		// vector of ``merkle_trees``. A cleared bit means the hash is all
+		// zeros (i.e. not set) and set bit means the next hash in the
+		// corresponding vector in ``merkle_trees`` is the hash for that node.
+		// This is an optimization to avoid storing a lot of zeros. A bitmask
+		// may be shorter than the full tree, nodes past its end are not set.
 		aux::vector<bitfield, file_index_t> merkle_tree_mask;
 
 		// bit-fields indicating which v2 leaf hashes have been verified
-		// against the root hash. If this vector is empty and merkle_trees is
-		// non-empty it implies that all hashes in merkle_trees are verified.
+		// against the root hash. A missing or empty bitfield marks none of the
+		// file's leaf hashes as verified. Leaf hashes are only saved when the
+		// piece size is 16 kiB, with larger pieces these bitfields are empty.
 		aux::vector<bitfield, file_index_t> verified_leaf_hashes;
 
 		// this is a map of file indices in the torrent and new filenames to be

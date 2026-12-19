@@ -485,7 +485,7 @@ namespace {
 		{
 			p.flags |= peer_info::i2p_socket;
 			auto const* pi = peer_info_struct();
-			p.set_i2p_destination(pi != nullptr ? i2p_destination_hash(pi->dest()) : sha256_hash());
+			p.set_i2p_destination(pi != nullptr ? pi->destination_hash() : sha256_hash());
 		}
 #endif
 		if (is_utp(get_socket())) p.flags |= peer_info::utp_socket;
@@ -2091,10 +2091,11 @@ namespace {
 
 		// there is supposed to be a remote listen port
 		std::int64_t const listen_port = root.dict_find_int_value("p");
-		if (listen_port > 0 && listen_port <= 65535 && peer_info_struct() != nullptr
-			&& t->update_peer_port(int(listen_port), peer_info_struct(), peer_info::incoming))
+		if (listen_port > 0 && listen_port <= 65535 && peer_info_struct() != nullptr)
 		{
-			received_listen_port();
+			if (t->update_peer_port(int(listen_port), peer_info_struct(), peer_info::incoming))
+				received_listen_port();
+			// a duplicate of another connection's endpoint disconnects this one
 			if (is_disconnecting()) return;
 		}
 

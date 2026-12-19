@@ -18,6 +18,7 @@ see LICENSE file.
 #include "libtorrent/aux_/ip_voter.hpp"
 #include "libtorrent/aux_/io_bytes.hpp" // for write_uint16
 #include "libtorrent/aux_/ip_helpers.hpp"
+#include "libtorrent/aux_/escape_string.hpp" // for base32encode_i2p
 
 namespace libtorrent::aux {
 
@@ -177,7 +178,9 @@ namespace libtorrent::aux {
 	{
 		TORRENT_ASSERT(in_use);
 #if TORRENT_USE_I2P
-		if (is_i2p_addr) return std::string(dest());
+		if (is_i2p_addr)
+			return dest().empty() ? base32encode_i2p(destination_hash()) + ".b32.i2p"
+								  : std::string(dest());
 #endif
 		return address().to_string();
 	}
@@ -229,10 +232,13 @@ namespace libtorrent::aux {
 	ipv4_peer& ipv4_peer::operator=(ipv4_peer const& p) & = default;
 
 #if TORRENT_USE_I2P
-	i2p_peer::i2p_peer(string_view dest, bool connectable_
-		, peer_source_flags_t const src)
+	i2p_peer::i2p_peer(sha256_hash const& dest_hash_,
+		string_view dest,
+		bool connectable_,
+		peer_source_flags_t const src)
 		: torrent_peer(0, connectable_, src)
 		, destination(dest)
+		, dest_hash(dest_hash_)
 	{
 		is_v6_addr = false;
 		is_i2p_addr = true;
@@ -278,6 +284,14 @@ namespace libtorrent::aux {
 			return *static_cast<i2p_peer const*>(this)->destination;
 		else
 			return "";
+	}
+
+	sha256_hash torrent_peer::destination_hash() const
+	{
+		if (is_i2p_addr)
+			return static_cast<i2p_peer const*>(this)->dest_hash;
+		else
+			return {};
 	}
 #endif
 

@@ -18,6 +18,7 @@ see LICENSE file.
 #include "libtorrent/peer_info.hpp"
 #include "libtorrent/aux_/random.hpp"
 #include "libtorrent/aux_/socket_io.hpp"
+#include "libtorrent/aux_/escape_string.hpp" // for i2p_destination_hash
 
 #include "test.hpp"
 #include "setup_transfer.hpp"
@@ -1152,6 +1153,88 @@ TORRENT_TEST(invalid_i2p_destination_full_list)
 	TEST_EQUAL(p.num_peers(), 2);
 }
 
+// a peer known only by its destination hash is the same peer as the one
+// with the full destination
+TORRENT_TEST(i2p_peer_by_hash)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	sha256_hash const h = i2p_destination_hash(i2p_dest('b'));
+	torrent_peer* const peer = p.add_i2p_peer(h, {}, {}, &st);
+	TEST_CHECK(peer != nullptr);
+	TEST_CHECK(peer->dest().empty());
+	TEST_CHECK(peer->destination_hash() == h);
+	TEST_EQUAL(p.num_connect_candidates(), 1);
+	TEST_CHECK(p.find_i2p_peer(h) == peer);
+	TEST_CHECK(p.find_i2p_peer(i2p_destination_hash(i2p_dest('c'))) == nullptr);
+
+	TEST_CHECK(p.add_i2p_peer(h, {}, {}, &st) == peer);
+	TEST_CHECK(p.add_i2p_peer(i2p_dest('b'), {}, {}, &st) == peer);
+	TEST_EQUAL(peer->dest(), i2p_dest('b'));
+	TEST_EQUAL(p.num_peers(), 1);
+	TEST_EQUAL(p.num_connect_candidates(), 1);
+
+	// a full destination added first is found by its hash
+	torrent_peer* const peer2 = add_i2p_peer(p, st, i2p_dest('c'));
+	TEST_CHECK(p.add_i2p_peer(i2p_destination_hash(i2p_dest('c')), {}, {}, &st) == peer2);
+	TEST_EQUAL(peer2->dest(), i2p_dest('c'));
+	TEST_EQUAL(p.num_peers(), 2);
+}
+
+// while no more i2p lookups can be started, unresolved peers are skipped as
+// connect candidates, even when already in the candidate cache
+TORRENT_TEST(i2p_skip_unresolved)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* const resolved = p.add_i2p_peer(i2p_dest('b'), peer_info::tracker, {}, &st);
+	torrent_peer* const unresolved =
+		p.add_i2p_peer(i2p_destination_hash(i2p_dest('c')), peer_info::pex, {}, &st);
+	TEST_CHECK(resolved != nullptr);
+	TEST_CHECK(unresolved != nullptr);
+	TEST_EQUAL(p.num_connect_candidates(), 2);
+
+	// the unresolved peer ranks lower, and is left in the candidate cache
+	TEST_CHECK(p.connect_one_peer(0, &st) == resolved);
+
+	st.skip_unresolved_i2p = true;
+	TEST_CHECK(p.connect_one_peer(0, &st) == resolved);
+	TEST_CHECK(p.connect_one_peer(0, &st) == resolved);
+
+	st.skip_unresolved_i2p = false;
+	TEST_CHECK(p.connect_one_peer(0, &st) == resolved);
+	TEST_CHECK(p.connect_one_peer(0, &st) == unresolved);
+}
+
+// an incoming connection tells us the destination of a peer we only knew by
+// its hash
+TORRENT_TEST(i2p_incoming_resolves_peer)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	st.allow_multiple_connections_per_ip = false;
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* const peer = p.add_i2p_peer(i2p_destination_hash(i2p_dest('b')), {}, {}, &st);
+	TEST_CHECK(peer != nullptr);
+	TEST_CHECK(peer->dest().empty());
+
+	auto con = std::make_shared<mock_peer_connection>(&t, false, i2p_dest('b'));
+	con->m_local_i2p_endpoint = i2p_dest('f');
+	TEST_CHECK(p.new_connection(*con, 0, &st));
+
+	TEST_EQUAL(p.num_peers(), 1);
+	TEST_CHECK(peer->connection == con.get());
+	TEST_EQUAL(peer->dest(), i2p_dest('b'));
+}
+
 // test double i2p connection (both incoming)
 TORRENT_TEST(double_connection_i2p)
 {
@@ -1343,8 +1426,8 @@ TORRENT_TEST(peer_info_comparison)
 	TEST_CHECK(!cmp( addr("100.1.1.1"), &ip_low));
 
 #if TORRENT_USE_I2P
-	i2p_peer const i2p_low("aaaaaa", true, {});
-	i2p_peer const i2p_high("zzzzzz", true, {});
+	i2p_peer const i2p_low(sha256_hash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), {}, true, {});
+	i2p_peer const i2p_high(sha256_hash("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), {}, true, {});
 
 	// noremal IPs always sort before i2p addresses
 	TEST_CHECK(cmp(&ip_low, &i2p_high));
@@ -1376,17 +1459,21 @@ TORRENT_TEST(peer_info_comparison)
 	TEST_CHECK(!cmp(&i2p_high, &i2p_high));
 	TEST_CHECK(!cmp(&i2p_low, &i2p_low));
 
-	TEST_CHECK(cmp(&i2p_low, "zzzzzz"));
-	TEST_CHECK(!cmp(&i2p_high, "aaaaaa"));
-	TEST_CHECK(!cmp(&i2p_high, "zzzzzz"));
-	TEST_CHECK(!cmp(&i2p_low, "aaaaaa"));
-	TEST_CHECK(cmp(&i2p_low, "aaaaab"));
+	auto const h = [](char const c) { return sha256_hash(std::string(32, c)); };
+	auto const h_aab = sha256_hash(std::string(31, 'a') + "b");
+	auto const h_zzy = sha256_hash(std::string(31, 'z') + "y");
 
-	TEST_CHECK(cmp("aaaaaa", &i2p_high));
-	TEST_CHECK(!cmp("zzzzzz", &i2p_low));
-	TEST_CHECK(!cmp("zzzzzz", &i2p_high));
-	TEST_CHECK(cmp("zzzzzy", &i2p_high));
-	TEST_CHECK(!cmp("aaaaaa", &i2p_low));
+	TEST_CHECK(cmp(&i2p_low, h('z')));
+	TEST_CHECK(!cmp(&i2p_high, h('a')));
+	TEST_CHECK(!cmp(&i2p_high, h('z')));
+	TEST_CHECK(!cmp(&i2p_low, h('a')));
+	TEST_CHECK(cmp(&i2p_low, h_aab));
+
+	TEST_CHECK(cmp(h('a'), &i2p_high));
+	TEST_CHECK(!cmp(h('z'), &i2p_low));
+	TEST_CHECK(!cmp(h('z'), &i2p_high));
+	TEST_CHECK(cmp(h_zzy, &i2p_high));
+	TEST_CHECK(!cmp(h('a'), &i2p_low));
 #endif
 }
 

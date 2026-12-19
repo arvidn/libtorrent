@@ -9,6 +9,7 @@ You may use, distribute and modify this code under the terms of the BSD license,
 see LICENSE file.
 */
 
+#include <array>
 #include <iostream>
 #include "test.hpp"
 #include "setup_transfer.hpp"
@@ -489,7 +490,7 @@ TORRENT_TEST(map_block_start)
 	fs.add_file("test/4", 5);
 	fs.set_num_pieces(aux::calc_num_pieces(fs));
 	int len = 0;
-	for (int f : {0, 1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5})
+	for (int f : {1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5})
 	{
 		std::vector<file_slice> const map = fs.map_block(0_piece, 0, len);
 		TEST_EQUAL(int(map.size()), f);
@@ -526,6 +527,51 @@ TORRENT_TEST(map_block_mid)
 		TEST_CHECK(file.offset <= offset);
 		TEST_EQUAL(file.size, 1);
 		++offset;
+	}
+}
+
+TORRENT_TEST(map_block_zero_size)
+{
+	file_storage fs;
+	fs.set_piece_length(16);
+	fs.add_file("test/0", 10);
+	fs.add_file("test/1", 0);
+	fs.add_file("test/2", 20);
+	fs.add_file("test/3", 0);
+	fs.add_file("test/4", 0);
+	fs.add_file("test/5", 5);
+	fs.set_num_pieces(aux::calc_num_pieces(fs));
+	TEST_EQUAL(fs.num_pieces(), 3);
+
+	struct test_case
+	{
+		piece_index_t piece;
+		std::int64_t offset;
+		file_index_t file;
+		std::int64_t file_offset;
+	};
+
+	// empty files never contain any bytes, so they must never be returned
+	std::array<test_case, 8> const cases{{
+		{0_piece, 0, file_index_t{0}, 0},
+		{0_piece, 9, file_index_t{0}, 9},
+		{0_piece, 10, file_index_t{2}, 0},
+		{0_piece, 15, file_index_t{2}, 5},
+		{1_piece, 0, file_index_t{2}, 6},
+		{1_piece, 13, file_index_t{2}, 19},
+		{1_piece, 14, file_index_t{5}, 0},
+		{2_piece, 2, file_index_t{5}, 4},
+	}};
+
+	for (auto const& c : cases)
+	{
+		std::vector<file_slice> const map = fs.map_block(c.piece, c.offset, 0);
+		TEST_EQUAL(int(map.size()), 1);
+		if (map.empty())
+			continue;
+		TEST_EQUAL(map[0].file_index, c.file);
+		TEST_EQUAL(map[0].offset, c.file_offset);
+		TEST_EQUAL(map[0].size, 0);
 	}
 }
 
