@@ -571,6 +571,7 @@ public:
 			error_code ignore;
 			m_sam_socket->close(ignore);
 			m_active.reset();
+			m_last_was_tracker = false;
 		}
 
 		m_state = sam_connecting;
@@ -600,8 +601,15 @@ public:
 	std::string const& local_endpoint() const { return m_i2p_local_endpoint; }
 	sha256_hash const& local_destination_hash() const { return m_local_dest_hash; }
 
+	enum class lookup_kind
+	{
+		peer,
+		tracker
+	};
+
 	template <typename Handler>
-	void async_name_lookup(char const* name, Handler handler)
+	void async_name_lookup(
+		char const* name, Handler handler, lookup_kind const kind = lookup_kind::peer)
 	{
 		// without a SAM session nothing would ever drain the queue
 		if (!m_sam_socket)
@@ -621,7 +629,7 @@ public:
 			});
 			return;
 		}
-		queue_lookup(name, std::move(handler));
+		queue_lookup(name, std::move(handler), kind);
 	}
 
 private:
@@ -744,13 +752,16 @@ private:
 	{
 		std::string name;
 		std::vector<name_lookup_handler> handlers;
+		lookup_kind kind;
 	};
 
-	void queue_lookup(char const* name, name_lookup_handler handler);
+	void queue_lookup(char const* name, name_lookup_handler handler, lookup_kind kind);
 	void next_lookup();
 
 	std::shared_ptr<lookup> m_active;
 	std::list<lookup> m_peer_lookups;
+	std::list<lookup> m_tracker_lookups;
+	bool m_last_was_tracker = false;
 	std::map<std::string, std::list<lookup>::iterator, std::less<>> m_pending;
 
 	enum state_t

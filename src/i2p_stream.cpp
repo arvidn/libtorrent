@@ -95,7 +95,8 @@ namespace libtorrent {
 		abort_name_lookups(ec);
 	}
 
-	void i2p_connection::queue_lookup(char const* name, name_lookup_handler handler)
+	void i2p_connection::queue_lookup(
+		char const* name, name_lookup_handler handler, lookup_kind const kind)
 	{
 		// The SAM control socket is shared across torrents. Only join work
 		// still in progress, never cache a completed answer.
@@ -106,7 +107,17 @@ namespace libtorrent {
 		}
 		auto const [it, inserted] = m_pending.try_emplace(name);
 		if (inserted)
-			it->second = m_peer_lookups.emplace(m_peer_lookups.end(), lookup{name, {}});
+		{
+			auto& queue = kind == lookup_kind::tracker ? m_tracker_lookups : m_peer_lookups;
+			it->second = queue.emplace(queue.end(), lookup{name, {}, kind});
+		}
+		else if (kind == lookup_kind::tracker && it->second->kind == lookup_kind::peer)
+		{
+			// A tracker can join a queued peer lookup. Splicing keeps the
+			// iterator in the name index valid.
+			it->second->kind = kind;
+			m_tracker_lookups.splice(m_tracker_lookups.end(), m_peer_lookups, it->second);
+		}
 		it->second->handlers.push_back(std::move(handler));
 		if (m_state == sam_idle && is_open())
 			next_lookup();
@@ -114,19 +125,27 @@ namespace libtorrent {
 
 	void i2p_connection::next_lookup()
 	{
-		if (m_peer_lookups.empty()) return;
+		if (m_peer_lookups.empty() && m_tracker_lookups.empty())
+			return;
+
+		// A tracker should not wait behind a backlog of peer lookups.
+		// Alternate when both queues have work so neither can starve.
+		m_last_was_tracker =
+			!m_tracker_lookups.empty() && (!m_last_was_tracker || m_peer_lookups.empty());
+		auto& queue = m_last_was_tracker ? m_tracker_lookups : m_peer_lookups;
 
 		// Detach before sending. A completion may synchronously re-enter.
-		m_active = std::make_shared<lookup>(std::move(m_peer_lookups.front()));
-		m_peer_lookups.pop_front();
+		m_active = std::make_shared<lookup>(std::move(queue.front()));
+		queue.pop_front();
 		m_pending.erase(m_active->name);
-		do_name_lookup(m_active->name, [this, request = m_active](
-			error_code const& ec, char const* dest) {
-			// A replacement session may already have its own request.
-			if (request == m_active) m_active.reset();
-			for (auto& handler : request->handlers)
-				handler(ec, dest);
-		});
+		do_name_lookup(
+			m_active->name, [this, request = m_active](error_code const& ec, char const* dest) {
+				// A replacement session may already have its own request.
+				if (request == m_active)
+					m_active.reset();
+				for (auto& handler : request->handlers)
+					handler(ec, dest);
+			});
 	}
 
 	void i2p_connection::abort_name_lookups(error_code const& ec)
@@ -134,7 +153,9 @@ namespace libtorrent {
 		// The active request completes with its socket. Drop our reference
 		// now so a new session cannot join it.
 		m_active.reset();
+		m_last_was_tracker = false;
 		m_pending.clear();
+		m_peer_lookups.splice(m_peer_lookups.end(), m_tracker_lookups);
 		for (auto& request : m_peer_lookups)
 			for (auto& handler : request.handlers)
 				post(m_io_service, [h = std::move(handler), ec] { h(ec, nullptr); });

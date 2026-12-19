@@ -365,8 +365,9 @@ void http_connection::start(std::string const& hostname, int port
 		if (is_i2p)
 		{
 			ADD_OUTSTANDING_ASYNC("http_connection::on_i2p_resolve");
-			i2p_conn->async_name_lookup(
-				hostname.c_str(), std::bind(&http_connection::on_i2p_resolve, me, _1, _2));
+			i2p_conn->async_name_lookup(hostname.c_str(),
+				std::bind(&http_connection::on_i2p_resolve, me, _1, _2),
+				i2p_connection::lookup_kind::tracker);
 		}
 		else
 #endif
