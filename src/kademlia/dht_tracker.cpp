@@ -100,7 +100,8 @@ namespace libtorrent::dht {
 		update_storage_node_ids();
 	}
 
-	void dht_tracker::new_socket(aux::listen_socket_handle const& s)
+	void dht_tracker::new_socket(aux::listen_socket_handle const& s
+		, span<udp::endpoint const> const router_nodes)
 	{
 		address const local_address = s.get_local_endpoint().address();
 		auto stored_nid = std::find_if(m_state.nids.begin(), m_state.nids.end()
@@ -113,6 +114,11 @@ namespace libtorrent::dht {
 			, s, this, m_settings, nid, m_log, m_counters
 			, std::bind(&dht_tracker::get_node, this, _1, _2)
 			, m_storage));
+		if (!n.second) return;
+
+		// The first bootstrap traversal needs the routers already resolved by the session.
+		for (auto const& router : router_nodes)
+			n.first->second.dht.add_router_node(router);
 
 		update_storage_node_ids();
 
@@ -125,7 +131,7 @@ namespace libtorrent::dht {
 		}
 #endif
 
-		if (m_running && n.second)
+		if (m_running)
 		{
 			ADD_OUTSTANDING_ASYNC("dht_tracker::connection_timeout");
 			n.first->second.connection_timer.expires_after(seconds(1));
