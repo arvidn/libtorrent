@@ -395,22 +395,36 @@ namespace libtorrent { namespace aux {
 			is_complete(new_filename) ? new_filename : combine_path(save_path, new_filename);
 		std::string const new_dir = parent_path(new_path);
 
-		error_code best_effort;
-		if (exists(new_path, best_effort, dont_follow_links))
+		if (convert_to_native_path_string(old_name) == convert_to_native_path_string(new_path))
 		{
-			// We don't want to overwrite an existing file
-			ec.ec = error_code(boost::system::errc::file_exists, generic_category());
-			ec.file(index);
-			ec.operation = operation_t::file_rename;
+			renamed.rename_file(fs, index, new_filename);
 			return;
 		}
 
-		create_directories(new_dir, ec.ec);
-		if (ec.ec)
+		bool same_entry = false;
+		error_code best_effort;
+		if (exists(new_path, best_effort, dont_follow_links))
 		{
-			ec.file(index);
-			ec.operation = operation_t::mkdir;
-			return;
+			same_entry = same_file_entry(old_name, new_path);
+			if (!same_entry)
+			{
+				// We don't want to overwrite an existing file
+				ec.ec = error_code(boost::system::errc::file_exists, generic_category());
+				ec.file(index);
+				ec.operation = operation_t::file_rename;
+				return;
+			}
+		}
+
+		if (!same_entry)
+		{
+			create_directories(new_dir, ec.ec);
+			if (ec.ec)
+			{
+				ec.file(index);
+				ec.operation = operation_t::mkdir;
+				return;
+			}
 		}
 
 		rename(old_name, new_path, ec.ec);
@@ -422,9 +436,14 @@ namespace libtorrent { namespace aux {
 		{
 			ec.ec.clear();
 		}
-		else if (ec.ec == boost::system::errc::invalid_argument
-			|| ec.ec == boost::system::errc::permission_denied)
+		else if (ec
+			&& (same_entry
+				|| ec.ec == boost::system::errc::invalid_argument
+				|| ec.ec == boost::system::errc::permission_denied))
 		{
+			// if old_name and new_path refer to the same directory entry,
+			// never fall back to copy_file() + remove(), since copying a file
+			// onto itself and removing old_name would corrupt or delete it
 			ec.operation = operation_t::file_rename;
 		}
 		else if (ec)
