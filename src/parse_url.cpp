@@ -257,7 +257,8 @@ exit:
 			return false;
 		}
 
-		if (url_has_unencoded_chars(url)) return false;
+		if (url_has_unencoded_chars(url))
+			return false;
 
 		if (!string_begins_no_case("http://", url) && !string_begins_no_case("https://", url)
 #if TORRENT_USE_RTC

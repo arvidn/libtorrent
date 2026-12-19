@@ -1190,8 +1190,7 @@ void upnp::on_upnp_xml(error_code const& e
 #ifndef TORRENT_DISABLE_LOGGING
 		if (should_log())
 		{
-			log("ignoring control URL with un-encoded characters, from: %s"
-				, d.url.c_str());
+			log("ignoring control URL with un-encoded characters, from: %s", d.url.c_str());
 		}
 #endif
 		d.disabled = true;
