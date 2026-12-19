@@ -2926,6 +2926,33 @@ TORRENT_TEST(signing_oversized_salt)
 	TEST_EQUAL(verify_mutable_item(test_content, salt, sequence_number(1), pk, sig2), true);
 }
 
+TORRENT_TEST(signing_oversized_value)
+{
+	// canonical_string() copies no more of the value than fits in its internal
+	// buffer, so an oversized value has its signature verified over a prefix of
+	// itself and the bytes past the cut can be changed without invalidating the
+	// signature. BEP44 caps the value at 1000 bytes, so reject anything longer
+	// rather than authenticate part of it; a max-size value still round-trips.
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+
+	std::string const big_value = "1300:" + std::string(1300, 'a');
+	span<char const> const oversized(big_value.data(), int(big_value.size()));
+	signature const sig = sign_mutable_item(oversized, empty_salt, sequence_number(1), pk, sk);
+	TEST_EQUAL(verify_mutable_item(oversized, empty_salt, sequence_number(1), pk, sig), false);
+
+	std::string tampered = big_value;
+	tampered.back() = 'Z';
+	span<char const> const modified(tampered.data(), int(tampered.size()));
+	TEST_EQUAL(verify_mutable_item(modified, empty_salt, sequence_number(1), pk, sig), false);
+
+	std::string const max_value = "994:" + std::string(994, 'a');
+	span<char const> const value(max_value.data(), int(max_value.size()));
+	signature const sig2 = sign_mutable_item(value, empty_salt, sequence_number(1), pk, sk);
+	TEST_EQUAL(verify_mutable_item(value, empty_salt, sequence_number(1), pk, sig2), true);
+}
+
 // TODO: 2 split this up into smaller test cases
 TORRENT_TEST(verify_message)
 {

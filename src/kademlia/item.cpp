@@ -93,6 +93,13 @@ bool verify_mutable_item(
 	// input that doesn't fit its buffer.
 	if (salt.size() > 64) return false;
 
+	// BEP44 caps the value at 1000 bytes as well. node::incoming_request()
+	// enforces that on incoming puts, but nothing enforces it on a "get"
+	// response, and canonical_string() copies no more of v than fits in str
+	// below. a longer value would have its signature verified over a prefix of
+	// itself, leaving the tail unauthenticated.
+	if (v.size() > 1000) return false;
+
 	char str[1200];
 	int len = canonical_string(v, seq, salt, str);
 
@@ -170,7 +177,6 @@ void item::assign(bdecode_node const& v)
 bool item::assign(bdecode_node const& v, span<char const> salt
 	, sequence_number const seq, public_key const& pk, signature const& sig)
 {
-	TORRENT_ASSERT(v.data_section().size() <= 1000);
 	if (!verify_mutable_item(v.data_section(), salt, seq, pk, sig))
 		return false;
 	m_pk = pk;
