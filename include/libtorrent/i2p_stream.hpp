@@ -16,6 +16,7 @@ see LICENSE file.
 #if TORRENT_USE_I2P
 
 #include <list>
+#include <map>
 #include <string>
 #include <vector>
 #include <functional>
@@ -569,6 +570,7 @@ public:
 		{
 			error_code ignore;
 			m_sam_socket->close(ignore);
+			m_active.reset();
 		}
 
 		m_state = sam_connecting;
@@ -619,11 +621,7 @@ public:
 			});
 			return;
 		}
-		if (m_state == sam_idle && m_name_lookup.empty() && is_open())
-			do_name_lookup(name, std::move(handler));
-		else
-			m_name_lookup.emplace_back(std::string(name)
-				, std::move(handler));
+		queue_lookup(name, std::move(handler));
 	}
 
 private:
@@ -702,14 +700,9 @@ private:
 
 		// the handler may have dropped the session, failing the queued lookups
 		// with its error, or started a lookup of its own
-		if (s != m_sam_socket || m_state != sam_idle || m_name_lookup.empty())
+		if (s != m_sam_socket || m_state != sam_idle)
 			return;
-
-		// do_name_lookup() may complete synchronously and re-enter, the entry
-		// must not be left in the queue
-		auto nl = std::move(m_name_lookup.front());
-		m_name_lookup.pop_front();
-		do_name_lookup(nl.first, std::move(nl.second));
+		next_lookup();
 	}
 
 
@@ -747,7 +740,18 @@ private:
 	sha256_hash m_local_dest_hash;
 	std::string m_session_id;
 
-	std::list<std::pair<std::string, name_lookup_handler>> m_name_lookup;
+	struct lookup
+	{
+		std::string name;
+		std::vector<name_lookup_handler> handlers;
+	};
+
+	void queue_lookup(char const* name, name_lookup_handler handler);
+	void next_lookup();
+
+	std::shared_ptr<lookup> m_active;
+	std::list<lookup> m_peer_lookups;
+	std::map<std::string, std::list<lookup>::iterator, std::less<>> m_pending;
 
 	enum state_t
 	{

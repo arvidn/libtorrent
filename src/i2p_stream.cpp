@@ -95,12 +95,50 @@ namespace libtorrent {
 		abort_name_lookups(ec);
 	}
 
+	void i2p_connection::queue_lookup(char const* name, name_lookup_handler handler)
+	{
+		// The SAM control socket is shared across torrents. Only join work
+		// still in progress, never cache a completed answer.
+		if (m_active && m_active->name == name)
+		{
+			m_active->handlers.push_back(std::move(handler));
+			return;
+		}
+		auto const [it, inserted] = m_pending.try_emplace(name);
+		if (inserted)
+			it->second = m_peer_lookups.emplace(m_peer_lookups.end(), lookup{name, {}});
+		it->second->handlers.push_back(std::move(handler));
+		if (m_state == sam_idle && is_open())
+			next_lookup();
+	}
+
+	void i2p_connection::next_lookup()
+	{
+		if (m_peer_lookups.empty()) return;
+
+		// Detach before sending. A completion may synchronously re-enter.
+		m_active = std::make_shared<lookup>(std::move(m_peer_lookups.front()));
+		m_peer_lookups.pop_front();
+		m_pending.erase(m_active->name);
+		do_name_lookup(m_active->name, [this, request = m_active](
+			error_code const& ec, char const* dest) {
+			// A replacement session may already have its own request.
+			if (request == m_active) m_active.reset();
+			for (auto& handler : request->handlers)
+				handler(ec, dest);
+		});
+	}
+
 	void i2p_connection::abort_name_lookups(error_code const& ec)
 	{
-		// the handlers may keep their owners alive
-		for (auto& nl : m_name_lookup)
-			post(m_io_service, [h = std::move(nl.second), ec] { h(ec, nullptr); });
-		m_name_lookup.clear();
+		// The active request completes with its socket. Drop our reference
+		// now so a new session cannot join it.
+		m_active.reset();
+		m_pending.clear();
+		for (auto& request : m_peer_lookups)
+			for (auto& handler : request.handlers)
+				post(m_io_service, [h = std::move(handler), ec] { h(ec, nullptr); });
+		m_peer_lookups.clear();
 	}
 
 	bool i2p_connection::set_local_destination(string_view const dest)

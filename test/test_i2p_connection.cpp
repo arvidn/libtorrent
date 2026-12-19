@@ -23,6 +23,10 @@ see LICENSE file.
 #include "libtorrent/settings_pack.hpp"
 #include "libtorrent/alert_types.hpp"
 
+#include "libtorrent/aux_/disable_warnings_push.hpp"
+#include <boost/asio/read_until.hpp>
+#include "libtorrent/aux_/disable_warnings_pop.hpp"
+
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -546,6 +550,53 @@ bool starts_with(std::string const& s, char const* prefix)
 	return s.compare(0, std::strlen(prefix), prefix) == 0;
 }
 
+// Drive both endpoints on the test thread. Each expect() consumes one SAM
+// command, so a duplicate request fails even if both callers get a reply.
+struct lookup_bridge
+{
+	io_context ios;
+	tcp::acceptor sam{ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0)};
+	tcp::socket socket{ios};
+	i2p_connection conn{ios};
+	std::string buffer;
+	bool opened = false;
+
+	lookup_bridge()
+	{
+		conn.open("127.0.0.1", sam.local_endpoint().port(), i2p_session_options{}
+			, [this](error_code const& ec) { TEST_CHECK(!ec); opened = true; });
+		bool accepted = false;
+		sam.async_accept(socket, [&](error_code const& ec) { accepted = !ec; });
+		run_until(ios, accepted);
+		expect("HELLO", "HELLO REPLY RESULT=OK");
+		expect("SESSION CREATE", "SESSION STATUS RESULT=OK");
+		expect("NAMING LOOKUP NAME=ME", "NAMING REPLY RESULT=OK NAME=ME VALUE=" + local_dest);
+		run_until(ios, opened);
+	}
+
+	void expect(char const* command, std::string const& reply)
+	{
+		bool done = false;
+		ios.restart();
+		boost::asio::async_read_until(socket, boost::asio::dynamic_buffer(buffer), '\n'
+			, [&](error_code const& ec, std::size_t const len) {
+				TEST_CHECK(!ec);
+				TEST_CHECK(starts_with(buffer, command));
+				buffer.erase(0, len);
+				done = true;
+			});
+		run_until(ios, done);
+		if (!done)
+		{
+			error_code ignore;
+			socket.cancel(ignore);
+			run_until(ios, done);
+			return;
+		}
+		write_sam_line(socket, reply + "\n");
+	}
+};
+
 // waits for the session to connect to the SAM bridge
 bool accept_sam(io_context& ios, tcp::acceptor& sam, tcp::socket& s)
 {
@@ -587,6 +638,50 @@ bool serve_sam_accept(io_context& ios, tcp::acceptor& sam, tcp::socket& s)
 }
 
 } // anonymous namespace
+
+TORRENT_TEST(coalesce_sam_lookups)
+{
+	lookup_bridge b;
+	int successes = 0;
+	int failures = 0;
+	auto const success = [&](error_code const& ec, char const* dest) {
+		TEST_CHECK(!ec);
+		TEST_CHECK(dest && std::string(dest) == "a-dest");
+		++successes;
+	};
+	auto const failure = [&](error_code const& ec, char const* dest) {
+		TEST_EQUAL(ec, error_code(i2p_error::key_not_found));
+		TEST_CHECK(dest == nullptr);
+		++failures;
+	};
+	b.conn.async_name_lookup("a.i2p", success);
+	b.conn.async_name_lookup("b.i2p", failure);
+	b.conn.async_name_lookup("a.i2p", success);
+	b.conn.async_name_lookup("b.i2p", failure);
+	b.expect("NAMING LOOKUP NAME=a.i2p", "NAMING REPLY RESULT=OK NAME=a.i2p VALUE=a-dest");
+	b.expect("NAMING LOOKUP NAME=b.i2p", "NAMING REPLY RESULT=KEY_NOT_FOUND NAME=b.i2p");
+	run_to_completion(b.ios);
+	TEST_EQUAL(successes, 2);
+	TEST_EQUAL(failures, 2);
+}
+
+TORRENT_TEST(close_coalesced_sam_lookups)
+{
+	lookup_bridge b;
+	int aborted = 0;
+	for (auto const name : {"a.i2p", "b.i2p", "a.i2p", "b.i2p"})
+	{
+		b.conn.async_name_lookup(name, [&](error_code const& ec, char const* dest) {
+			TEST_EQUAL(ec, error_code(boost::asio::error::operation_aborted));
+			TEST_CHECK(dest == nullptr);
+			++aborted;
+		});
+	}
+	error_code ignore;
+	b.conn.close(ignore);
+	run_to_completion(b.ios);
+	TEST_EQUAL(aborted, 4);
+}
 
 // when the SAM bridge goes away (e.g. the i2p router is restarted), the
 // pending STREAM ACCEPT fails. Once the session is pointed at the bridge
