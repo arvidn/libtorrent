@@ -481,6 +481,14 @@ see LICENSE file.
 #define TORRENT_USE_SC_NETWORK_REACHABILITY 0
 #endif
 
+// Darwin's routing socket complements the macOS interface-address notifier.
+#if TORRENT_USE_SYSTEMCONFIGURATION && !TORRENT_USE_SC_NETWORK_REACHABILITY \
+	&& !defined TORRENT_BUILD_SIMULATOR
+#define TORRENT_USE_ROUTE_SOCKET_NOTIFIER 1
+#else
+#define TORRENT_USE_ROUTE_SOCKET_NOTIFIER 0
+#endif
+
 #ifndef TORRENT_USE_CRYPTOAPI
 #define TORRENT_USE_CRYPTOAPI 0
 #endif
