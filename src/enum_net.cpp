@@ -749,14 +749,6 @@ bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 			return ret;
 		}
 #elif TORRENT_USE_IFADDRS
-		int const s = ::socket(AF_INET, SOCK_DGRAM | flags, 0);
-		if (s < 0)
-		{
-			ec = error_code(errno, system_category());
-			return ret;
-		}
-		socket_closer c1(s);
-
 		ifaddrs *ifaddr;
 		if (getifaddrs(&ifaddr) == -1)
 		{

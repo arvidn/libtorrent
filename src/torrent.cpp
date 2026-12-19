@@ -1183,11 +1183,13 @@ bool is_i2p_torrent(add_torrent_params const& p)
 #ifndef TORRENT_DISABLE_LOGGING
 		if (should_log())
 		{
-			debug_log("disk error: (%d) %s [%*s : %s] in file: %s"
-				, error.ec.value(), error.ec.message().c_str()
-				, int(job_name.size()), job_name.data()
-				, operation_name(error.operation)
-				, resolve_filename(error.file()).c_str());
+			debug_log("disk error: (%d) %s [%.*s : %s] in file: %s",
+				error.ec.value(),
+				error.ec.message().c_str(),
+				int(job_name.size()),
+				job_name.data(),
+				operation_name(error.operation),
+				resolve_filename(error.file()).c_str());
 		}
 #endif
 
@@ -1743,6 +1745,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// Go through the alternate names in the certificate looking for matching DNS entries
 		auto* gens = static_cast<GENERAL_NAMES*>(
 			X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
+		// X509_get_ext_d2i() returns a decoded copy, owned by the caller
 		auto const free_gens = aux::scope_end([gens] { GENERAL_NAMES_free(gens); });
 
 		for (int i = 0; i < sk_GENERAL_NAME_num(gens); ++i)
