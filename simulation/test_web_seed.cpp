@@ -30,6 +30,7 @@ see LICENSE file.
 #include "make_proxy_settings.hpp"
 #include "setup_transfer.hpp"
 #include "simulator/utils.hpp"
+#include <array>
 #include <iostream>
 #include <numeric>
 
@@ -902,6 +903,86 @@ TORRENT_TEST(urlseed_timeout)
 		}
 	);
 	TEST_EQUAL(timeout, true);
+}
+
+// restart data saved from a block interrupted on one connection can only be
+// applied if that block is the first one requested on the next connection.
+// Here it's queued behind requests for another partial piece
+TORRENT_TEST(restart_data_behind_other_requests)
+{
+	using namespace lt;
+	int const piece_size = 8 * default_block_size;
+	std::vector<lt::create_file_entry> files;
+	// the web server closes the first connection partway into this file
+	files.emplace_back(combine_path("foo", "1"), piece_size - 16200);
+	// the last two blocks of piece 1 are pad blocks, finished as soon as the
+	// piece is picked. That keeps it partial across the disconnect, so it's
+	// picked ahead of the suggested piece with the restart data
+	files.emplace_back(combine_path("foo", "2"), piece_size - 2 * default_block_size);
+	// smaller than the restart data, and requested once the restart block has
+	// reached the front of the request queue
+	files.emplace_back(combine_path("foo", "3"), 1);
+	lt::add_torrent_params params = ::make_torrent(std::move(files),
+		piece_size,
+		create_torrent::v1_only | create_torrent::canonical_files_no_tail_padding);
+	params.flags &= ~lt::torrent_flags::auto_managed;
+	params.flags &= ~lt::torrent_flags::paused;
+	params.save_path = ".";
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+
+	file_storage const& fs = params.ti->layout();
+
+	bool seeding = false;
+	bool hash_failure = false;
+	bool peer_error = false;
+	// the start offsets of the requests for the first file
+	std::vector<std::int64_t> requests;
+
+	run_test([&params](lt::session& ses) { ses.async_add_torrent(params); },
+		[&](lt::session&, lt::alert const* alert) {
+			if (lt::alert_cast<lt::torrent_finished_alert>(alert))
+				seeding = true;
+			else if (lt::alert_cast<lt::hash_failed_alert>(alert))
+				hash_failure = true;
+			else if (lt::alert_cast<lt::peer_error_alert>(alert))
+				peer_error = true;
+		},
+		[&](sim::simulation& sim, lt::session&) {
+			sim::asio::io_context web_server(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http(web_server, 8080);
+			serve_content_for(http, "/foo/2", fs, file_index_t(2));
+			serve_content_for(http, "/foo/3", fs, file_index_t(4));
+
+			http.register_handler("/foo/1",
+				[&](std::string, std::string, std::map<std::string, std::string>& headers) {
+					std::string const range = headers["range"];
+					std::int64_t const start = std::stoll(range.substr(range.find('=') + 1));
+					std::int64_t const end = std::stoll(range.substr(range.find('-') + 1)) + 1;
+					requests.push_back(start);
+
+					std::string const header = "Content-Range: bytes " + std::to_string(start) + "-"
+						+ std::to_string(end - 1) + "/"
+						+ std::to_string(fs.file_size(file_index_t(0))) + "\r\n";
+					std::array<char const*, 4> extra_headers{{header.c_str(), "", "", ""}};
+					std::string const response = sim::send_response(
+						206, "Partial Content", int(end - start), extra_headers.data());
+
+					if (requests.size() > 1)
+						return response + generate_content(0, piece_size, start, end - start);
+
+					// leaves 16000 bytes of restart data for block (0,0)
+					headers["connection"] = "close";
+					return response + generate_content(0, piece_size, start, 16000);
+				});
+
+			sim.run();
+		});
+
+	// block (0,0) must be requested again from offset 0
+	TEST_CHECK((requests == std::vector<std::int64_t>{0, 0}));
+	TEST_EQUAL(seeding, true);
+	TEST_CHECK(!hash_failure);
+	TEST_CHECK(!peer_error);
 }
 
 // a response header larger than max_peer_recv_buffer_size fails the

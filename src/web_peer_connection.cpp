@@ -421,7 +421,19 @@ void web_peer_connection::write_request(peer_request const& r)
 		TORRENT_ASSERT(validate_piece_request(pr));
 		m_requests.push_back(pr);
 
-		if (m_web->restart_request == m_requests.front())
+		if (m_web->restart_request == pr && m_requests.size() > 1)
+		{
+			// the restart block is being requested, but queued behind other
+			// requests. m_piece belongs to the front of m_requests and req can
+			// only be shortened from its first block, so the restart data can't be
+			// applied. The block is requested in full, which makes the restart
+			// data obsolete
+			t->add_redundant_bytes(
+				int(m_web->restart_piece.size()), aux::waste_reason::piece_closing);
+			m_web->restart_piece.clear();
+			m_web->restart_request.piece = piece_index_t(-1);
+		}
+		else if (m_web->restart_request == pr)
 		{
 			TORRENT_ASSERT(int(m_piece.size()) == m_received_in_piece);
 			TORRENT_ASSERT(m_piece.empty());
@@ -1401,6 +1413,13 @@ void web_peer_connection::handle_padfile()
 		// in theory the pad file can span multiple bocks, hence the loop
 		while (file_size > 0)
 		{
+			TORRENT_ASSERT(!m_requests.empty());
+			if (m_requests.empty())
+			{
+				disconnect(errors::invalid_piece, operation_t::bittorrent, peer_error);
+				return;
+			}
+
 			peer_request const front_request = m_requests.front();
 			TORRENT_ASSERT(int(m_piece.size()) < front_request.length);
 			if (int(m_piece.size()) >= front_request.length)
