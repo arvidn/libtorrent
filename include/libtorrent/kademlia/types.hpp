@@ -41,6 +41,14 @@ POSSIBILITY OF SUCH DAMAGE.
 namespace libtorrent {
 namespace dht {
 
+	// the max size of the bencoded form of a DHT item's value, including
+	// framing, such as the length prefix of a string (BEP 44). Nodes reject
+	// items larger than this.
+	constexpr int max_item_size = 1000;
+
+	// the max size of the salt of a mutable DHT item (BEP 44)
+	constexpr int max_salt_size = 64;
+
 	struct public_key
 	{
 		public_key() = default;
