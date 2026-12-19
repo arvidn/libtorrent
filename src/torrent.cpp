@@ -1659,7 +1659,7 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 				aux::numeric_cast<std::size_t>(ASN1_STRING_length(domain)));
 
 #ifndef TORRENT_DISABLE_LOGGING
-			if (i > 1) names += " | n: ";
+			if (!names.empty()) names += " | n: ";
 			names.append(torrent_name.data(), torrent_name.size());
 #endif
 			if (torrent_name == "*"_sv || torrent_name == expected)
