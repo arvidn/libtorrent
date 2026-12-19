@@ -137,7 +137,10 @@ enum
 
 	// if a packet receives more than this number of
 	// duplicate acks, we'll trigger a fast re-send
-	dup_ack_limit = 3
+	dup_ack_limit = 3,
+
+	// the upper limit of the congestion window, in bytes
+	max_cwnd = 4 * 1024 * 1024
 };
 
 // compare if lhs is less than rhs, taking wrapping
@@ -3335,9 +3338,10 @@ void utp_socket_impl::do_ledbat(const int acked_bytes, const int delay
 	if ((m_cwnd + scaled_gain) >> 16 < m_mtu)
 		m_cwnd = std::int64_t(m_mtu) * (1 << 16);
 	else
-		m_cwnd += scaled_gain;
+		m_cwnd = std::min(m_cwnd + scaled_gain, std::int64_t(max_cwnd) * (1 << 16));
 
 	TORRENT_ASSERT((m_cwnd >> 16) >= m_mtu);
+	TORRENT_ASSERT((m_cwnd >> 16) <= max_cwnd);
 
 	int const window_size_left = std::min(int(m_cwnd >> 16), int(m_adv_wnd)) - in_flight + acked_bytes;
 	if (window_size_left >= m_mtu)
