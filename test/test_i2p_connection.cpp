@@ -626,6 +626,6 @@ TORRENT_TEST(accept_after_sam_bridge_restart)
 	serve_sam_session(ios, sam, ctrl2);
 	TEST_CHECK(serve_sam_accept(ios, sam, accept2));
 }
-
+#else
 TORRENT_TEST(dummy) {}
 #endif

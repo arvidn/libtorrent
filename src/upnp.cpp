@@ -519,7 +519,9 @@ void upnp::on_reply(aux::socket_package& s, error_code const& ec, std::size_t co
 	COMPLETE_ASYNC("upnp::on_reply");
 
 	if (ec == boost::asio::error::operation_aborted) return;
-	if (m_closing) return;
+	// disable() closes the sockets
+	if (m_closing || m_disabled)
+		return;
 
 	std::shared_ptr<upnp> me(self());
 	udp::endpoint const from = s.remote;

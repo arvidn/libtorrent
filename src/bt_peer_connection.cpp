@@ -2113,8 +2113,12 @@ namespace {
 			aux::verify_encoding(m_client_version);
 		}
 
-		int const reqq = int(root.dict_find_int_value("reqq"));
-		if (reqq > 0) max_out_request_queue(reqq);
+		std::int64_t const reqq = root.dict_find_int_value("reqq");
+		if (reqq > 0)
+		{
+			max_out_request_queue(int(std::min(
+				reqq, std::int64_t(m_settings.get_int(settings_pack::max_out_request_queue)))));
+		}
 
 		if (root.dict_find_int_value("upload_only", 0))
 			set_upload_only(true);

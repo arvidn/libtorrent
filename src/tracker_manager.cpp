@@ -121,6 +121,9 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 #endif
 		if (m_abort) return;
 
+		if (error == boost::asio::error::operation_aborted)
+			return;
+
 		time_point now = clock_type::now();
 		time_duration receive_timeout = now - m_read_time;
 		time_duration completion_timeout = now - m_start_time;

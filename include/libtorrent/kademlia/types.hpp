@@ -26,7 +26,7 @@ namespace dht {
 		bool operator==(public_key const& rhs) const
 		{ return bytes == rhs.bytes; }
 		static constexpr int len = 32;
-		std::array<char, len> bytes;
+		std::array<char, len> bytes{};
 	};
 
 	struct secret_key
@@ -37,7 +37,7 @@ namespace dht {
 		bool operator==(secret_key const& rhs) const
 		{ return bytes == rhs.bytes; }
 		static constexpr int len = 64;
-		std::array<char, len> bytes;
+		std::array<char, len> bytes{};
 	};
 
 	struct signature
@@ -48,12 +48,12 @@ namespace dht {
 		bool operator==(signature const& rhs) const
 		{ return bytes == rhs.bytes; }
 		static constexpr int len = 64;
-		std::array<char, len> bytes;
+		std::array<char, len> bytes{};
 	};
 
 	struct sequence_number
 	{
-		sequence_number() : value(0) {}
+		sequence_number() = default;
 		explicit sequence_number(std::int64_t v) : value(v) {}
 		sequence_number(sequence_number const& sqn) = default;
 		bool operator<(sequence_number rhs) const
@@ -68,7 +68,7 @@ namespace dht {
 		{ return value == rhs.value; }
 		sequence_number& operator++()
 		{ ++value; return *this; }
-		std::int64_t value;
+		std::int64_t value = 0;
 	};
 
 } // namespace dht
