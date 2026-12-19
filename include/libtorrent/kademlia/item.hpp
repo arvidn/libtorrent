@@ -67,6 +67,8 @@ TORRENT_EXTRA_EXPORT bool verify_mutable_item(
 // is written into a 64 byte buffer pointed to by ``sig``. The caller
 // is responsible for allocating the destination buffer that's passed in
 // as the ``sig`` argument. Typically it would be allocated on the stack.
+// Nodes reject items whose ``v`` is larger than max_item_size or whose
+// ``salt`` is larger than max_salt_size.
 TORRENT_EXPORT signature sign_mutable_item(
 	span<char const> v
 	, span<char const> salt

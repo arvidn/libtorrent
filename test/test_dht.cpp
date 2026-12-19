@@ -2288,6 +2288,64 @@ TORRENT_TEST(mutable_get_salt_v6)
 		test_mutable_get(rand_v6, true);
 }
 
+namespace {
+
+// a properly signed response is still rejected if the item is too large
+void test_mutable_get_size(int const str_len, bool const accept)
+{
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+
+	udp::endpoint const initial_node(rand_v4(), 1234);
+	dht::node_id const initial_node_id = to_hash("1111111111222222222233333333334444444444");
+	t.dht_node.m_table.add_node(node_entry{initial_node_id, initial_node, 10, true});
+
+	g_got_items.clear();
+	g_sent_packets.clear();
+	t.dht_node.get_item(pk, std::string(), get_mutable_item_cb);
+
+	TEST_EQUAL(g_sent_packets.size(), 1);
+	if (g_sent_packets.empty()) return;
+
+	bdecode_node request;
+	node_from_entry(g_sent_packets.front().second, request);
+	g_sent_packets.clear();
+
+	entry const value(std::string(std::size_t(str_len), 'a'));
+	std::vector<char> buf;
+	bencode(std::back_inserter(buf), value);
+	sequence_number const seq(4);
+	signature const sig = sign_mutable_item(buf, empty_salt, seq, pk, sk);
+
+	send_dht_response(t.dht_node, request, initial_node
+		, msg_args()
+			.token("10")
+			.port(1234)
+			.value(value)
+			.key(pk)
+			.sig(sig)
+			.seq(seq));
+
+	TEST_EQUAL(int(g_got_items.size()), accept ? 1 : 0);
+	g_got_items.clear();
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(mutable_get_max_size)
+{
+	// "996:" + 996 bytes is exactly max_item_size
+	test_mutable_get_size(996, true);
+}
+
+TORRENT_TEST(mutable_get_oversized)
+{
+	test_mutable_get_size(997, false);
+}
+
 TORRENT_TEST(immutable_get)
 {
 	dht_test_setup t(udp::endpoint(rand_v4(), 20));
@@ -2866,6 +2924,84 @@ TORRENT_TEST(signing_test3)
 
 	sha1_hash target_id = item_target_id(test_content);
 	TEST_EQUAL(aux::to_hex(target_id), "e5f96f6f38320f0f33959cb4d3d656452117aadb");
+}
+
+namespace {
+
+std::vector<char> encoded_string(int const len)
+{
+	std::vector<char> ret;
+	bencode(std::back_inserter(ret), entry(std::string(std::size_t(len), 'a')));
+	return ret;
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(verify_item_size_limit)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	sequence_number const seq(1);
+
+	// the length prefix counts towards the limit
+	std::vector<char> const max_v = encoded_string(996);
+	TEST_EQUAL(int(max_v.size()), max_item_size);
+	signature sig = sign_mutable_item(max_v, empty_salt, seq, pk, sk);
+	TEST_CHECK(verify_mutable_item(max_v, empty_salt, seq, pk, sig));
+
+	std::vector<char> const big_v = encoded_string(997);
+	TEST_EQUAL(int(big_v.size()), max_item_size + 1);
+	sig = sign_mutable_item(big_v, empty_salt, seq, pk, sk);
+	TEST_CHECK(!verify_mutable_item(big_v, empty_salt, seq, pk, sig));
+}
+
+TORRENT_TEST(verify_salt_size_limit)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	sequence_number const seq(1);
+	std::vector<char> const v = encoded_string(996);
+
+	std::string const max_salt(std::size_t(max_salt_size), 's');
+	signature sig = sign_mutable_item(v, max_salt, seq, pk, sk);
+	TEST_CHECK(verify_mutable_item(v, max_salt, seq, pk, sig));
+
+	std::string const big_salt(std::size_t(max_salt_size + 1), 's');
+	sig = sign_mutable_item(v, big_salt, seq, pk, sk);
+	TEST_CHECK(!verify_mutable_item(v, big_salt, seq, pk, sig));
+}
+
+TORRENT_TEST(sign_large_item)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+
+	std::vector<char> v = encoded_string(4995);
+	std::string const salt(2000, 's');
+	signature const sig = sign_mutable_item(v, salt, sequence_number(-1), pk, sk);
+
+	std::string canonical = "4:salt2000:" + salt + "3:seqi-1e1:v";
+	canonical.append(v.begin(), v.end());
+	TEST_CHECK(ed25519_verify(sig, canonical, pk));
+
+	// make sure the tail of the value is covered by the signature
+	v.back() = 'b';
+	TEST_CHECK(!(sign_mutable_item(v, salt, sequence_number(-1), pk, sk) == sig));
+}
+
+TORRENT_TEST(item_assign_large_value)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	sequence_number const seq(1);
+	span<char const> const salt("foobar", 6);
+
+	item const i(entry(std::string(4995, 'a')), salt, seq, pk, sk);
+	TEST_CHECK(i.sig() == sign_mutable_item(encoded_string(4995), salt, seq, pk, sk));
 }
 
 TORRENT_TEST(item_unassigned_signature)
