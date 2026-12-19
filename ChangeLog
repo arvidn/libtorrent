@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* ignore UPnP devices whose control URL holds un-encoded control characters
 	* look up i2p peer destinations when connecting, rather than when learning about them
 	* fix data race adding a session plugin while another thread pops alerts
 	* reject IPv4-mapped IPv6 UPnP device hosts that resolve to the local host

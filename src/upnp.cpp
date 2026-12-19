@@ -1181,6 +1181,22 @@ void upnp::on_upnp_xml(error_code const& e
 		return;
 	}
 
+	// the path of the control URL is written verbatim into the request line of
+	// every SOAP request we send to this device, so an un-encoded CR or LF in it
+	// injects headers into, or splits, that request. Don't log the URL itself,
+	// it is what holds the control characters.
+	if (aux::url_has_unencoded_chars(d.control_url))
+	{
+#ifndef TORRENT_DISABLE_LOGGING
+		if (should_log())
+		{
+			log("ignoring control URL with un-encoded characters, from: %s", d.url.c_str());
+		}
+#endif
+		d.disabled = true;
+		return;
+	}
+
 	if (d.upnp_connection) d.upnp_connection->close();
 	d.upnp_connection = std::make_shared<http_connection>(m_io_service,
 		*m_resolver,
