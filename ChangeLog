@@ -1,5 +1,6 @@
 2.2.0 not released
 
+	* ask web seeds for a new redirect when the redirected URL expires
 	* torrent_file_with_hashes() returns null when a v2 file larger than one piece has no piece layer, not just when it is incomplete
 	* ignore local and multicast addresses in DHT responses from non-local nodes
 	* don't return local DHT nodes or peers to non-local requesters

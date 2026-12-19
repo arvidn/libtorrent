@@ -988,6 +988,8 @@ void web_peer_connection::handle_redirect(int const bytes_left)
 		if (m_web->have_files[file_index])
 		{
 			m_web->have_files.clear_bit(file_index);
+			m_web->redirected_files.resize(m_ti->num_files(), false);
+			m_web->redirected_files.set_bit(file_index);
 #ifndef TORRENT_DISABLE_LOGGING
 			peer_log(peer_log_alert::info, peer_log_alert::missing_file, "redirection | file: %d"
 				, static_cast<int>(file_index));
@@ -1148,6 +1150,28 @@ void web_peer_connection::on_receive(error_code const& error
 					peer_log(peer_log_alert::info, peer_log_alert::missing_file, "http-code: %d | file: %d"
 						, m_parser.status_code(), static_cast<int>(file_req.file_index));
 #endif
+
+					// a web seed created by a redirect refuses a file it has served
+					// before: the redirect was most likely to a signed URL that has
+					// expired. The URLs of its other files were handed out the same
+					// way, so give all of them back to the web seeds that redirected
+					// here, to be redirected to fresh URLs, and remove this one. A
+					// file refused from the start is just missing here, and is
+					// handled as before. 429 asks us to come back later
+					// (Retry-After), it's not an expiry
+					int const status = m_parser.status_code();
+					if (m_web->ephemeral && status >= 400 && status < 500 && status != 429
+						&& file_req.file_index < m_web->served_files.end_index()
+						&& m_web->served_files.get_bit(file_req.file_index))
+					{
+						auto t = associated_torrent().lock();
+						TORRENT_ASSERT(t);
+						for (auto const& r : m_web->redirects)
+							t->restore_redirected_file(r.first);
+						received_bytes(0, int(recv_buffer.size()));
+						disable(error_code(status, http_category()));
+						return;
+					}
 				}
 				handle_error(int(recv_buffer.size()));
 				return;
@@ -1160,6 +1184,12 @@ void web_peer_connection::on_receive(error_code const& error
 			}
 
 			m_server_string = get_peer_name(m_parser, m_host);
+
+			if (m_web->ephemeral && !m_file_requests.empty())
+			{
+				m_web->served_files.resize(m_ti->num_files(), false);
+				m_web->served_files.set_bit(m_file_requests.front().file_index);
+			}
 
 			recv_buffer = recv_buffer.subspan(m_body_start);
 
