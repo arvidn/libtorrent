@@ -110,6 +110,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/aux_/merkle.hpp"
 #include "libtorrent/mmap_disk_io.hpp" // for hasher_thread_divisor
 #include "libtorrent/aux_/numeric_cast.hpp"
+#include "libtorrent/aux_/scope_end.hpp"
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/aux_/generate_peer_id.hpp"
 #include "libtorrent/aux_/announce_entry.hpp"
@@ -1644,6 +1645,8 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		// Go through the alternate names in the certificate looking for matching DNS entries
 		auto* gens = static_cast<GENERAL_NAMES*>(
 			X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
+		// X509_get_ext_d2i() returns a decoded copy, owned by the caller
+		auto free_gens = aux::scope_end([gens] { GENERAL_NAMES_free(gens); });
 
 		for (int i = 0; i < sk_GENERAL_NAME_num(gens); ++i)
 		{
