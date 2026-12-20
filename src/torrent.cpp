@@ -4083,9 +4083,6 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				}
 				else
 				{
-					// TODO: the destination string should be base64 decoded and
-					// sha256 hashed to form the destination address and store
-					// that in the i2p_peer object directly
 					torrent_state st = get_peer_list_state();
 					need_peer_list();
 					if (m_peer_list->add_i2p_peer(i.hostname, peer_info::tracker, flags, &st))
@@ -8398,8 +8395,7 @@ namespace {
 			< settings().get_int(settings_pack::connections_limit) || ignore_limit);
 
 		TORRENT_ASSERT(target.address() == peerinfo->address());
-		TORRENT_ASSERT(!m_apply_ip_filter
-			|| !m_ip_filter
+		TORRENT_ASSERT(i2p || !m_apply_ip_filter || !m_ip_filter
 			|| (m_ip_filter->access(peerinfo->address()) & ip_filter::blocked) == 0);
 
 		// this is where we determine if we open a regular TCP connection
@@ -8884,8 +8880,12 @@ namespace {
 
 		m_has_incoming = true;
 
-		if (m_apply_ip_filter
-			&& m_ip_filter
+#if TORRENT_USE_I2P
+		bool const i2p = aux::is_i2p(p->get_socket());
+#else
+		bool const i2p = false;
+#endif
+		if (!i2p && m_apply_ip_filter && m_ip_filter
 			&& m_ip_filter->access(p->remote().address()) & ip_filter::blocked)
 		{
 			if (m_ses.alerts().should_post<peer_blocked_alert>())
@@ -12381,10 +12381,15 @@ namespace {
 		if (port <= 0 || port > 65535)
 			return false;
 
-		if (m_ses.get_port_filter().access(std::uint16_t(port)) & port_filter::blocked)
+#if TORRENT_USE_I2P
+		bool const i2p = p->is_i2p_addr;
+#else
+		bool const i2p = false;
+#endif
+		if (!i2p && m_ses.get_port_filter().access(std::uint16_t(port)) & port_filter::blocked)
 			return false;
 
-		if (settings().get_bool(settings_pack::no_connect_privileged_ports) && port < 1024)
+		if (!i2p && settings().get_bool(settings_pack::no_connect_privileged_ports) && port < 1024)
 			return false;
 
 		need_peer_list();
