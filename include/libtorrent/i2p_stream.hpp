@@ -120,6 +120,20 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 	void set_destination(string_view d) { m_dest = d; }
 	std::string const& destination() const { return m_dest; }
 
+	void close(error_code& ec)
+	{
+		m_closed = true;
+		proxy_base::close(ec);
+	}
+
+#ifndef BOOST_NO_EXCEPTIONS
+	void close()
+	{
+		m_closed = true;
+		proxy_base::close();
+	}
+#endif
+
 	template <class Handler>
 	void async_connect(endpoint_type const&, Handler h)
 	{
@@ -131,6 +145,7 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 		// 2. connect to SAM bridge
 		// 4 send command message (CONNECT/ACCEPT)
 
+		m_closed = false;
 		m_resolver.async_resolve(m_hostname, aux::to_string(m_port).data(), aux::wrap_allocator(
 			[this](error_code const& ec, tcp::resolver::results_type ips, Handler hn) {
 				do_connect(ec, std::move(ips), std::move(hn));
@@ -195,9 +210,18 @@ private:
 		TORRENT_ASSERT(m_magic == 0x1337);
 		if (e || ips.empty())
 		{
-			h(e);
+			// the handler may destroy this stream
 			error_code ec;
 			close(ec);
+			h(e);
+			return;
+		}
+
+		// the resolve may have completed before close() could cancel it,
+		// connecting would open the socket again
+		if (m_closed)
+		{
+			h(boost::asio::error::operation_aborted);
 			return;
 		}
 
@@ -530,6 +554,7 @@ private:
 
 	command_t m_command;
 	state_t m_state;
+	bool m_closed = false;
 };
 
 class TORRENT_EXTRA_EXPORT i2p_connection
