@@ -158,11 +158,15 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 		int const piece_size_v2,
 		int const piece_size,
 		int const num_blocks,
-		bool v1);
+		bool v1,
+		std::uint64_t generation_arg);
 
 	span<cached_block_entry> get_blocks() const;
 
 	piece_location piece;
+	// Assigned on insertion, so a v2 batch can detect a replacement piece
+	// at the same location when it reacquires the cache lock.
+	std::uint64_t generation;
 
 	unique_ptr<cached_block_entry[], int> blocks;
 	// allocated only for v1 torrents (null for v2-only)
@@ -232,12 +236,9 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	// set if this piece requires v1 SHA1 hashing (ph member is allocated).
 	static constexpr cached_piece_flags v1_hashes_flag = 4_bit;
 
-	// set by disk_cache::wait_for_hashing() while it waits on m_flushing_cv
-	// for hashing_flag to clear on this piece; kick_hasher() and hash_piece()
-	// only notify_all() when this is set, to avoid signalling when nobody is
-	// waiting. Safe as a single-owner flag (asserted clear before use)
-	// because wait_for_hashing() only runs from do_job(stop_torrent), and
-	// fences guarantee at most one such job per storage at a time.
+	// A stop_torrent or check_fastresume fence is waiting on m_flushing_cv
+	// for hashing_flag to clear or the last v2 batch to finish. Only one
+	// fence can run per storage at a time.
 	static constexpr cached_piece_flags notify_hashed_flag = 5_bit;
 
 	// set when a block is inserted into this piece and the hasher thread
@@ -431,8 +432,8 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 	//     in the cache and must be read from disk.
 	//
 	// After f() returns hasher_cursor is advanced and buffers that have
-	// already been flushed to disk are freed. If all blocks are flushed, the
-	// piece entry is removed from the cache entirely.
+	// already been flushed to disk are freed. If all blocks are flushed and
+	// no v2 hashes are pending, the piece entry is removed from the cache.
 	// v2 block hashes (when applicable) live in pread_storage's
 	// precomputed_block_hashes; the caller is expected to consult that
 	// directly.
@@ -515,7 +516,8 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 			// a clear_piece is a fence job, and the fence waits for this hash
 			// job
 			TORRENT_ASSERT(piece_iter->clear_piece == nullptr);
-			if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece())
+			if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece()
+				&& piece_iter->v2_pending == 0)
 			{
 				// insert() only fills blocks at or past flushed_cursor, and a
 				// flush only starts on a piece with write jobs, so no thread is
@@ -661,11 +663,8 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 		storage_index_t storage,
 		std::function<void(jobqueue_t, disk_job*)> clear_piece_fun);
 
-	// waits for any hasher thread still mid-kick on a piece belonging to
-	// storage to finish. Only meaningful (and only called) after a
-	// stop_torrent fence job has confirmed num_outstanding_jobs() == 1 for
-	// this storage; see the definition for why that makes a flushing-side
-	// wait unnecessary here, unlike flush_storage() above.
+	// Called by a storage fence after flushing all writes. Cancel unclaimed
+	// work and wait for any active v1 and v2 hashers on this storage.
 	void wait_for_hashing(storage_index_t storage);
 
 	// called when a storage index is removed, so leftover entries cannot
@@ -695,9 +694,10 @@ private:
 
 	void free_piece(cached_piece_entry const& cpe);
 
-	// remove every m_v2_hash_queue entry whose piece matches loc, releasing
-	// the buffers they own. Returns the count removed. Mutex must be held.
-	int drop_v2_queue_entries(piece_location loc);
+	// Drop unclaimed blocks, leaving only in-flight batches in v2_pending.
+	// Returns the count dropped. The mutex must be held and no hasher may be
+	// using the queued buffers.
+	int drop_v2_queue_entries(cached_piece_entry& cpe);
 
 	// this requires the mutex to be locked
 	void clear_piece_impl(cached_piece_entry& cpe, jobqueue_t& aborted);
@@ -745,6 +745,7 @@ private:
 	mutable std::mutex m_mutex;
 	std::condition_variable m_flushing_cv;
 	piece_container m_pieces;
+	std::uint64_t m_next_generation = 0;
 
 	// allocator used for all disk buffers in this cache. Set lazily on the
 	// first insert() call. All blocks share the same allocator.
@@ -802,11 +803,13 @@ void disk_cache::drain_v2_hash_queue(Fun store,
 	for (;;)
 	{
 		batch.clear();
+		std::uint64_t next_generation;
 		{
 			std::unique_lock<std::mutex> l(m_mutex);
 			INVARIANT_CHECK;
 			int const take = std::min(int(m_v2_hash_queue.size()), batch_size);
 			if (take == 0) return;
+			next_generation = m_next_generation;
 			for (int i = 0; i < take; ++i)
 			{
 				batch.push_back(std::move(m_v2_hash_queue.front()));
@@ -843,6 +846,10 @@ void disk_cache::drain_v2_hash_queue(Fun store,
 			for (auto& entry : batch)
 			{
 				auto piece_iter = view.find(entry.piece);
+				// A piece inserted after we took the batch cannot own this
+				// block, even if its storage index and piece number match.
+				if (piece_iter != view.end() && piece_iter->generation >= next_generation)
+					piece_iter = view.end();
 				piece_iters[i++] = piece_iter;
 				if (piece_iter == view.end()) continue;
 				view.modify(piece_iter, [](cached_piece_entry& e) {
@@ -897,10 +904,14 @@ void disk_cache::drain_v2_hash_queue(Fun store,
 			}
 			// post any hash_job parked on the cpe by try_hash_piece's
 			// v2-pending defer branch or wait_for_v2_queue
-			for (auto piece_iter : piece_iters)
+			bool notify_hashed = false;
+			for (int k = 0; k < int(piece_iters.size()); ++k)
 			{
+				auto const piece_iter = piece_iters[k];
 				if (piece_iter == view.end()) continue;
 				if (piece_iter->v2_pending > 0) continue;
+				if (piece_iter->flags & cached_piece_entry::notify_hashed_flag)
+					notify_hashed = true;
 				if (piece_iter->hash_job != nullptr)
 				{
 					disk_job* j = nullptr;
@@ -909,7 +920,26 @@ void disk_cache::drain_v2_hash_queue(Fun store,
 					posted.push_back(j);
 				}
 				finish_parked_clear(view, piece_iter, clear_piece_fun);
+				// Finish eviction deferred by hash_piece() or flush_to_disk()
+				// while v2 hashes were still pending for this piece.
+				if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece()
+					&& bool(piece_iter->flags & cached_piece_entry::piece_hash_returned_flag)
+					&& !(piece_iter->flags
+						& (cached_piece_entry::flushing_flag | cached_piece_entry::hashing_flag))
+					&& piece_iter->num_jobs == 0 && piece_iter->clear_piece == nullptr
+					&& piece_iter->hash_job == nullptr)
+				{
+					for (int m = k + 1; m < int(piece_iters.size()); ++m)
+					{
+						if (piece_iters[m] == piece_iter)
+							piece_iters[m] = view.end();
+					}
+					free_piece(*piece_iter);
+					view.erase(piece_iter);
+				}
 			}
+			if (notify_hashed)
+				m_flushing_cv.notify_all();
 			m_back_pressure.check_buffer_level(buffer_level());
 		}
 	}

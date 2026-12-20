@@ -14,6 +14,7 @@ see LICENSE file.
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
+#include <future>
 #include <optional>
 #include "test.hpp"
 #include "test_utils.hpp"
@@ -723,6 +724,133 @@ TORRENT_TEST(deferred_clear_drain_during_flush_v2)
 TORRENT_TEST(deferred_clear_drain_during_flush_hybrid)
 {
 	test_deferred_clear_drain_during_flush(test_mode::v1 | test_mode::v2);
+}
+
+// A batch that was already hashing when a storage index was reused must
+// not deduct its block from the replacement piece's pending count.
+TORRENT_TEST(v2_drain_reused_storage)
+{
+	cache_fixture f(2, test_mode::v2);
+	f.insert(0_piece, 0);
+	f.flush_storage_for();
+	sha256_hash bh;
+	pread_disk_job hash_job;
+	hash_job.action = job::hash{{}, 0_piece, span<sha256_hash>{&bh, 1}, {}};
+	int stores = 0;
+	f.drain_store_hook = [&] {
+		if (++stores == 1)
+		{
+			TEST_CHECK(f.remove_storage_for().empty());
+			f.insert(0_piece, 0);
+			TEST_EQUAL(f.cache.try_hash_piece(f.loc(0_piece), &hash_job),
+				disk_cache::hash_result::job_queued);
+		}
+		// The old batch must not post the new job before its own block is hashed.
+		TEST_CHECK(f.posted_jobs.empty());
+	};
+	f.kick_hashers();
+	TEST_EQUAL(stores, 2);
+	TEST_EQUAL(f.posted_jobs.size(), 1);
+	if (!f.posted_jobs.empty())
+		TEST_EQUAL(f.posted_jobs.pop_front(), &hash_job);
+
+	// If the old batch underflowed the count, this clear would wait forever.
+	f.flush_storage_for();
+	jobqueue_t aborted;
+	TEST_CHECK(f.cache.try_clear_piece(f.loc(0_piece), nullptr, aborted));
+	TEST_EQUAL(f.alloc.live, 0);
+}
+
+// A storage fence can discard queued hashes once writes are flushed, but
+// it must wait for a batch that can still store hashes on the storage.
+TORRENT_TEST(wait_for_in_flight_v2_hashes)
+{
+	using namespace std::chrono_literals;
+	cache_fixture f(2, test_mode::v1 | test_mode::v2);
+	f.insert(0_piece, 0);
+	std::future<void> fence;
+	f.drain_store_hook = [&] {
+		if (fence.valid())
+			return;
+		// Block 0 is in flight. Block 1 is still in the queue.
+		f.insert(0_piece, 1);
+		f.flush_storage_for();
+		fence =
+			std::async(std::launch::async, [&] { f.cache.wait_for_hashing(storage_index_t{0}); });
+
+		// The queued buffer disappearing shows that the fence has run.
+		auto const deadline = std::chrono::steady_clock::now() + 10s;
+		while (f.cache.size() != 0 && std::chrono::steady_clock::now() < deadline)
+		{
+			if (fence.wait_for(1ms) == std::future_status::ready)
+				break;
+		}
+		TEST_EQUAL(f.cache.size(), 0u);
+		TEST_CHECK(fence.wait_for(10ms) == std::future_status::timeout);
+	};
+	f.kick_hashers();
+	fence.get();
+	TEST_EQUAL(f.v2_hashes.size(), 1u);
+	TEST_CHECK(f.remove_storage_for().empty());
+	TEST_EQUAL(f.alloc.live, 0);
+}
+
+// Completing the piece hash and flushing the last write can happen in
+// either order. Neither may let a clear overtake an in-flight v2 store,
+// and without a clear the drain must finish evicting the piece.
+TORRENT_TEST(clear_after_hash_during_v2_drain)
+{
+	for (bool const flush_first : {false, true})
+	{
+		for (bool const issue_clear : {true, false})
+		{
+			cache_fixture f(2, test_mode::v1 | test_mode::v2);
+			f.insert(0_piece, 0);
+			f.insert(0_piece, 1);
+			pread_disk_job clear;
+			clear.action = job::clear_piece{{}, 0_piece};
+			int stores = 0;
+			f.drain_store_hook = [&] {
+				if (++stores != 1)
+					return;
+				if (flush_first)
+					f.flush_storage_for();
+				pread_disk_job hash_job;
+				hash_job.action = job::hash{{}, 0_piece, {}, {}};
+				auto const result = f.cache.hash_piece(f.loc(0_piece),
+					&hash_job,
+					[](aux::piece_hasher*, std::uint16_t, span<char const*>) {});
+				TEST_CHECK(result == disk_cache::hash_piece_result::completed);
+				if (!flush_first)
+					TEST_EQUAL(f.flush(), 2);
+
+				if (issue_clear)
+				{
+					jobqueue_t aborted;
+					TEST_CHECK(!f.cache.try_clear_piece(f.loc(0_piece), &clear, aborted));
+					TEST_CHECK(aborted.empty());
+				}
+			};
+			f.kick_hashers();
+			TEST_EQUAL(stores, 2);
+			if (issue_clear)
+			{
+				TEST_EQUAL(f.cleared_jobs.size(), 1u);
+				if (!f.cleared_jobs.empty())
+					TEST_EQUAL(f.cleared_jobs.front(), &clear);
+			}
+			else
+			{
+				pread_disk_job probe;
+				probe.action = job::hash{{}, 0_piece, {}, {}};
+				auto const res = f.cache.hash_piece(f.loc(0_piece),
+					&probe,
+					[](aux::piece_hasher*, std::uint16_t, span<char const*>) {});
+				TEST_CHECK(res == disk_cache::hash_piece_result::not_in_cache);
+			}
+			TEST_EQUAL(f.alloc.live, 0);
+		}
+	}
 }
 
 // try_hash_piece's v2-pending defer branch parks the hash_job on the cpe;
