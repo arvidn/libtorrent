@@ -626,6 +626,53 @@ TORRENT_TEST(accept_after_sam_bridge_restart)
 	serve_sam_session(ios, sam, ctrl2);
 	TEST_CHECK(serve_sam_accept(ios, sam, accept2));
 }
+
+// the local endpoint of an incoming i2p connection is our end of the SAM
+// bridge connection, which is not one of the outgoing interfaces
+TORRENT_TEST(incoming_i2p_with_outgoing_interfaces)
+{
+	io_context ios;
+	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
+
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "127.0.0.2:0");
+	pack.set_str(settings_pack::outgoing_interfaces, "127.0.0.2");
+	pack.set_str(settings_pack::i2p_hostname, "127.0.0.1");
+	pack.set_int(settings_pack::i2p_port, sam.local_endpoint().port());
+	lt::session ses(pack);
+
+	tcp::socket ctrl(ios);
+	tcp::socket accept(ios);
+	serve_sam_session(ios, sam, ctrl);
+	TEST_CHECK(serve_sam_accept(ios, sam, accept));
+
+	// incoming connections are rejected unless there's an active torrent
+	add_torrent_params atp = ::create_torrent(nullptr, "temporary", 16 * 1024, 13, false);
+	atp.save_path = ".";
+	atp.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
+	ses.async_add_torrent(std::move(atp));
+	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type, "ses"));
+
+	write_sam_line(accept, "STREAM STATUS RESULT=OK\n");
+	write_sam_line(accept, std::string(512, 'b') + "AAAA\n");
+
+	bool blocked = false;
+	TEST_CHECK(wait_for_alert(
+		ses,
+		"ses",
+		[&](alert const* a) {
+			if (auto const* pb = alert_cast<peer_blocked_alert>(a))
+			{
+				if (pb->reason == peer_blocked_alert::invalid_local_interface)
+					blocked = true;
+				return blocked;
+			}
+			auto const* ic = alert_cast<incoming_connection_alert>(a);
+			return ic && ic->socket_type == socket_type_t::i2p;
+		},
+		seconds(10)));
+	TEST_CHECK(!blocked);
+}
 #else
 TORRENT_TEST(dummy) {}
 #endif
