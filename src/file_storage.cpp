@@ -1537,11 +1537,15 @@ namespace {
 		std::map<std::string, file_index_t> file_map;
 		bool file_map_initialized = false;
 
-		// sorted view of m_paths for is_directory()
+		// sorted view of m_paths for lookups
 		std::vector<char const*> sorted_paths;
 		bool sorted_paths_initialized = false;
 
-		auto is_directory = [&](std::string const& target) -> bool {
+		auto const path_lt = [](char const* a, std::string const& b) {
+			return std::strcmp(a, b.c_str()) < 0;
+		};
+
+		auto const lower_bound_path = [&](std::string const& target) {
 			if (!sorted_paths_initialized)
 			{
 				sorted_paths.reserve(m_paths.size());
@@ -1554,17 +1558,25 @@ namespace {
 				);
 				sorted_paths_initialized = true;
 			}
+			return std::lower_bound(sorted_paths.begin(), sorted_paths.end(), target, path_lt);
+		};
 
-			auto const path_lt = [](char const* a, std::string const& b) {
-				return std::strcmp(a, b.c_str()) < 0;
-			};
+		// returns the entry in m_paths equal to target, or nullptr
+		auto const find_path = [&](std::string const& target) -> char const* {
+			auto const it = lower_bound_path(target);
+			if (it != sorted_paths.end() && std::strcmp(*it, target.c_str()) == 0)
+				return *it;
+			return nullptr;
+		};
 
-			auto it = std::lower_bound(sorted_paths.begin(), sorted_paths.end(), target, path_lt);
-			if (it != sorted_paths.end() && std::strcmp(*it, target.c_str()) == 0) return true;
+		auto const is_directory = [&](std::string const& target) -> bool {
+			auto const it = lower_bound_path(target);
+			if (it != sorted_paths.end() && std::strcmp(*it, target.c_str()) == 0)
+				return true;
 
 			// a separate search is needed: characters such as '.' (0x2E) sort
 			// before '/' (0x2F), so paths like "a.foo" appear between "a" and
-			// "a/" — we can't conclude from `*it` alone.
+			// "a/", we can't conclude from `*it` alone.
 			std::string prefix = target;
 			prefix += TORRENT_SEPARATOR;
 			auto it2 = std::lower_bound(it, sorted_paths.end(), prefix, path_lt);
@@ -1637,11 +1649,10 @@ namespace {
 				std::string target = m_paths[fe.path_index];
 				append_path(target, m_symlinks[fe.symlink_index]);
 				// if it points to a directory, that's OK
-				auto const it = std::find(m_paths.begin(), m_paths.end(), target);
-				if (it != m_paths.end())
+				if (char const* const p = find_path(target))
 				{
-					m_symlinks[fe.symlink_index] = *it;
-					dir_links[internal_file_path(i)] = *it;
+					m_symlinks[fe.symlink_index] = p;
+					dir_links[internal_file_path(i)] = p;
 					continue;
 				}
 
