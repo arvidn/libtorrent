@@ -202,6 +202,11 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	// the number of blocks that have a write job associated with them
 	std::uint16_t num_jobs = 0;
 
+	// number of flushed blocks still holding a buffer for a hash snapshot.
+	// Like the blocks themselves, this is protected by the cache mutex and
+	// is not part of any multi-index key.
+	mutable std::uint16_t retained_blocks = 0;
+
 	// number of this piece's blocks that are either in m_v2_hash_queue or
 	// currently being processed by a drain batch. Decremented by
 	// drain_v2_hash_queue once a batch has stored its hashes on
@@ -505,11 +510,7 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 				for (auto& cbe : piece_iter->get_blocks().subspan(0, piece_iter->flushed_cursor))
 				{
 					if (cbe.has_buf())
-					{
-						to_free.add(cbe.take_buf());
-						TORRENT_ASSERT(m_blocks > 0);
-						--m_blocks;
-					}
+						release_retained(*piece_iter, cbe, to_free);
 				}
 			}
 			// a clear_piece is a fence job, and the fence waits for this hash
@@ -695,6 +696,11 @@ private:
 
 	void free_piece(cached_piece_entry const& cpe);
 
+	void retain_buffer(
+		cached_piece_entry const& piece, cached_block_entry& block, disk_buffer_ref&& buf);
+	void release_retained(
+		cached_piece_entry const& piece, cached_block_entry& block, bulk_free_buffer& to_free);
+
 	// remove every m_v2_hash_queue entry whose piece matches loc, releasing
 	// the buffers they own. Returns the count removed. Mutex must be held.
 	int drop_v2_queue_entries(piece_location loc);
@@ -750,10 +756,10 @@ private:
 	// first insert() call. All blocks share the same allocator.
 	buffer_allocator_interface* m_allocator = nullptr;
 
-	// the number of *dirty* blocks in the cache. i.e. blocks that need to be
-	// flushed to disk. The cache may (briefly) hold more buffers than this
-	// while finishing hashing blocks.
+	// buffers owned by write jobs or retained after a flush
 	int m_blocks = 0;
+	// subset of m_blocks still held by flushed blocks across all pieces
+	int m_retained_blocks = 0;
 
 	// write buffers awaiting cache insertion, including buffers parked behind
 	// storage fences. They are not flushable yet, but still count against
@@ -875,7 +881,7 @@ void disk_cache::drain_v2_hash_queue(Fun store,
 					if ((piece_iter->flags & cached_piece_entry::hashing_flag)
 						&& int(entry.block) >= piece_iter->hasher_cursor && !cbe2.has_buf())
 					{
-						cbe2.write_state = disk_buffer_ref(std::move(entry.buf));
+						retain_buffer(*piece_iter, cbe2, disk_buffer_ref(std::move(entry.buf)));
 						++m_blocks;
 						// flush_piece_impl decremented m_num_unhashed when it
 						// transitioned the cbe to flushed-no-buf (v1/hybrid).
