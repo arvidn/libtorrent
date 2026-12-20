@@ -91,6 +91,13 @@ namespace {
 	{
 		return pb.send_buffer_offset != pending_block::not_in_buffer;
 	}
+
+	// an offset that doesn't fit only makes the request timer start early
+	std::uint32_t send_buffer_offset(int const send_buffer_size)
+	{
+		TORRENT_ASSERT(send_buffer_size >= 0);
+		return std::min(std::uint32_t(send_buffer_size), pending_block::not_in_buffer - 1);
+	}
 }
 
 #if TORRENT_USE_ASSERTS
@@ -2795,8 +2802,27 @@ namespace {
 #endif
 				TORRENT_ASSERT(m_download_queue.front().block == b);
 				m_download_queue.front().not_wanted = true;
+				m_download_queue.front().unsolicited = true;
 			}
 			m_outstanding_bytes += r.length;
+
+			// without the FAST extension, write_cancel() has to assume the
+			// cancel was honored and drop the request, since the peer may
+			// silently never send it. A block cancelled while already in
+			// flight is then indistinguishable from an unsolicited one, so
+			// it's still discarded, but not held against the peer
+			if (!in_req_queue && supports_fast())
+			{
+				// honest peers never send these, but tolerate a few before
+				// disconnecting
+				if (torrent_peer* const tp = peer_info_struct())
+				{
+					int const trust_points = std::max(int(tp->trust_points) - 1, -8);
+					tp->trust_points = trust_points;
+					if (trust_points <= -8)
+						disconnect(errors::invalid_piece, operation_t::bittorrent, peer_error);
+				}
+			}
 		}
 	}
 
@@ -2912,6 +2938,12 @@ namespace {
 			return;
 		}
 
+		piece_block const block_finished(p.piece, p.start / t->block_size());
+		TORRENT_ASSERT(validate_piece_request(p));
+
+		auto const b = std::find_if(
+			m_download_queue.begin(), m_download_queue.end(), aux::has_block(block_finished));
+
 		// if we're already seeding, don't bother,
 		// just ignore it
 		if (t->is_seed())
@@ -2920,13 +2952,14 @@ namespace {
 			TORRENT_ASSERT(m_received_in_piece == p.length);
 			m_received_in_piece = 0;
 #endif
-			if (!m_download_queue.empty())
+			if (b != m_download_queue.end())
 			{
-				m_download_queue.erase(m_download_queue.begin());
+				m_download_queue.erase(b);
 				if (m_download_queue.empty())
 					m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
 			}
 			t->add_redundant_bytes(p.length, aux::waste_reason::piece_seed);
+			check_graceful_pause();
 			return;
 		}
 
@@ -2942,30 +2975,46 @@ namespace {
 			return;
 		}
 
+		// only requested blocks are written. The entry isn't necessarily at
+		// the front, since a plugin's on_piece() may have consumed an earlier
+		// unsolicited block, leaving its entry behind
+		if (b != m_download_queue.end() && b->unsolicited)
+		{
+#if TORRENT_USE_ASSERTS
+			TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
+			m_received_in_piece = 0;
+#endif
+			TORRENT_ASSERT(b->not_wanted);
+			m_download_queue.erase(b);
+			if (m_download_queue.empty())
+				m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
+			t->add_redundant_bytes(p.length, aux::waste_reason::piece_unknown);
+			check_graceful_pause();
+			return;
+		}
+
 		// the check may be hashing this piece, and writing to it would break
 		// the async_hash() contract of disk_interface. Nothing is requested
 		// while checking, so this is a block requested before the metadata
-		// was received, or an unsolicited one
+		// was received
 		if (!t->are_files_checked())
 		{
 #if TORRENT_USE_ASSERTS
 			TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
 			m_received_in_piece = 0;
 #endif
-			piece_block const blk(p.piece, p.start / t->block_size());
-			auto const it =
-				std::find_if(m_download_queue.begin(), m_download_queue.end(), aux::has_block(blk));
-			if (it != m_download_queue.end())
+			if (b != m_download_queue.end())
 			{
 				// a requested block would also be in the piece picker
-				TORRENT_ASSERT(it->not_wanted);
-				if (!it->not_wanted && t->has_picker())
-					t->picker().abort_download(blk, peer_info_struct());
-				m_download_queue.erase(it);
+				TORRENT_ASSERT(b->not_wanted);
+				if (!b->not_wanted && t->has_picker())
+					t->picker().abort_download(block_finished, peer_info_struct());
+				m_download_queue.erase(b);
 				if (m_download_queue.empty())
 					m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
 			}
 			t->add_redundant_bytes(p.length, aux::waste_reason::piece_unknown);
+			check_graceful_pause();
 			return;
 		}
 
@@ -2974,12 +3023,6 @@ namespace {
 		t->need_picker();
 
 		piece_picker& picker = t->picker();
-
-		piece_block block_finished(p.piece, p.start / t->block_size());
-		TORRENT_ASSERT(validate_piece_request(p));
-
-		auto const b = std::find_if(m_download_queue.begin()
-			, m_download_queue.end(), aux::has_block(block_finished));
 
 		if (b == m_download_queue.end())
 		{
@@ -3016,8 +3059,11 @@ namespace {
 		TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
 		m_received_in_piece = 0;
 #endif
-		// if the block we got is already finished, then ignore it
-		if (picker.is_downloaded(block_finished))
+		// if the block we got is already finished, then ignore it. The block
+		// is also dropped if the picker can't track its piece, it would be
+		// written without the picker knowing
+		if (picker.is_downloaded(block_finished)
+			|| !picker.has_download_slot(block_finished.piece_index))
 		{
 			aux::waste_reason const reason = (b->timed_out) ? aux::waste_reason::piece_timed_out
 				: (b->busy)									? aux::waste_reason::piece_end_game
@@ -4202,7 +4248,7 @@ namespace {
 				m_counters.inc_stats_counter(counters::num_peers_down_requests);
 
 			TORRENT_ASSERT(validate_piece_request(r));
-			block.send_buffer_offset = aux::numeric_cast<std::uint32_t>(m_send_buffer.size());
+			block.send_buffer_offset = send_buffer_offset(m_send_buffer.size());
 			m_download_queue.push_back(block);
 			m_outstanding_bytes += r.length;
 #if TORRENT_USE_INVARIANT_CHECKS
@@ -4238,7 +4284,7 @@ namespace {
 					TORRENT_ASSERT(
 						validate_piece_request(t->to_req(block.block, merger.piece_size())));
 
-					block.send_buffer_offset = aux::numeric_cast<std::uint32_t>(m_send_buffer.size());
+					block.send_buffer_offset = send_buffer_offset(m_send_buffer.size());
 					m_download_queue.push_back(block);
 					if (m_queued_time_critical) --m_queued_time_critical;
 

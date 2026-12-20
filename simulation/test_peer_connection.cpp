@@ -22,6 +22,7 @@ see LICENSE file.
 #include "libtorrent/alert_types.hpp"
 #include "libtorrent/disabled_disk_io.hpp"
 #include "libtorrent/aux_/random.hpp"
+#include "libtorrent/aux_/io_bytes.hpp"
 #include "libtorrent/aux_/peer_connection.hpp"
 #include "libtorrent/aux_/torrent.hpp"
 #include "libtorrent/torrent_flags.hpp"
@@ -584,6 +585,133 @@ TORRENT_TEST(piece_while_checking_is_discarded)
 	TEST_CHECK(unwanted_block);
 	TEST_CHECK(unwanted_block_while_checking);
 	TEST_CHECK(!block_finished);
+}
+
+namespace {
+
+// sends block 0 of pieces [0, count) without being asked, and returns whether
+// the peer was disconnected for it
+bool send_unsolicited_blocks(int const count)
+{
+	int unwanted_blocks = 0;
+	bool block_finished = false;
+	bool disconnected = false;
+	test_peer(
+		{},
+		[&](fake_peer& p, int const num_pieces) {
+			TEST_CHECK(count <= num_pieces);
+			// keep the peer choked and uninteresting, so nothing is requested
+			for (int i = 0; i < count; ++i)
+			{
+				std::vector<char> block(8 + lt::default_block_size, '\0');
+				block[3] = char(i);
+				p.send_message(7, block);
+			}
+		},
+		[&](lt::alert const* const a) {
+			if (lt::alert_cast<lt::unwanted_block_alert>(a))
+				++unwanted_blocks;
+			if (lt::alert_cast<lt::block_finished_alert>(a))
+				block_finished = true;
+			if (auto const* const pe = lt::alert_cast<lt::peer_error_alert>(a))
+			{
+				if (pe->error == lt::errors::invalid_piece)
+					disconnected = true;
+			}
+		});
+	TEST_EQUAL(unwanted_blocks, count);
+	TEST_CHECK(!block_finished);
+	return disconnected;
+}
+
+}
+
+// unsolicited blocks are discarded. A peer is tolerated until it has used up
+// its trust points
+TORRENT_TEST(unsolicited_blocks_are_discarded) { TEST_CHECK(!send_unsolicited_blocks(7)); }
+
+TORRENT_TEST(unsolicited_blocks_disconnect) { TEST_CHECK(send_unsolicited_blocks(8)); }
+
+// blocks requested before the torrent became a seed are not unsolicited, even
+// when they arrive out of order
+TORRENT_TEST(requested_blocks_after_seeding_out_of_order)
+{
+	int constexpr blocks_per_piece = 2;
+	lt::add_torrent_params params =
+		::create_test_torrent(2, lt::create_torrent::v1_only, blocks_per_piece);
+	auto const ti = params.ti;
+	lt::sha1_hash const info_hash = ti->info_hash();
+
+	fake_peer* peer = nullptr;
+	lt::torrent_handle h;
+	int requests = 0;
+	bool seeding = false;
+	int unwanted_blocks = 0;
+	bool peer_error = false;
+	run_fake_peer_session(
+		std::move(params),
+		info_hash,
+		[&](fake_peer& p) {
+			peer = &p;
+			p.set_reserved_bits({0, 0, 0, 0, 0, 0, 0, 0x04});
+			// only piece 0, so the peer isn't a seed and stays connected once
+			// we are
+			std::vector<bool> pieces(std::size_t(ti->num_pieces()), false);
+			pieces[0] = true;
+			p.send_bitfield(pieces);
+			p.send_message(1); // unchoke
+		},
+		[&](lt::alert const* a) {
+			if (auto const* const at = lt::alert_cast<lt::add_torrent_alert>(a))
+				h = at->handle;
+			if (auto const* const pl = lt::alert_cast<lt::peer_log_alert>(a))
+			{
+				if (pl->direction == lt::peer_log_alert::outgoing_message
+					&& pl->event_type == lt::peer_log_alert::request
+					&& ++requests == blocks_per_piece)
+				{
+					// become a seed while both blocks of piece 0 are in flight
+					for (lt::piece_index_t const piece : ti->piece_range())
+					{
+						std::vector<char> data(std::size_t(ti->piece_size(piece)));
+						lt::peer_request const r{piece, 0, ti->piece_size(piece)};
+						generate_block(data.data(), r, 0, ti->piece_length(), 0);
+						h.add_piece(piece, data.data());
+					}
+				}
+			}
+			if (auto const* const sc = lt::alert_cast<lt::state_changed_alert>(a))
+			{
+				if (sc->state == lt::torrent_status::seeding && !seeding)
+				{
+					seeding = true;
+					for (int const block : {1, 0})
+					{
+						std::vector<char> msg(8 + lt::default_block_size);
+						lt::peer_request const r{lt::piece_index_t{0},
+							block * lt::default_block_size,
+							lt::default_block_size};
+						char* ptr = msg.data();
+						lt::aux::write_uint32(0, ptr);
+						lt::aux::write_uint32(r.start, ptr);
+						generate_block(msg.data() + 8, r, 0, ti->piece_length(), 0);
+						peer->send_message(7, msg);
+					}
+					peer->flush_send_buffer();
+				}
+			}
+			if (lt::alert_cast<lt::unwanted_block_alert>(a))
+				++unwanted_blocks;
+			if (lt::alert_cast<lt::peer_error_alert>(a))
+				peer_error = true;
+		},
+		test_disk());
+
+	// otherwise the test did not exercise the seed path
+	TEST_EQUAL(requests, blocks_per_piece);
+	TEST_CHECK(seeding);
+	TEST_EQUAL(unwanted_blocks, 0);
+	TEST_CHECK(!peer_error);
 }
 
 // A piece deadline set while the files are being checked must not issue

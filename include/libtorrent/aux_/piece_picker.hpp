@@ -90,7 +90,6 @@ namespace libtorrent::aux {
 		friend void print_pieces(piece_picker const& p);
 
 	public:
-
 		enum
 		{
 			// the number of priority levels
@@ -100,7 +99,10 @@ namespace libtorrent::aux {
 			// max blocks per piece
 			// there are counters in downloading_piece that only have 15 bits to
 			// count blocks per piece, that's restricting this
-			max_blocks_per_piece = (1 << 15) - 1
+			max_blocks_per_piece = (1 << 15) - 1,
+			// downloading_piece::info_idx is 16 bits, with the max value
+			// reserved as invalid. Honest swarms come nowhere near this
+			max_downloading_pieces = (1 << 16) - 1
 		};
 
 		struct block_info
@@ -356,6 +358,14 @@ namespace libtorrent::aux {
 		bool is_downloaded(piece_block block) const;
 		// returns true if the block has been downloaded and written to disk
 		bool is_finished(piece_block block) const;
+
+		// returns false if the piece isn't downloading and there's no room for
+		// another downloading piece. mark_as_downloading(), mark_as_writing()
+		// and mark_as_finished() do nothing for blocks in such pieces
+		bool has_download_slot(piece_index_t const piece) const
+		{
+			return is_downloading(piece) || can_add_download_piece();
+		}
 
 		// marks this piece-block as queued for downloading
 		// options are flags from options_t.
@@ -810,6 +820,15 @@ namespace libtorrent::aux {
 		void update(int priority, prio_index_t elem_index);
 		// shuffles the given piece inside it's priority range
 		void shuffle(int priority, prio_index_t elem_index);
+
+		// ranges are recycled, so the number of downloading pieces can only
+		// grow when the free-list is empty
+		bool can_add_download_piece() const
+		{
+			return !m_free_block_infos.empty()
+				|| m_block_info.size()
+				< std::size_t(max_downloading_pieces) * std::size_t(blocks_per_piece());
+		}
 
 		std::vector<downloading_piece>::iterator add_download_piece(piece_index_t);
 		void erase_download_piece(std::vector<downloading_piece>::iterator i);

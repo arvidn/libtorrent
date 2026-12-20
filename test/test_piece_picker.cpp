@@ -3733,5 +3733,35 @@ TORRENT_TEST(piece_block_exported)
 	TEST_EQUAL(piece_block::invalid.block_index, std::numeric_limits<int>::max());
 }
 
+// opening this many pieces is quadratic with the expensive invariant checks,
+// and with libstdc++ debug iterators, where lower_bound() verifies the range
+// is partitioned
+#if !defined TORRENT_EXPENSIVE_INVARIANT_CHECKS && !defined _GLIBCXX_DEBUG
+TORRENT_TEST(max_downloading_pieces)
+{
+	int constexpr limit = piece_picker::max_downloading_pieces;
+	piece_picker p(std::int64_t(limit + 2) * default_block_size, default_block_size);
+	p.inc_refcount_all(nullptr);
+
+	for (piece_index_t i{0}; i < piece_index_t{limit}; ++i)
+		TEST_CHECK(p.mark_as_downloading(piece_block(i, 0), nullptr));
+	TEST_EQUAL(p.get_download_queue_size(), limit);
+
+	piece_index_t const last{limit};
+	TEST_CHECK(p.has_download_slot(piece_index_t{0}));
+	TEST_CHECK(!p.has_download_slot(last));
+	TEST_CHECK(!p.mark_as_downloading(piece_block(last, 0), nullptr));
+	TEST_CHECK(!p.mark_as_writing(piece_block(last, 0), nullptr));
+	p.mark_as_finished(piece_block(last, 0), nullptr);
+	TEST_CHECK(!p.is_downloading(last));
+	TEST_EQUAL(p.get_download_queue_size(), limit);
+
+	// a slot is freed once a downloading piece is gone
+	p.abort_download(piece_block(piece_index_t{0}, 0), nullptr);
+	TEST_CHECK(p.has_download_slot(last));
+	TEST_CHECK(p.mark_as_downloading(piece_block(last, 0), nullptr));
+}
+#endif
+
 //TODO: 2 test picking with partial pieces and other peers present so that both
 // backup_pieces and backup_pieces2 are used

@@ -1524,7 +1524,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		need_picker();
 
-		if (picker().have_piece(piece))
+		if (picker().have_piece(piece) || !picker().has_download_slot(piece))
 			return;
 
 		peer_request p;
