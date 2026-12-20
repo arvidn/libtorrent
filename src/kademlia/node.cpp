@@ -1014,7 +1014,7 @@ void node::incoming_request(msg const& m, entry& e)
 
 		// pointer and length to the whole entry
 		span<char const> buf = msg_keys[1].data_section();
-		if (buf.size() > 1000 || buf.empty())
+		if (buf.size() > max_item_size || buf.empty())
 		{
 			m_counters.inc_stats_counter(counters::dht_invalid_put);
 			incoming_error(e, "message too big", 205);
@@ -1024,7 +1024,7 @@ void node::incoming_request(msg const& m, entry& e)
 		span<char const> salt;
 		if (msg_keys[6])
 			salt = {msg_keys[6].string_ptr(), msg_keys[6].string_length()};
-		if (salt.size() > 64)
+		if (salt.size() > max_salt_size)
 		{
 			m_counters.inc_stats_counter(counters::dht_invalid_put);
 			incoming_error(e, "salt too big", 207);

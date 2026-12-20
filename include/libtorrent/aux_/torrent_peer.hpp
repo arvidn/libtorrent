@@ -150,7 +150,7 @@ namespace libtorrent::aux {
 		// where this torrent_peer was a participant, we decrease
 		// this value. If it sinks below a threshold, its
 		// considered a bad torrent_peer and will be banned.
-		signed trust_points:4; // [-7, 8]
+		signed trust_points:4; // [-8, 7]
 
 		// a bitmap combining the peer_source flags
 		// from peer_info.

@@ -16,6 +16,7 @@ see LICENSE file.
 
 #ifdef TORRENT_USE_OPENSSL
 #include <openssl/x509v3.h> // for GENERAL_NAME
+#include <openssl/err.h>
 #endif
 
 #ifdef TORRENT_USE_GNUTLS
@@ -24,14 +25,34 @@ see LICENSE file.
 
 namespace libtorrent::aux::ssl {
 
+#if defined TORRENT_USE_OPENSSL
+namespace {
+
+// a single failure may push several errors, the last one is the most
+// specific. The queue is drained so no stale errors are left behind.
+// OpenSSL is not guaranteed to push an error, a failure must never be
+// reported as success.
+error_code last_ssl_error(boost::system::errc::errc_t const fallback)
+{
+	auto const e = ERR_peek_last_error();
+	ERR_clear_error();
+	if (e == 0)
+		return boost::system::errc::make_error_code(fallback);
+	return {int(e), error::get_ssl_category()};
+}
+}
+#endif
+
 void set_trust_certificate(native_context_type nc, string_view pem, error_code &ec)
 {
 #if defined TORRENT_USE_OPENSSL
+	ERR_clear_error();
+
 	// create a new X.509 certificate store
 	X509_STORE* cert_store = X509_STORE_new();
 	if (!cert_store)
 	{
-		ec = error_code(int(ERR_get_error()), error::get_ssl_category());
+		ec = last_ssl_error(boost::system::errc::not_enough_memory);
 		return;
 	}
 
@@ -48,7 +69,7 @@ void set_trust_certificate(native_context_type nc, string_view pem, error_code &
 	if (!cert)
 	{
 		X509_STORE_free(cert_store);
-		ec = error_code(int(ERR_get_error()), error::get_ssl_category());
+		ec = last_ssl_error(boost::system::errc::invalid_argument);
 		return;
 	}
 

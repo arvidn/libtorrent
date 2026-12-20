@@ -162,26 +162,26 @@ void upnp::start()
 
 	error_code ec;
 	open_multicast_socket(m_multicast, ec);
-#ifndef TORRENT_DISABLE_LOGGING
-	if (ec && should_log())
+	if (ec)
 	{
-		log("failed to open multicast socket: \"%s\""
-			, ec.message().c_str());
-		m_disabled = true;
+#ifndef TORRENT_DISABLE_LOGGING
+		if (should_log())
+			log("failed to open multicast socket: \"%s\"", ec.message().c_str());
+#endif
+		disable(ec);
 		return;
 	}
-#endif
 
 	open_unicast_socket(m_unicast, ec);
-#ifndef TORRENT_DISABLE_LOGGING
-	if (ec && should_log())
+	if (ec)
 	{
-		log("failed to open unicast socket: \"%s\""
-			, ec.message().c_str());
-		m_disabled = true;
+#ifndef TORRENT_DISABLE_LOGGING
+		if (should_log())
+			log("failed to open unicast socket: \"%s\"", ec.message().c_str());
+#endif
+		disable(ec);
 		return;
 	}
-#endif
 
 	m_mappings.reserve(2);
 

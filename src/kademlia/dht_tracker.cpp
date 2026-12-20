@@ -373,13 +373,20 @@ namespace libtorrent::dht {
 		TORRENT_ASSERT(it.is_mutable());
 		if (authoritative) --ctx->active_traversals;
 		authoritative = authoritative && ctx->active_traversals == 0;
-		if ((ctx->it.empty() && !it.empty()) || (ctx->it.seq() < it.seq()))
+		// there's one traversal per DHT node, a node that didn't find the item
+		// must not discard what another node found
+		if (!it.empty() && (ctx->it.empty() || ctx->it.seq() < it.seq()))
 		{
 			ctx->it = it;
 			f(it, authoritative);
 		}
 		else if (authoritative)
-			f(it, authoritative);
+		{
+			// the traversal completing last is not necessarily the one that
+			// found the latest version. If none of them found anything, pass
+			// on the empty item, it still has the public key and salt
+			f(ctx->it.empty() ? it : ctx->it, authoritative);
+		}
 	}
 
 	struct put_item_ctx
