@@ -56,6 +56,7 @@ struct sam_state
 	std::map<std::string, sam_session, std::less<>> sessions;
 	std::vector<sam_tunnel> tunnels;
 	std::function<void(asio::ip::address const&)> on_session;
+	std::function<void(std::string_view)> on_lookup;
 
 	sam_session* find_session(std::string_view id);
 	sam_session* find_destination(std::string_view b64);
@@ -140,6 +141,9 @@ struct sam_server
 	// makes ``name`` resolve to a new destination, whose streams are relayed
 	// to ``target``
 	void add_server_tunnel(std::string name, asio::ip::tcp::endpoint target);
+
+	// Observe NAMING LOOKUP commands, including the initial ME request.
+	void on_lookup(std::function<void(std::string_view)> f) { m_state->on_lookup = std::move(f); }
 
 	// called with the client's address when its session issues its first
 	// STREAM ACCEPT. libtorrent does that once its SAM connection is fully

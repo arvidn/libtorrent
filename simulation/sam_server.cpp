@@ -278,6 +278,8 @@ void sam_connection::session_create(std::string_view const id)
 
 void sam_connection::naming_lookup(std::string_view const name)
 {
+	if (m_state->on_lookup)
+		m_state->on_lookup(name);
 	sam_session const* s =
 		(name == "ME"_sv) ? m_state->find_session(m_session_id) : m_state->find_b32(name);
 
