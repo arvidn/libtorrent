@@ -223,6 +223,12 @@ namespace libtorrent::aux {
 			if (p->is_i2p_addr)
 				continue;
 #endif
+#if TORRENT_USE_RTC
+			// we never initiate connections to rtc peers, and the remote port
+			// of a WebRTC connection is not a service port the filter protects
+			if (p->is_rtc_addr)
+				continue;
+#endif
 			if ((filter.access(p->port) & port_filter::blocked) == 0)
 				continue;
 			if (p->connection)
