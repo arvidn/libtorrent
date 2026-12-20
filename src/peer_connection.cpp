@@ -1275,7 +1275,9 @@ namespace {
 		auto t = m_torrent.lock();
 		TORRENT_ASSERT(t);
 
-		TORRENT_ASSERT(t->valid_metadata());
+		// a peer may send a PIECE message before we have the metadata
+		if (!t->valid_metadata())
+			return false;
 		torrent_info const& ti = t->torrent_file();
 
 		if (p.piece < piece_index_t(0) || p.piece >= ti.end_piece() || p.start < 0) return false;
