@@ -2715,6 +2715,7 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 
 	TORRENT_ASSERT(m_bytes_in_flight >= 0);
 	int prev_bytes_in_flight = m_bytes_in_flight;
+	int const prev_outbuf_size = m_outbuf.size();
 
 	m_adv_wnd = ph->wnd_size;
 
@@ -2807,12 +2808,18 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 		extension = next_extension;
 	}
 
-	// this is a valid incoming packet, update the timeout timer
-	// do this after processing sacks/acks as that can effect packet_timeout()
-	m_num_timeouts = 0;
-	m_timeout = receive_time + milliseconds(packet_timeout());
-	UTP_LOGV("%8p: updating timeout to: now + %d\n"
-		, static_cast<void*>(this), packet_timeout());
+	// only restart the retransmit timer if this packet ACKed something, or if
+	// nothing is outstanding. Comparing the size of m_outbuf, rather than
+	// the cumulative ACK, counts packets ACKed by SACK too, which keeps the
+	// timer from firing during fast-retransmit recovery. Do this after
+	// processing sacks/acks as that can affect packet_timeout()
+	if (m_outbuf.empty() || m_outbuf.size() < prev_outbuf_size)
+	{
+		m_num_timeouts = 0;
+		m_timeout = receive_time + milliseconds(packet_timeout());
+		UTP_LOGV("%8p: updating timeout to: now + %d\n"
+			, static_cast<void*>(this), packet_timeout());
+	}
 
 	if (m_duplicate_acks >= dup_ack_limit
 		&& ((m_acked_seq_nr + 1) & ACK_MASK) == m_fast_resend_seq_nr)
