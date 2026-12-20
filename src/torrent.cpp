@@ -4631,7 +4631,7 @@ namespace {
 			p->on_parole = false;
 			int trust_points = p->trust_points;
 			++trust_points;
-			if (trust_points > 8) trust_points = 8;
+			if (trust_points > 7) trust_points = 7;
 			p->trust_points = trust_points;
 			if (p->connection)
 			{
@@ -4840,7 +4840,7 @@ namespace {
 			// allowed failed/passed ratio low.
 			trust_points -= 2;
 			++hashfails;
-			if (trust_points < -7) trust_points = -7;
+			if (trust_points < -8) trust_points = -8;
 			p->trust_points = trust_points;
 			if (hashfails > 255) hashfails = 255;
 			p->hashfails = std::uint8_t(hashfails);
@@ -4849,7 +4849,7 @@ namespace {
 			// or this was the only peer that sent us this piece.
 			// if we have failed more than 3 pieces from this peer,
 			// don't trust it regardless.
-			if (p->trust_points <= -7
+			if (p->trust_points <= -8
 				|| (known_bad_peer && allow_disconnect))
 			{
 				// we don't trust this peer anymore
