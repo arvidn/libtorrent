@@ -4060,9 +4060,13 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			{
 				if (!allow_i2p_peers() || r.i2pconn == nullptr)
 					continue;
-				// this is an i2p name, we need to use the SAM connection
-				// to do the name lookup
-				if (string_ends_with(i.hostname, ".i2p"))
+				// a b32 name encodes the destination hash, so the lookup can
+				// wait until we connect to the peer
+				if (auto const dest_hash = parse_b32_i2p(i.hostname))
+				{
+					add_i2p_peer(*dest_hash, peer_info::tracker, flags);
+				}
+				else if (string_ends_with(i.hostname, ".i2p"))
 				{
 					ADD_OUTSTANDING_ASYNC("torrent::on_i2p_resolve");
 					r.i2pconn->async_name_lookup(i.hostname.c_str(),

@@ -423,6 +423,21 @@ namespace {
 		}
 		return ret;
 	}
+
+	std::optional<sha256_hash> parse_b32_i2p(string_view const hostname)
+	{
+		string_view const suffix = ".b32.i2p"_sv;
+		// 256 bits encode to 52 base32 characters. Longer names under .b32.i2p
+		// are encrypted leasesets, which don't encode the destination hash
+		if (hostname.size() != 52 + suffix.size())
+			return std::nullopt;
+		if (!aux::string_equal_no_case(hostname.substr(52), suffix))
+			return std::nullopt;
+		std::string const decoded = base32decode(hostname.substr(0, 52));
+		if (decoded.size() != std::size_t(sha256_hash::size()))
+			return std::nullopt;
+		return sha256_hash(decoded);
+	}
 #endif // TORRENT_USE_I2P
 
 	std::string base32decode(string_view s)
