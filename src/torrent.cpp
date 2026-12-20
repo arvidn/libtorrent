@@ -2158,8 +2158,10 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		aux::vector<std::string, file_index_t> links;
 #ifndef TORRENT_DISABLE_MUTABLE_TORRENTS
-		if (!m_torrent_file->similar_torrents().empty()
-			|| !m_torrent_file->collections().empty())
+		// SSL torrents don't share files with other torrents
+		if (!is_ssl_torrent()
+			&& (!m_torrent_file->similar_torrents().empty()
+				|| !m_torrent_file->collections().empty()))
 		{
 			resolve_links res(m_torrent_file);
 
@@ -2172,6 +2174,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				// TODO: this could be optimized by looking up which files are
 				// complete and just look at those
 				if (!t->is_seed()) continue;
+				if (t->is_ssl_torrent())
+					continue;
 
 				auto ti = t->get_torrent_file();
 				res.match(*ti, filenames(ti->layout(), t->m_renamed_files), t->save_path());
@@ -2186,6 +2190,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 					// TODO: this could be optimized by looking up which files are
 					// complete and just look at those
 					if (!t->is_seed()) continue;
+					if (t->is_ssl_torrent())
+						continue;
 
 					auto ti = t->get_torrent_file();
 					res.match(*ti, filenames(ti->layout(), t->m_renamed_files), t->save_path());
