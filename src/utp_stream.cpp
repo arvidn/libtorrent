@@ -2796,7 +2796,9 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 			case utp_sack: // selective ACKs
 			{
 				std::uint32_t rtt;
-				std::tie(rtt, acked_bytes) = parse_sack(ph->ack_nr, ptr, len, receive_time);
+				int sack_bytes;
+				std::tie(rtt, sack_bytes) = parse_sack(ph->ack_nr, ptr, len, receive_time);
+				acked_bytes += sack_bytes;
 				min_rtt = std::min(min_rtt, rtt);
 				break;
 			}
