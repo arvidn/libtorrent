@@ -80,6 +80,7 @@ using namespace lt;
 using namespace lt::dht;
 using namespace std::placeholders;
 using namespace std::string_literals;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -4571,6 +4572,40 @@ TORRENT_TEST(rate_limit_accrue_limit)
 			TEST_CHECK(sm.has_quota());
 		}
 	});
+}
+
+TORRENT_TEST(rate_limit_short_pause)
+{
+	aux::session_settings sett;
+	sett.set_int(settings_pack::dht_upload_rate_limit, 8000);
+
+	io_context ios;
+	obs observer;
+	counters cnt;
+	auto dht_storage = dht_default_storage_constructor(sett);
+	dht_state s;
+
+	dht_tracker::send_fun_t const send = [](aux::listen_socket_handle const&
+		, udp::endpoint const&, span<char const>, error_code&, udp_send_flags_t) {};
+
+	dht_tracker dht(&observer, ios, send, sett, cnt, *dht_storage, std::move(s));
+	auto ls = dummy_listen_socket4();
+	aux::listen_socket_handle const handle(ls);
+	dht.new_socket(handle);
+
+	lt::dht::socket_manager& sm = dht;
+	TEST_CHECK(sm.has_quota());
+
+	// use up the whole quota, and another 2 seconds worth
+	entry e;
+	e["a"] = std::string(3 * 8000, 'a');
+	sm.send_packet(handle, e, udp::endpoint(addr4("4.4.4.4"), 4));
+	TEST_CHECK(!sm.has_quota());
+
+	// we should only have accrued quota corresponding to the time that has
+	// passed, not enough to make up for what we sent
+	std::this_thread::sleep_for(500ms);
+	TEST_CHECK(!sm.has_quota());
 }
 
 
