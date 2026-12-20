@@ -15,8 +15,13 @@ see LICENSE file.
 
 #if TORRENT_USE_I2P
 
-#include <list>
-#include <map>
+#include "libtorrent/aux_/disable_warnings_push.hpp"
+#include <boost/multi_index_container.hpp>
+#include <boost/multi_index/member.hpp>
+#include <boost/multi_index/ordered_index.hpp>
+#include <boost/multi_index/sequenced_index.hpp>
+#include "libtorrent/aux_/disable_warnings_pop.hpp"
+
 #include <string>
 #include <vector>
 #include <functional>
@@ -629,7 +634,7 @@ public:
 			});
 			return;
 		}
-		queue_lookup(name, std::move(handler), kind);
+		queue_lookup(n, std::move(handler), kind);
 	}
 
 private:
@@ -755,14 +760,20 @@ private:
 		lookup_kind kind;
 	};
 
-	void queue_lookup(char const* name, name_lookup_handler handler, lookup_kind kind);
+	void queue_lookup(string_view name, name_lookup_handler handler, lookup_kind kind);
 	void next_lookup();
 
+	using lookup_queue = boost::multi_index_container<std::shared_ptr<lookup>,
+		boost::multi_index::indexed_by<boost::multi_index::sequenced<>,
+			boost::multi_index::ordered_unique<
+				boost::multi_index::member<lookup, std::string, &lookup::name>,
+				std::less<>>>>;
+
 	std::shared_ptr<lookup> m_active;
-	std::list<lookup> m_peer_lookups;
-	std::list<lookup> m_tracker_lookups;
+	lookup_queue m_pending;
+	// Trackers precede peers in the sequence, FIFO within each group.
+	lookup_queue::iterator m_first_peer = m_pending.end();
 	bool m_last_was_tracker = false;
-	std::map<std::string, std::list<lookup>::iterator, std::less<>> m_pending;
 
 	enum state_t
 	{

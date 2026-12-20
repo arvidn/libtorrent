@@ -108,16 +108,24 @@ TORRENT_TEST(sam_tracker_priority)
 	};
 	auto const names = lookups([&](i2p_connection& conn) {
 		conn.async_name_lookup("active.i2p", done);
+		conn.async_name_lookup("boundary.i2p", done);
 		conn.async_name_lookup("first.i2p", done);
 		conn.async_name_lookup("second.i2p", done);
 		conn.async_name_lookup("shared.i2p", done);
 		conn.async_name_lookup("shared.i2p", done, kind::tracker);
+		// Promote the first peer too, then join an already-promoted name.
+		conn.async_name_lookup("boundary.i2p", done, kind::tracker);
+		conn.async_name_lookup("shared.i2p", done, kind::tracker);
 		conn.async_name_lookup("tracker.i2p", done, kind::tracker);
 	});
 	TEST_CHECK(names
-		== std::vector<std::string>(
-			{"active.i2p", "shared.i2p", "first.i2p", "tracker.i2p", "second.i2p"}));
-	TEST_EQUAL(completed, 6);
+		== std::vector<std::string>({"active.i2p",
+			"shared.i2p",
+			"first.i2p",
+			"boundary.i2p",
+			"second.i2p",
+			"tracker.i2p"}));
+	TEST_EQUAL(completed, 9);
 }
 
 TORRENT_TEST(close_coalesced_sam_lookups)
