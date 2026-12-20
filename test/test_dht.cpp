@@ -46,6 +46,8 @@ see LICENSE file.
 #include <cstdarg>
 #include <tuple>
 #include <iostream>
+#include <cstring>
+#include <new>
 #include <iomanip>
 #include <cstdio> // for vsnprintf
 
@@ -2925,6 +2927,29 @@ TORRENT_TEST(signing_oversized_salt)
 	span<char const> const salt(max_salt.data(), int(max_salt.size()));
 	signature const sig2 = sign_mutable_item(test_content, salt, sequence_number(1), pk, sk);
 	TEST_EQUAL(verify_mutable_item(test_content, salt, sequence_number(1), pk, sig2), true);
+}
+
+TORRENT_TEST(item_unassigned_signature)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	std::string const salt = "foobar";
+	alignas(item) char storage[sizeof(item)];
+	std::memset(storage, 0xcc, sizeof(storage));
+	item* i = new (storage) item(pk, salt);
+	TEST_CHECK(i->is_mutable());
+	TEST_CHECK(i->empty());
+	TEST_CHECK(i->pk() == pk);
+	TEST_CHECK(i->sig() == signature{});
+	TEST_CHECK(i->seq() == sequence_number(0));
+	i->~item();
+	std::memset(storage, 0xcc, sizeof(storage));
+	i = new (storage) item;
+	TEST_CHECK(!i->is_mutable());
+	TEST_CHECK(i->pk() == public_key{});
+	TEST_CHECK(i->sig() == signature{});
+	i->~item();
 }
 
 // TODO: 2 split this up into smaller test cases

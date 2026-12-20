@@ -528,6 +528,16 @@ TORRENT_TEST(http_parser)
 	// invalid hostname characters
 	TEST_CHECK(!is_valid_tracker_url("http://under_score.example/announce"));
 
+	// test url_has_unencoded_chars
+
+	TEST_CHECK(!url_has_unencoded_chars("http://example.com/a%20b"));
+	TEST_CHECK(url_has_unencoded_chars("http://example.com/a b"));
+	TEST_CHECK(url_has_unencoded_chars("http://example.com/a\rb"));
+	TEST_CHECK(url_has_unencoded_chars("http://example.com/a\nb"));
+	TEST_CHECK(url_has_unencoded_chars("http://example.com/a\x7f"
+									   "b"));
+	TEST_CHECK(url_has_unencoded_chars(string_view("http://example.com/a\0b", 22)));
+
 	// test resolve_redirect_location
 
 	TEST_EQUAL(aux::resolve_redirect_location("http://example.com/a/b", "a")

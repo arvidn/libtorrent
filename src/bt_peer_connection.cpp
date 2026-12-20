@@ -2090,10 +2090,11 @@ namespace {
 
 		// there is supposed to be a remote listen port
 		std::int64_t const listen_port = root.dict_find_int_value("p");
-		if (listen_port > 0 && listen_port <= 65535 && peer_info_struct() != nullptr
-			&& t->update_peer_port(int(listen_port), peer_info_struct(), peer_info::incoming))
+		if (listen_port > 0 && listen_port <= 65535 && peer_info_struct() != nullptr)
 		{
-			received_listen_port();
+			if (t->update_peer_port(int(listen_port), peer_info_struct(), peer_info::incoming))
+				received_listen_port();
+			// a duplicate of another connection's endpoint disconnects this one
 			if (is_disconnecting()) return;
 		}
 
@@ -2110,8 +2111,12 @@ namespace {
 			m_client_version = aux::sanitize_encoding(client_info);
 		}
 
-		int const reqq = int(root.dict_find_int_value("reqq"));
-		if (reqq > 0) max_out_request_queue(reqq);
+		std::int64_t const reqq = root.dict_find_int_value("reqq");
+		if (reqq > 0)
+		{
+			max_out_request_queue(int(std::min(
+				reqq, std::int64_t(m_settings.get_int(settings_pack::max_out_request_queue)))));
+		}
 
 		if (root.dict_find_int_value("upload_only", 0))
 			set_upload_only(true);

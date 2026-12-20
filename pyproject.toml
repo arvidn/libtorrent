@@ -87,6 +87,9 @@ before-all = [
 select = "*-win_amd64"
 
 [tool.cibuildwheel.windows]
+# the extension module is libtorrent/__init__.pyd, so the __init__.py that
+# delvewheel adds (to find its vendored DLLs) is never run
+repair-wheel-command = ""
 test-command = '''bash -c "cd '{project}/bindings/python' && python -m pip install -r test-requirements.txt && python -X dev -m pytest -v --log-level=DEBUG --log-cli-level=DEBUG && python -m mypy --config-file mypy-tox.ini tests"'''
 
 [tool.cibuildwheel.windows.environment]

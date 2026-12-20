@@ -47,7 +47,8 @@ sha256_hash set_trust_certificate(native_context_type nc, string_view pem, error
 			int(pem.size()));
 
 	// parse the certificate into OpenSSL's internal representation
-	X509* cert = PEM_read_bio_X509_AUX(bp, nullptr, nullptr, nullptr);
+	X509* cert =
+		PEM_read_bio_X509_AUX(bp, nullptr, [](char*, int, int, void*) { return -1; }, nullptr);
 	BIO_free(bp);
 
 	if (!cert)
