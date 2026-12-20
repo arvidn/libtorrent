@@ -1464,7 +1464,13 @@ namespace libtorrent::aux {
 		auto const iter = std::lower_bound(m_peers.begin(), m_peers.end()
 			, c->remote().address(), peer_address_compare());
 
-		if (iter != m_peers.end() && (*iter)->address() == c->remote().address())
+		// every i2p peer has the address 0.0.0.0, so only the connection
+		// pointer identifies them
+		if (iter != m_peers.end()
+#if TORRENT_USE_I2P
+			&& !(*iter)->is_i2p_addr
+#endif
+			&& (*iter)->address() == c->remote().address())
 			return true;
 
 		return std::any_of(m_peers.begin(), m_peers.end()
