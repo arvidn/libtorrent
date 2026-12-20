@@ -40,7 +40,7 @@ to de-prioritize pieces only requested from reverse peers; they map to the same 
 as their non-reverse counterparts.
 
 **`downloading_piece`** — one per in-flight piece:
-- `info_idx` (`uint16_t`) — index into `m_block_info`; the slice `[info_idx * blocks_per_piece, (info_idx+1) * blocks_per_piece)` holds the block states for this piece
+- `info_idx` (`uint16_t`) — index into `m_block_info`; the slice `[info_idx * blocks_per_piece, (info_idx+1) * blocks_per_piece)` holds the block states for this piece. This caps the number of downloading pieces (all four categories) at `max_downloading_pieces` (65535); past it, `mark_as_downloading()`/`mark_as_writing()`/`mark_as_finished()` refuse to open new pieces and callers drop the block
 - `finished`, `writing`, `requested` (15 bits each) — block state counters
 - `passed_hash_check` (1 bit) — hash job returned OK (piece may not yet be on disk)
 - `locked` (1 bit) — blocks cannot be picked; set during error recovery, cleared by `restore_piece()`

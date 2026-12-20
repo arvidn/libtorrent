@@ -256,7 +256,7 @@ namespace libtorrent::aux {
 		TORRENT_ASSERT(downloading_iter == m_downloads[download_state].end()
 			|| downloading_iter->index != piece);
 		TORRENT_ASSERT(block_index >= 0);
-		TORRENT_ASSERT(block_index < std::numeric_limits<std::uint16_t>::max());
+		TORRENT_ASSERT(block_index < max_downloading_pieces);
 		ret.info_idx = std::uint16_t(block_index);
 		TORRENT_ASSERT(int(ret.info_idx) * blocks_per_piece()
 			+ blocks_per_piece() <= int(m_block_info.size()));
@@ -3258,6 +3258,9 @@ get_out:
 		piece_pos& p = m_piece_map[block.piece_index];
 		if (p.download_queue() == piece_pos::piece_open)
 		{
+			if (!can_add_download_piece())
+				return false;
+
 			// pad blocks are implicitly finished, there's no reason to start
 			// the piece for one
 			if (p.has_pad && block.block_index >= payload_blocks_in_piece(block.piece_index))
@@ -3424,6 +3427,8 @@ get_out:
 		{
 			// if we already have this piece, just ignore this
 			if (have_piece(block.piece_index)) return false;
+			if (!can_add_download_piece())
+				return false;
 
 			// pad blocks are implicitly finished, there's no reason to start
 			// the piece for one
@@ -3729,6 +3734,8 @@ get_out:
 		{
 			// if we already have this piece, just ignore this
 			if (have_piece(block.piece_index)) return;
+			if (!can_add_download_piece())
+				return;
 
 			// pad blocks are implicitly finished, there's no reason to start
 			// the piece for one
