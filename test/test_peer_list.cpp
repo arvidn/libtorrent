@@ -717,7 +717,7 @@ TORRENT_TEST(ip_filter_disconnect_before_erase)
 	t.m_p = &p;
 
 	add_peer(p, st, ep("11.0.0.1", 4000));
-	torrent_peer* connected = add_peer(p, st, ep("11.0.0.2", 4000));
+	torrent_peer* const connected = add_peer(p, st, ep("11.0.0.2", 4000));
 	TEST_CHECK(t.connect_to_peer(connected));
 
 	auto const con = shared_from_this(connected->connection);
@@ -742,7 +742,7 @@ TORRENT_TEST(port_filter_disconnect_before_erase)
 	t.m_p = &p;
 
 	add_peer(p, st, ep("11.0.0.1", 9010));
-	torrent_peer* connected = add_peer(p, st, ep("11.0.0.2", 9020));
+	torrent_peer* const connected = add_peer(p, st, ep("11.0.0.2", 9020));
 	TEST_CHECK(t.connect_to_peer(connected));
 
 	auto const con = shared_from_this(connected->connection);
@@ -1361,7 +1361,7 @@ TORRENT_TEST(i2p_incoming_resolves_peer)
 	TEST_CHECK(peer != nullptr);
 	TEST_CHECK(peer->dest().empty());
 
-	auto con = std::make_shared<mock_peer_connection>(&t, false, i2p_dest('b'));
+	auto const con = std::make_shared<mock_peer_connection>(&t, false, i2p_dest('b'));
 	con->m_local_i2p_endpoint = i2p_hash('f');
 	TEST_CHECK(p.new_connection(*con, 0, &st));
 

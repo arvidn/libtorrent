@@ -53,12 +53,12 @@ TORRENT_TEST(encrypted_trust_certificate)
 	// the root certificate of an SSL torrent is not trusted. If it claims to be
 	// encrypted, it must be rejected, without OpenSSL prompting for a pass
 	// phrase on the terminal (or stdin)
-	char const pem[] = "-----BEGIN CERTIFICATE-----\n"
-					   "Proc-Type: 4,ENCRYPTED\n"
-					   "DEK-Info: AES-256-CBC,000102030405060708090A0B0C0D0E0F\n"
-					   "\n"
-					   "AAAA\n"
-					   "-----END CERTIFICATE-----\n";
+	string_view const pem = "-----BEGIN CERTIFICATE-----\n"
+							"Proc-Type: 4,ENCRYPTED\n"
+							"DEK-Info: AES-256-CBC,000102030405060708090A0B0C0D0E0F\n"
+							"\n"
+							"AAAA\n"
+							"-----END CERTIFICATE-----\n"_sv;
 
 	aux::ssl::context ctx(aux::ssl::context::tls);
 	error_code ec;
@@ -71,7 +71,14 @@ TORRENT_TEST(encrypted_trust_certificate)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wused-but-marked-unused"
 #endif
+#ifdef TORRENT_USE_WOLFSSL
+	// wolfSSL's ERR_GET_REASON() returns its native (negative) error code,
+	// not the OpenSSL compatible PEM_R_* value
+	TEST_EQUAL(
+		ERR_GET_REASON(static_cast<unsigned long>(ec.value())), WOLFSSL_PEM_R_BAD_PASSWORD_READ_E);
+#else
 	TEST_EQUAL(ERR_GET_REASON(static_cast<unsigned long>(ec.value())), PEM_R_BAD_PASSWORD_READ);
+#endif
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif

@@ -463,7 +463,8 @@ posix_storage::~posix_storage()
 				{
 					ec.file(idx);
 					ec.operation = operation_t::mkdir;
-					return file_pointer{};
+					// f is empty, return the named object on every path to allow NRVO
+					return f;
 				}
 
 				// now that we've created the directories, try again
@@ -480,14 +481,14 @@ posix_storage::~posix_storage()
 					ec.ec.assign(errno, generic_category());
 					ec.file(idx);
 					ec.operation = operation_t::file_open;
-					return file_pointer{};
+					return f;
 				}
 			}
 			else
 			{
 				ec.file(idx);
 				ec.operation = operation_t::file_open;
-				return file_pointer{};
+				return f;
 			}
 		}
 
@@ -498,7 +499,8 @@ posix_storage::~posix_storage()
 				ec.ec.assign(errno, generic_category());
 				ec.file(idx);
 				ec.operation = operation_t::file_seek;
-				return file_pointer{};
+				f = file_pointer{};
+				return f;
 			}
 		}
 
