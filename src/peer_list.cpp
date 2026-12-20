@@ -182,6 +182,10 @@ namespace libtorrent::aux {
 		{
 			if (p == m_locked_peer)
 				continue;
+#if TORRENT_USE_I2P
+			if (p->is_i2p_addr)
+				continue;
+#endif
 			if ((filter.access(p->address()) & ip_filter::blocked) == 0)
 				continue;
 			if (p->connection)
@@ -215,6 +219,10 @@ namespace libtorrent::aux {
 		{
 			if (p == m_locked_peer)
 				continue;
+#if TORRENT_USE_I2P
+			if (p->is_i2p_addr)
+				continue;
+#endif
 			if ((filter.access(p->port) & port_filter::blocked) == 0)
 				continue;
 			if (p->connection)
@@ -1480,7 +1488,7 @@ namespace libtorrent::aux {
 			if (i == m_peers.begin() + 1) prev = m_peers.begin();
 			if (prev != m_peers.end())
 			{
-				TORRENT_ASSERT(!((*i)->address() < (*prev)->address()));
+				TORRENT_ASSERT(!peer_address_compare()(*i, *prev));
 			}
 			torrent_peer const& p = **i;
 			TORRENT_ASSERT(p.in_use);
