@@ -1495,6 +1495,63 @@ TORRENT_TEST(double_connection_win_i2p)
 }
 #endif
 
+#if TORRENT_USE_RTC
+// the port filter must judge an rtc peer by its endpoint, not by a port it was
+// never given
+TORRENT_TEST(port_filter_rtc)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* const rtc = p.add_rtc_peer(ep("10.0.0.1", 6881), peer_info::tracker, {}, &st);
+	torrent_peer* const privileged = add_peer(p, st, ep("10.0.0.2", 80));
+	TEST_CHECK(rtc != nullptr);
+	TEST_CHECK(privileged != nullptr);
+	TEST_EQUAL(p.num_peers(), 2);
+	st.erased.clear();
+
+	// the same rule no_connect_privileged_ports installs
+	port_filter filter;
+	filter.add_rule(0, 1023, port_filter::blocked);
+	std::vector<tcp::endpoint> const banned = p.apply_port_filter(filter, &st);
+
+	TEST_EQUAL(banned.size(), 0);
+	TEST_EQUAL(st.erased.size(), 1);
+	TEST_CHECK(st.erased.size() == 1 && st.erased[0] == privileged);
+	TEST_EQUAL(p.num_peers(), 1);
+	TEST_CHECK(!has_peer(p, ep("10.0.0.2", 80)));
+	TEST_CHECK(p.begin() != p.end() && *p.begin() == rtc);
+}
+
+// a connected rtc peer on an unprivileged port is not disconnected
+TORRENT_TEST(port_filter_rtc_connected)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* const rtc = p.add_rtc_peer(ep("10.0.0.1", 6881), peer_info::tracker, {}, &st);
+	TEST_CHECK(rtc != nullptr);
+	auto con = std::make_shared<mock_peer_connection>(&t, true, ep("10.0.0.1", 6881));
+	p.set_connection(rtc, con.get());
+	con->set_peer_info(rtc);
+	st.erased.clear();
+
+	port_filter filter;
+	filter.add_rule(0, 1023, port_filter::blocked);
+	std::vector<tcp::endpoint> const banned = p.apply_port_filter(filter, &st);
+
+	TEST_EQUAL(banned.size(), 0);
+	TEST_EQUAL(st.erased.size(), 0);
+	TEST_EQUAL(p.num_peers(), 1);
+	TEST_EQUAL(con->was_disconnected(), false);
+	TEST_CHECK(rtc->connection == con.get());
+}
+#endif
+
 // test incoming connection when we are at the list size limit
 TORRENT_TEST(incoming_size_limit)
 {
