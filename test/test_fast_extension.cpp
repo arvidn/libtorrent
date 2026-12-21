@@ -32,6 +32,7 @@ see LICENSE file.
 #include "libtorrent/aux_/torrent_peer.hpp"
 #include "libtorrent/aux_/session_impl.hpp"
 
+#include <array>
 #include <cstring>
 #include <functional>
 #include <future>
@@ -1575,8 +1576,8 @@ TORRENT_TEST(invalid_request_length_overflow)
 	TEST_CHECK(rejected);
 }
 
-// an unsolicited PIECE message before we have the metadata used to trip an
-// assert. The peer must be disconnected instead
+// an unsolicited PIECE message before we have the metadata must disconnect
+// the peer
 TORRENT_TEST(piece_before_metadata)
 {
 	using namespace lt::aux;
@@ -1587,8 +1588,8 @@ TORRENT_TEST(piece_before_metadata)
 	tcp::socket s(ios);
 	setup_peer(s, ios, ih, ses, true, true);
 
-	char recv_buffer[1000];
-	do_handshake(s, ih, recv_buffer);
+	std::array<char, 1000> recv_buffer;
+	do_handshake(s, ih, recv_buffer.data());
 	print_session_log(*ses);
 
 	int const block_size = 0x4000;
