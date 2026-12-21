@@ -206,6 +206,10 @@ namespace libtorrent::aux {
 		{
 			if (p == m_locked_peer)
 				continue;
+#if TORRENT_USE_I2P
+			if (p->address_type() == peer_address_type::i2p)
+				continue;
+#endif
 			if ((filter.access(p->address()) & ip_filter::blocked) == 0)
 				continue;
 			if (p->connection)
@@ -239,6 +243,16 @@ namespace libtorrent::aux {
 		{
 			if (p == m_locked_peer)
 				continue;
+#if TORRENT_USE_I2P
+			if (p->address_type() == peer_address_type::i2p)
+				continue;
+#endif
+#if TORRENT_USE_RTC
+			// we never initiate connections to rtc peers, and the remote port
+			// of a WebRTC connection is not a service port the filter protects
+			if (p->address_type() == peer_address_type::rtc)
+				continue;
+#endif
 			if ((filter.access(p->port) & port_filter::blocked) == 0)
 				continue;
 			if (p->connection)
@@ -1561,7 +1575,13 @@ namespace libtorrent::aux {
 		auto const iter = std::lower_bound(m_peers.begin(), m_peers.end()
 			, c->remote().address(), peer_address_compare());
 
-		if (iter != m_peers.end() && (*iter)->address() == c->remote().address())
+		// every i2p peer has the address 0.0.0.0, so only the connection
+		// pointer identifies them
+		if (iter != m_peers.end()
+#if TORRENT_USE_I2P
+			&& (*iter)->address_type() != peer_address_type::i2p
+#endif
+			&& (*iter)->address() == c->remote().address())
 			return true;
 
 		return std::any_of(m_peers.begin(), m_peers.end()
@@ -1591,7 +1611,7 @@ namespace libtorrent::aux {
 			if (i == m_peers.begin() + 1) prev = m_peers.begin();
 			if (prev != m_peers.end())
 			{
-				TORRENT_ASSERT(!((*i)->address() < (*prev)->address()));
+				TORRENT_ASSERT(!peer_address_compare()(*i, *prev));
 			}
 			torrent_peer const& p = **i;
 			TORRENT_ASSERT(p.in_use);

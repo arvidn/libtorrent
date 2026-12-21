@@ -43,6 +43,19 @@ namespace st
 	constexpr similar_test_t seed_extra = 6_bit;
 	// files only in the second torrent, before the shared ones
 	constexpr similar_test_t our_extra = 7_bit;
+	// the first torrent is an SSL torrent
+	constexpr similar_test_t seed_ssl = 8_bit;
+	// the second torrent is an SSL torrent
+	constexpr similar_test_t our_ssl = 9_bit;
+	}
+
+	void set_ssl_root_cert(lt::create_torrent& t)
+	{
+		std::vector<char> cert;
+		lt::error_code ec;
+		load_file(lt::combine_path("..", lt::combine_path("ssl", "root_ca_cert.pem")), cert, ec);
+		TEST_CHECK(!ec);
+		t.set_root_cert({cert.data(), cert.size()});
 	}
 
 	// these sort before "A" and "B", so they shift the shared files' indices even
@@ -103,6 +116,8 @@ std::array<bool, 2> test(
 		lt::set_piece_hashes(t, ".");
 		if (sflags & st::collection)
 			t.add_collection("test collection");
+		if (sflags & st::seed_ssl)
+			set_ssl_root_cert(t);
 		return lt::load_torrent_buffer(lt::bencode(t.generate())).ti;
 	}();
 
@@ -145,6 +160,8 @@ std::array<bool, 2> test(
 			t.add_collection("test collection");
 		else
 			t.add_similar_torrent(t1->info_hash());
+		if (sflags & st::our_ssl)
+			set_ssl_root_cert(t);
 		return lt::load_torrent_buffer(lt::bencode(t.generate())).ti;
 	}();
 
@@ -405,4 +422,34 @@ TORRENT_TEST(shared_files_hybrid_our_extra)
 TORRENT_TEST(shared_files_hybrid_both_extra)
 {
 	TEST_CHECK(test(st::seed_extra | st::our_extra, {}, {}) == bools({true, true}));
+}
+
+// SSL torrents don't share files with torrents outside their trust domain
+TORRENT_TEST(shared_files_ssl_seed)
+{
+	TEST_CHECK(test(st::seed_ssl, v1 | canon, v1 | canon) == bools({false, false}));
+	TEST_CHECK(
+		test(st::seed_ssl | st::collection, v1 | canon, v1 | canon) == bools({false, false}));
+	TEST_CHECK(test(st::seed_ssl | st::magnet, v2, v2) == bools({false, false}));
+	TEST_CHECK(test(st::seed_ssl, {}, {}) == bools({false, false}));
+}
+
+TORRENT_TEST(shared_files_ssl_ours)
+{
+	TEST_CHECK(test(st::our_ssl, v1 | canon, v1 | canon) == bools({false, false}));
+	TEST_CHECK(test(st::our_ssl | st::collection, v2, v2) == bools({false, false}));
+}
+
+// both torrents have the same root certificate, i.e. the same trust domain.
+// Without SSL support the certificate can't be verified, so neither torrent
+// shares files
+TORRENT_TEST(shared_files_ssl_both)
+{
+#ifdef TORRENT_SSL_PEERS
+	bool const shared = true;
+#else
+	bool const shared = false;
+#endif
+	TEST_CHECK(test(st::seed_ssl | st::our_ssl, v1 | canon, v1 | canon) == bools({shared, shared}));
+	TEST_CHECK(test(st::seed_ssl | st::our_ssl, v2, v2) == bools({shared, shared}));
 }

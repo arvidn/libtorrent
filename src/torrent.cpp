@@ -3930,9 +3930,13 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			{
 				if (!allow_i2p_peers() || r.i2pconn == nullptr)
 					continue;
-				// this is an i2p name, we need to use the SAM connection
-				// to do the name lookup
-				if (string_ends_with_no_case(i.hostname, ".i2p"_sv))
+				// a b32 name encodes the destination hash, so the lookup can
+				// wait until we connect to the peer
+				if (auto const dest_hash = parse_b32_i2p(i.hostname))
+				{
+					add_i2p_peer(*dest_hash, peer_info::tracker, flags);
+				}
+				else if (string_ends_with_no_case(i.hostname, ".i2p"_sv))
 				{
 					ADD_OUTSTANDING_ASYNC("torrent::on_i2p_resolve");
 					r.i2pconn->async_name_lookup(i.hostname.c_str(),
@@ -8264,7 +8268,7 @@ namespace {
 			< settings().get_int(settings_pack::connections_limit) || ignore_limit);
 
 		TORRENT_ASSERT(target.address() == peerinfo->address());
-		TORRENT_ASSERT(!(m_flags & torrent_flags::apply_ip_filter) || !m_ip_filter
+		TORRENT_ASSERT(i2p || !(m_flags & torrent_flags::apply_ip_filter) || !m_ip_filter
 			|| (m_ip_filter->access(peerinfo->address()) & ip_filter::blocked) == 0);
 
 		// this is where we determine if we open a regular TCP connection
@@ -8766,7 +8770,12 @@ namespace {
 
 		m_flags |= torrent_internal_flags::has_incoming;
 
-		if ((m_flags & torrent_flags::apply_ip_filter) && m_ip_filter
+#if TORRENT_USE_I2P
+		bool const i2p = aux::is_i2p(p->get_socket());
+#else
+		bool const i2p = false;
+#endif
+		if (!i2p && (m_flags & torrent_flags::apply_ip_filter) && m_ip_filter
 			&& m_ip_filter->access(p->remote().address()) & ip_filter::blocked)
 		{
 			if (m_ses.alerts().should_post<peer_blocked_alert>())
@@ -12103,10 +12112,15 @@ namespace {
 		if (port <= 0 || port > 65535)
 			return false;
 
-		if (m_ses.get_port_filter().access(std::uint16_t(port)) & port_filter::blocked)
+#if TORRENT_USE_I2P
+		bool const i2p = p->address_type() == peer_address_type::i2p;
+#else
+		bool const i2p = false;
+#endif
+		if (!i2p && m_ses.get_port_filter().access(std::uint16_t(port)) & port_filter::blocked)
 			return false;
 
-		if (settings().get_bool(settings_pack::no_connect_privileged_ports) && port < 1024)
+		if (!i2p && settings().get_bool(settings_pack::no_connect_privileged_ports) && port < 1024)
 			return false;
 
 		need_peer_list();

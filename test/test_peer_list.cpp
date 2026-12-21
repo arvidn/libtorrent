@@ -1347,6 +1347,98 @@ TORRENT_TEST(i2p_skip_unresolved)
 	TEST_CHECK(p.connect_one_peer(0, &st) == unresolved);
 }
 
+// i2p peers have no IP address or port, an IP filter must not apply to them
+TORRENT_TEST(ip_filter_i2p)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	add_i2p_peer(p, st, i2p_dest('b'));
+	p.add_i2p_peer(i2p_hash('c'), peer_info::tracker, {}, &st);
+	torrent_peer* const blocked = add_peer(p, st, ep("10.0.0.1", 4000));
+	torrent_peer* const allowed = add_peer(p, st, ep("11.0.0.1", 4000));
+	TEST_CHECK(blocked != nullptr);
+	TEST_CHECK(allowed != nullptr);
+	TEST_EQUAL(p.num_peers(), 4);
+	st.erased.clear();
+
+	// 0.0.0.0 is the address() of i2p peers
+	ip_filter filter;
+	filter.add_rule(addr4("0.0.0.0"), addr4("0.255.255.255"), ip_filter::blocked);
+	filter.add_rule(addr4("10.0.0.0"), addr4("10.255.255.255"), ip_filter::blocked);
+	std::vector<address> const banned = p.apply_ip_filter(filter, &st);
+
+	TEST_EQUAL(banned.size(), 0);
+	TEST_EQUAL(st.erased.size(), 1);
+	TEST_CHECK(st.erased.size() == 1 && st.erased[0] == blocked);
+	TEST_EQUAL(p.num_peers(), 3);
+	TEST_EQUAL(p.num_connect_candidates(), 3);
+	TEST_CHECK(!has_peer(p, ep("10.0.0.1", 4000)));
+	TEST_CHECK(has_peer(p, ep("11.0.0.1", 4000)));
+	TEST_CHECK(p.find_i2p_peer(i2p_hash('b')) != nullptr);
+	TEST_CHECK(p.find_i2p_peer(i2p_hash('c')) != nullptr);
+}
+
+TORRENT_TEST(port_filter_i2p)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	add_i2p_peer(p, st, i2p_dest('b'));
+	p.add_i2p_peer(i2p_hash('c'), peer_info::tracker, {}, &st);
+	torrent_peer* const blocked = add_peer(p, st, ep("10.0.0.1", 80));
+	torrent_peer* const allowed = add_peer(p, st, ep("11.0.0.1", 4000));
+	TEST_CHECK(blocked != nullptr);
+	TEST_CHECK(allowed != nullptr);
+	TEST_EQUAL(p.num_peers(), 4);
+	st.erased.clear();
+
+	// the same rule no_connect_privileged_ports installs
+	port_filter filter;
+	filter.add_rule(0, 1023, port_filter::blocked);
+	std::vector<tcp::endpoint> const banned = p.apply_port_filter(filter, &st);
+
+	TEST_EQUAL(banned.size(), 0);
+	TEST_EQUAL(st.erased.size(), 1);
+	TEST_CHECK(st.erased.size() == 1 && st.erased[0] == blocked);
+	TEST_EQUAL(p.num_peers(), 3);
+	TEST_EQUAL(p.num_connect_candidates(), 3);
+	TEST_CHECK(!has_peer(p, ep("10.0.0.1", 80)));
+	TEST_CHECK(has_peer(p, ep("11.0.0.1", 4000)));
+	TEST_CHECK(p.find_i2p_peer(i2p_hash('b')) != nullptr);
+	TEST_CHECK(p.find_i2p_peer(i2p_hash('c')) != nullptr);
+}
+
+// in mixed mode the list holds both IP and i2p peers. i2p peers sort after
+// all IP peers, even though their address() is 0.0.0.0
+TORRENT_TEST(mixed_ip_and_i2p_peers)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* const ip_peer = add_peer(p, st, ep("10.0.0.1", 4000));
+	torrent_peer* const i2p_peer = add_i2p_peer(p, st, i2p_dest('b'));
+	torrent_peer* const unresolved = p.add_i2p_peer(i2p_hash('c'), peer_info::tracker, {}, &st);
+	torrent_peer* const ip_peer2 = add_peer(p, st, ep("11.0.0.1", 4000));
+	TEST_CHECK(ip_peer != nullptr);
+	TEST_CHECK(i2p_peer != nullptr);
+	TEST_CHECK(unresolved != nullptr);
+	TEST_CHECK(ip_peer2 != nullptr);
+	TEST_EQUAL(p.num_peers(), 4);
+	TEST_EQUAL(p.num_connect_candidates(), 4);
+
+	TEST_CHECK(has_peer(p, ep("10.0.0.1", 4000)));
+	TEST_CHECK(has_peer(p, ep("11.0.0.1", 4000)));
+	TEST_CHECK(p.find_i2p_peer(i2p_hash('b')) == i2p_peer);
+	TEST_CHECK(p.find_i2p_peer(i2p_hash('c')) == unresolved);
+}
+
 // an incoming connection tells us the destination of a peer we only knew by
 // its hash
 TORRENT_TEST(i2p_incoming_resolves_peer)
@@ -1518,6 +1610,63 @@ TORRENT_TEST(double_connection_i2p_symmetric)
 	// a's outgoing connection is b's incoming one. If a keeps its outgoing
 	// connection, b must close its outgoing one
 	TEST_CHECK(closes_outgoing(a, b) != closes_outgoing(b, a));
+}
+#endif
+
+#if TORRENT_USE_RTC
+// the port filter must judge an rtc peer by its endpoint, not by a port it was
+// never given
+TORRENT_TEST(port_filter_rtc)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* const rtc = p.add_rtc_peer(ep("10.0.0.1", 6881), peer_info::tracker, {}, &st);
+	torrent_peer* const privileged = add_peer(p, st, ep("10.0.0.2", 80));
+	TEST_CHECK(rtc != nullptr);
+	TEST_CHECK(privileged != nullptr);
+	TEST_EQUAL(p.num_peers(), 2);
+	st.erased.clear();
+
+	// the same rule no_connect_privileged_ports installs
+	port_filter filter;
+	filter.add_rule(0, 1023, port_filter::blocked);
+	std::vector<tcp::endpoint> const banned = p.apply_port_filter(filter, &st);
+
+	TEST_EQUAL(banned.size(), 0);
+	TEST_EQUAL(st.erased.size(), 1);
+	TEST_CHECK(st.erased.size() == 1 && st.erased[0] == privileged);
+	TEST_EQUAL(p.num_peers(), 1);
+	TEST_CHECK(!has_peer(p, ep("10.0.0.2", 80)));
+	TEST_CHECK(p.begin() != p.end() && *p.begin() == rtc);
+}
+
+// a connected rtc peer on an unprivileged port is not disconnected
+TORRENT_TEST(port_filter_rtc_connected)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* const rtc = p.add_rtc_peer(ep("10.0.0.1", 6881), peer_info::tracker, {}, &st);
+	TEST_CHECK(rtc != nullptr);
+	auto con = std::make_shared<mock_peer_connection>(&t, true, ep("10.0.0.1", 6881));
+	p.set_connection(rtc, con.get());
+	con->set_peer_info(rtc);
+	st.erased.clear();
+
+	port_filter filter;
+	filter.add_rule(0, 1023, port_filter::blocked);
+	std::vector<tcp::endpoint> const banned = p.apply_port_filter(filter, &st);
+
+	TEST_EQUAL(banned.size(), 0);
+	TEST_EQUAL(st.erased.size(), 0);
+	TEST_EQUAL(p.num_peers(), 1);
+	TEST_EQUAL(con->was_disconnected(), false);
+	TEST_CHECK(rtc->connection == con.get());
 }
 #endif
 

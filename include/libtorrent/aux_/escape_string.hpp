@@ -19,7 +19,9 @@ see LICENSE file.
 #include "libtorrent/flags.hpp"
 #if TORRENT_USE_I2P
 #include <vector>
+#include <optional>
 #include "libtorrent/span.hpp"
+#include "libtorrent/sha1_hash.hpp"
 #endif
 
 namespace libtorrent {
@@ -54,6 +56,9 @@ namespace libtorrent {
 	// decodes a base64 destination. Returns an empty vector if it's invalid or
 	// larger than 1024 bytes
 	TORRENT_EXTRA_EXPORT std::vector<char> decode_i2p_destination(string_view dest);
+	// if hostname is a <52 base32 characters>.b32.i2p address, returns the
+	// destination hash it encodes
+	TORRENT_EXTRA_EXPORT std::optional<sha256_hash> parse_b32_i2p(string_view hostname);
 #endif
 	TORRENT_EXTRA_EXPORT std::string base32decode(string_view s);
 

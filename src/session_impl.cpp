@@ -3272,11 +3272,15 @@ retry:
 		if (!is_local(endp.address()))
 			m_stats_counters.set_value(counters::has_incoming_connections, 1);
 
-		// this filter is ignored if a single torrent
-		// is set to ignore the filter, since this peer might be
-		// for that torrent
-		if (m_stats_counters[counters::non_filter_torrents] == 0
-			&& m_ip_filter
+#if TORRENT_USE_I2P
+		bool const i2p = is_i2p(s);
+#else
+		bool const i2p = false;
+#endif
+		// i2p peers have no IP address to filter on. This filter is also
+		// ignored if a single torrent is set to ignore the filter, since this
+		// peer might be for that torrent
+		if (!i2p && m_stats_counters[counters::non_filter_torrents] == 0 && m_ip_filter
 			&& (m_ip_filter->access(endp.address()) & ip_filter::blocked))
 		{
 #ifndef TORRENT_DISABLE_LOGGING

@@ -71,12 +71,9 @@ TORRENT_TEST(encrypted_trust_certificate)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wused-but-marked-unused"
 #endif
-#ifdef TORRENT_USE_WOLFSSL
-	// wolfSSL's ERR_GET_REASON() returns its native (negative) error code,
-	// not the OpenSSL compatible PEM_R_* value
-	TEST_EQUAL(
-		ERR_GET_REASON(static_cast<unsigned long>(ec.value())), WOLFSSL_PEM_R_BAD_PASSWORD_READ_E);
-#else
+#ifndef TORRENT_USE_WOLFSSL
+	// wolfSSL pushes the generic return code of the password callback after
+	// the specific error, so the last error doesn't identify the cause
 	TEST_EQUAL(ERR_GET_REASON(static_cast<unsigned long>(ec.value())), PEM_R_BAD_PASSWORD_READ);
 #endif
 #ifdef __clang__

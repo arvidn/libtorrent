@@ -1449,6 +1449,47 @@ TORRENT_TEST(invalid_request_length_overflow)
 	TEST_CHECK(rejected);
 }
 
+// an unsolicited PIECE message before we have the metadata used to trip an
+// assert. The peer must be disconnected instead
+TORRENT_TEST(piece_before_metadata)
+{
+	using namespace lt::aux;
+
+	info_hash_t ih;
+	std::shared_ptr<lt::session> ses;
+	io_context ios;
+	tcp::socket s(ios);
+	setup_peer(s, ios, ih, ses, true, true);
+
+	char recv_buffer[1000];
+	do_handshake(s, ih, recv_buffer);
+	print_session_log(*ses);
+
+	int const block_size = 0x4000;
+	std::vector<char> msg(std::size_t(4 + 9 + block_size), 0);
+	char* ptr = msg.data();
+	write_uint32(9 + block_size, ptr);
+	write_uint8(7, ptr); // piece
+	write_uint32(0, ptr);
+	write_uint32(0, ptr);
+	log("==> piece 0 (0,%d)", block_size);
+	error_code ec;
+	boost::asio::write(s, boost::asio::buffer(msg), boost::asio::transfer_all(), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+
+	// drain until the session closes the connection
+	for (;;)
+	{
+		boost::asio::read(
+			s, boost::asio::buffer(recv_buffer), boost::asio::transfer_at_least(1), ec);
+		if (ec)
+			break;
+	}
+	print_session_log(*ses);
+	TEST_EQUAL(ec, boost::asio::error::eof);
+}
+
 namespace {
 
 void have_all_test(bool const incoming)
