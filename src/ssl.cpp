@@ -51,13 +51,14 @@ namespace ssl {
 #if defined TORRENT_USE_OPENSSL
 namespace {
 
-	// a single failure may push several errors, the last one is the most
-	// specific. The queue is drained so no stale errors are left behind.
-	// OpenSSL is not guaranteed to push an error, a failure must never be
-	// reported as success.
-	error_code last_ssl_error(boost::system::errc::errc_t const fallback)
+	// a single failure may push several errors. The oldest is the most
+	// specific, wolfSSL pushes the failing function's generic return code
+	// after it. Callers clear the queue before the operation, so the oldest
+	// error isn't stale. OpenSSL is not guaranteed to push an error, a
+	// failure must never be reported as success.
+	error_code ssl_error_or(boost::system::errc::errc_t const fallback)
 	{
-		auto const e = ERR_peek_last_error();
+		auto const e = ERR_get_error();
 		ERR_clear_error();
 		if (e == 0) return boost::system::errc::make_error_code(fallback);
 		return error_code(int(e), error::get_ssl_category());
@@ -74,7 +75,7 @@ void set_trust_certificate(native_context_type nc, string_view pem, error_code &
 	X509_STORE* cert_store = X509_STORE_new();
 	if (!cert_store)
 	{
-		ec = last_ssl_error(boost::system::errc::not_enough_memory);
+		ec = ssl_error_or(boost::system::errc::not_enough_memory);
 		return;
 	}
 
@@ -90,7 +91,7 @@ void set_trust_certificate(native_context_type nc, string_view pem, error_code &
 	if (!cert)
 	{
 		X509_STORE_free(cert_store);
-		ec = last_ssl_error(boost::system::errc::invalid_argument);
+		ec = ssl_error_or(boost::system::errc::invalid_argument);
 		return;
 	}
 
