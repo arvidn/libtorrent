@@ -1477,8 +1477,13 @@ namespace libtorrent::aux {
 			, [c](torrent_peer const* p)
 			{
 				TORRENT_ASSERT(p->in_use);
-				return p->connection == c
-					|| (p->ip() == c->remote() && p->connectable);
+				if (p->connection == c)
+					return true;
+#if TORRENT_USE_I2P
+				if (p->is_i2p_addr)
+					return false;
+#endif
+				return p->ip() == c->remote() && p->connectable;
 			});
 	}
 #endif
