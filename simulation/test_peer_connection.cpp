@@ -11,6 +11,8 @@ see LICENSE file.
 #include <functional>
 #include <limits>
 #include <string>
+#include <string_view>
+#include <memory>
 #include <vector>
 
 #include "libtorrent/session.hpp"
@@ -404,7 +406,7 @@ void send_metadata(fake_peer& p, std::vector<char> const& metadata)
 }
 
 // a single-file, single-piece torrent, either v1-only or genuinely hybrid
-built_torrent build_torrent(bool const hybrid)
+lt::add_torrent_params build_torrent_params(bool const hybrid)
 {
 	std::vector<lt::create_file_entry> fs;
 	fs.emplace_back("test-torrent/file.txt", 16 * 1024);
@@ -422,8 +424,10 @@ built_torrent build_torrent(bool const hybrid)
 
 	std::vector<char> buf;
 	lt::bencode(std::back_inserter(buf), t.generate());
-	return from_params(lt::load_torrent_buffer(buf));
+	return lt::load_torrent_buffer(buf);
 }
+
+built_torrent build_torrent(bool const hybrid) { return from_params(build_torrent_params(hybrid)); }
 
 // BEP 78 hash_request / hashes / hash_reject payload: a 32-byte file root
 // followed by 4 big-endian int32 fields (base, index, count,
@@ -713,3 +717,111 @@ TORRENT_TEST(download_queue_time)
 	sim.run();
 	TEST_CHECK(checked);
 }
+
+namespace {
+
+using namespace std::literals::string_view_literals;
+
+// accepts any number of connections, records the info-hash of each
+// plaintext handshake (all zeros for an encrypted one) and closes it, like a
+// peer that doesn't know the info-hash it was given
+struct handshake_recorder
+{
+	handshake_recorder(sim::simulation& sim, char const* ip)
+		: m_ioc(sim, lt::make_address(ip))
+	{
+		lt::error_code ec;
+		m_acceptor.open(asio::ip::tcp::v4(), ec);
+		TEST_CHECK(!ec);
+		m_acceptor.bind(asio::ip::tcp::endpoint(asio::ip::address_v4::any(), 6881), ec);
+		TEST_CHECK(!ec);
+		m_acceptor.listen(10, ec);
+		TEST_CHECK(!ec);
+		accept();
+	}
+
+	void close() { m_acceptor.close(); }
+
+	std::vector<lt::sha1_hash> attempts;
+
+private:
+	void accept()
+	{
+		auto const s = std::make_shared<asio::ip::tcp::socket>(m_ioc);
+		m_acceptor.async_accept(*s, [this, s](lt::error_code const& ec) {
+			if (ec)
+				return;
+			auto const buf = std::make_shared<std::array<char, 68>>();
+			asio::async_read(
+				*s, asio::buffer(*buf), [this, s, buf](lt::error_code const& e, std::size_t) {
+					if (e)
+						return;
+					bool const plaintext = std::string_view(buf->data(), 20)
+						== "\x13"
+						   "BitTorrent protocol"sv;
+					attempts.push_back(
+						plaintext ? lt::sha1_hash(buf->data() + 28) : lt::sha1_hash());
+					s->close();
+				});
+			accept();
+		});
+	}
+
+	asio::io_context m_ioc;
+	asio::ip::tcp::acceptor m_acceptor{m_ioc};
+};
+
+// a peer hinted to support v2 may only support v1. The next attempt must fall
+// back to v1
+void test_v2_hint_toggle(int const enc_policy)
+{
+	sim::default_config cfg;
+	sim::simulation sim{cfg};
+	auto const ios = std::make_unique<sim::asio::io_context>(sim, lt::make_address_v4("50.0.0.1"));
+	lt::session_proxy zombie;
+
+	lt::session_params sp;
+	sp.settings = settings();
+	sp.settings.set_int(lt::settings_pack::out_enc_policy, enc_policy);
+	sp.settings.set_bool(lt::settings_pack::enable_outgoing_utp, false);
+	sp.disk_io_constructor = lt::disabled_disk_io_constructor;
+	auto ses = std::make_shared<lt::session>(sp, *ios);
+
+	handshake_recorder peer(sim, "60.0.0.1");
+
+	lt::add_torrent_params params = build_torrent_params(true);
+	lt::info_hash_t const ih = params.ti->info_hashes();
+	params.save_path = ".";
+	params.flags &= ~lt::torrent_flags::auto_managed;
+	params.flags &= ~lt::torrent_flags::paused;
+	ses->async_add_torrent(std::move(params));
+
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		if (auto const* at = lt::alert_cast<lt::add_torrent_alert>(a))
+			at->handle.connect_peer(ep("60.0.0.1", 6881), lt::peer_info::dht, lt::pex_lt_v2);
+	});
+
+	sim::timer t(sim, lt::seconds(700), [&](lt::error_code const&) {
+		peer.close();
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+
+	std::vector<lt::sha1_hash> plaintext;
+	for (auto const& h : peer.attempts)
+		if (!h.is_all_zeros())
+			plaintext.push_back(h);
+
+	TEST_CHECK(plaintext.size() >= 2);
+	if (plaintext.size() < 2)
+		return;
+	TEST_CHECK(plaintext[0] == ih.get(lt::protocol_version::V2));
+	TEST_CHECK(plaintext[1] == ih.get(lt::protocol_version::V1));
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(v2_hint_toggle_plaintext) { test_v2_hint_toggle(lt::settings_pack::pe_disabled); }
+
+TORRENT_TEST(v2_hint_toggle_pe_enabled) { test_v2_hint_toggle(lt::settings_pack::pe_enabled); }

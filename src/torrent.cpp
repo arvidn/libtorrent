@@ -8778,10 +8778,15 @@ namespace {
 		// a peer's protocol_v2 flag can be set speculatively before metadata
 		// is valid, since a magnet link's info-hash doesn't establish
 		// whether the torrent has a v2 info hash
-		if (!m_info_hash.has_v2() && m_peer_list)
+		if (!m_info_hash.has_v2())
 		{
-			for (auto* pp : *m_peer_list)
-				pp->protocol_v2 = false;
+			if (m_peer_list)
+			{
+				for (auto* pp : *m_peer_list)
+					pp->protocol_v2 = false;
+			}
+			for (auto* pc : m_connections)
+				pc->set_protocol_v2(false);
 		}
 
 		m_size_on_disk = m_torrent_file->layout().size_on_disk();

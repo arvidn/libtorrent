@@ -343,7 +343,8 @@ TORRENT_TEST(multiple_ips_disallowed2)
 
 	torrent_peer* peer2 = p.add_peer(ep("10.0.0.2", 9020), {}, {}, &st);
 	TEST_EQUAL(p.num_peers(), 1);
-	TEST_EQUAL(peer2->port, 9020);
+	// the port of a connected peer is kept
+	TEST_EQUAL(peer2->port, 3000);
 	TEST_CHECK(peer1 == peer2);
 	TEST_EQUAL(p.num_connect_candidates(), 0);
 	st.erased.clear();
@@ -438,6 +439,45 @@ TORRENT_TEST(update_port_by_source)
 	}
 	TEST_EQUAL(p.num_peers(), 1);
 	TEST_EQUAL(p.num_connect_candidates(), 1);
+}
+
+// no source may change the port of a connected peer, once we know its listen
+// port
+TORRENT_TEST(connected_peer_port_is_kept)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	st.allow_multiple_connections_per_ip = false;
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* peer1 = p.add_peer(ep("10.0.0.2", 3000), peer_info::tracker, {}, &st);
+	TEST_CHECK(peer1);
+	t.connect_to_peer(peer1);
+
+	for (peer_source_flags_t const src : {peer_info::tracker,
+			 peer_info::lsd,
+			 peer_info::resume_data,
+			 peer_info::pex,
+			 peer_info::dht})
+	{
+		TEST_EQUAL(p.add_peer(ep("10.0.0.2", 9020), src, {}, &st), peer1);
+		TEST_EQUAL(peer1->port, 3000);
+	}
+
+	// an incoming connection's port is only its source port, until the peer
+	// announces its listen port
+	auto c = std::make_shared<mock_peer_connection>(&t, false, ep("10.0.0.3", 8080));
+	p.new_connection(*c, 0, &st);
+	torrent_peer* peer2 = c->peer_info_struct();
+	TEST_CHECK(peer2);
+	TEST_EQUAL(p.add_peer(ep("10.0.0.3", 4000), peer_info::tracker, {}, &st), peer2);
+	TEST_EQUAL(peer2->port, 4000);
+
+	p.update_peer_port(5000, peer2, peer_info::incoming, &st);
+	TEST_EQUAL(peer2->port, 5000);
+	TEST_EQUAL(p.add_peer(ep("10.0.0.3", 4000), peer_info::tracker, {}, &st), peer2);
+	TEST_EQUAL(peer2->port, 5000);
 }
 
 // once the port we hold has failed enough to give up on, pex may replace it

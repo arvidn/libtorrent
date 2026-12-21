@@ -269,6 +269,8 @@ namespace libtorrent::aux {
 		void on_connected() override;
 		void on_metadata() override;
 
+		void maybe_toggle_protocol_hint(bool toggle);
+
 #if TORRENT_USE_INVARIANT_CHECKS
 		void check_invariant() const;
 		time_point m_last_choke;
