@@ -96,7 +96,13 @@ void set_trust_certificate(native_context_type nc, string_view pem, error_code &
 	}
 
 	// add cert to cert_store
-	X509_STORE_add_cert(cert_store, cert);
+	if (X509_STORE_add_cert(cert_store, cert) != 1)
+	{
+		X509_free(cert);
+		X509_STORE_free(cert_store);
+		ec = ssl_error_or(boost::system::errc::invalid_argument);
+		return;
+	}
 	X509_free(cert);
 
 	// and lastly, replace the default cert store with ours
