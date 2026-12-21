@@ -1204,6 +1204,9 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
 		m_hash_picker.reset();
 		m_file_progress.clear();
 		set_have_all(false);
+#ifndef TORRENT_DISABLE_STREAMING
+		clear_time_critical();
+#endif
 		update_gauge();
 		pause();
 	}
@@ -5349,6 +5352,8 @@ namespace {
 			post(m_ses.get_context(), [self] { self->wrap(&torrent::cancel_non_critical); });
 		}
 
+		need_picker();
+
 		for (auto i = m_time_critical_pieces.begin()
 			, end(m_time_critical_pieces.end()); i != end; ++i)
 		{
@@ -5378,8 +5383,6 @@ namespace {
 			}
 			return;
 		}
-
-		need_picker();
 
 		time_critical_piece p;
 		p.first_requested = min_time();
