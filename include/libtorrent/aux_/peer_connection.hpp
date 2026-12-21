@@ -446,6 +446,15 @@ namespace libtorrent::aux {
 		// on which protocol version this connection is using
 		sha1_hash associated_info_hash() const;
 
+		// whether this connection uses the v2 protocol. This is established
+		// by the handshake, unlike torrent_peer::protocol_v2, which is only a
+		// hint for which protocol to try on the next outgoing connection
+		bool protocol_v2() const { return m_protocol_v2; }
+
+		// also records the protocol in the torrent_peer, as the hint for the
+		// next outgoing connection
+		void set_protocol_v2(bool v2);
+
 		aux::stat const& statistics() const override { return m_statistics; }
 		void add_stat(std::int64_t downloaded, std::int64_t uploaded) override;
 		void sent_bytes(int bytes_payload, int bytes_protocol);
@@ -809,6 +818,8 @@ namespace libtorrent::aux {
 		// be 0, in case the connection is incoming
 		// and hasn't been added to a torrent yet.
 		aux::torrent_peer* m_peer_info;
+
+		bool m_protocol_v2 = false;
 
 		// stats counters
 		counters& m_counters;

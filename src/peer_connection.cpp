@@ -146,11 +146,15 @@ namespace {
 			+ static_cast<std::uint8_t>(socket_type_idx(m_socket)));
 		auto t = m_torrent.lock();
 
+		// an outgoing connection tries the protocol the peer list suggests,
+		// an incoming one learns it from the peer's handshake
+		if (m_peer_info)
+			m_protocol_v2 = m_peer_info->protocol_v2;
+
 		// the protocol_v2 flag can be set speculatively before metadata is
 		// valid; once metadata is valid it must agree with whether the
 		// torrent actually has a v2 info hash
-		TORRENT_ASSERT(
-			!t || !t->valid_metadata() || t->info_hash().has_v2() || !m_peer_info->protocol_v2);
+		TORRENT_ASSERT(!t || !t->valid_metadata() || t->info_hash().has_v2() || !m_protocol_v2);
 
 		if (m_connected)
 			m_counters.inc_stats_counter(counters::num_peers_connected);
@@ -1133,9 +1137,15 @@ namespace {
 		// is not yet valid (see torrent::set_metadata()), but once metadata
 		// is valid it must agree with whether the torrent actually has a v2
 		// info hash
-		TORRENT_ASSERT(!t->valid_metadata() || ih.has_v2() || !peer_info_struct()->protocol_v2);
-		return ih.get((ih.has_v2() && peer_info_struct()->protocol_v2)
-			? protocol_version::V2 : protocol_version::V1);
+		TORRENT_ASSERT(!t->valid_metadata() || ih.has_v2() || !m_protocol_v2);
+		return ih.get((ih.has_v2() && m_protocol_v2) ? protocol_version::V2 : protocol_version::V1);
+	}
+
+	void peer_connection::set_protocol_v2(bool const v2)
+	{
+		m_protocol_v2 = v2;
+		if (m_peer_info)
+			m_peer_info->protocol_v2 = v2;
 	}
 
 	void peer_connection::received_bytes(int const bytes_payload, int const bytes_protocol)
@@ -1339,8 +1349,7 @@ namespace {
 		}
 
 		// if this peer supports v2 and metadata is valid, this better be a v2 torrent
-		TORRENT_ASSERT(!t->valid_metadata() || t->info_hash().has_v2()
-			|| !(peer_info_struct() && peer_info_struct()->protocol_v2));
+		TORRENT_ASSERT(!t->valid_metadata() || t->info_hash().has_v2() || !m_protocol_v2);
 
 #if TORRENT_USE_I2P
 		bool const i2p = aux::is_i2p(m_socket);
@@ -1402,7 +1411,7 @@ namespace {
 		if (t->info_hash().has_v2() && (t->info_hash().get(protocol_version::V2) == ih.v1
 			|| t->info_hash().v2 == ih.v2))
 		{
-			peer_info_struct()->protocol_v2 = true;
+			set_protocol_v2(true);
 			TORRENT_ASSERT(t->info_hash().has_v2());
 		}
 
@@ -6823,7 +6832,7 @@ namespace {
 
 		auto const& ih = t->info_hash();
 		// see the comment in associated_info_hash()
-		if (t->valid_metadata() && peer_info_struct() && peer_info_struct()->protocol_v2)
+		if (t->valid_metadata() && m_protocol_v2)
 			TORRENT_ASSERT(ih.has_v2());
 
 		if (t->ready_for_connections() && m_initialized)
