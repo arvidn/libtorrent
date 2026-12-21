@@ -181,7 +181,8 @@ struct i2p_stream : proxy_base
 		m_state = read_name_lookup_response;
 		if (!format_command("NAMING LOOKUP NAME=%s\n", m_name_lookup.c_str()))
 		{
-			handle_error(boost::asio::error::message_size, h);
+			post(get_executor(), std::bind<void>(std::move(h)
+				, error_code(boost::asio::error::message_size)));
 			return;
 		}
 		ADD_OUTSTANDING_ASYNC("i2p_stream::start_read_line");
@@ -664,9 +665,10 @@ private:
 		std::string name = m_sam_socket->name_lookup();
 		if (!m_name_lookup.empty())
 		{
-			std::pair<std::string, name_lookup_handler>& nl = m_name_lookup.front();
-			do_name_lookup(nl.first, std::move(nl.second));
+			// remove the entry before starting its lookup, to never handle it twice
+			auto nl = std::move(m_name_lookup.front());
 			m_name_lookup.pop_front();
+			do_name_lookup(nl.first, std::move(nl.second));
 		}
 
 		if (ec)
