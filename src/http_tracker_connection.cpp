@@ -78,7 +78,7 @@ namespace libtorrent::aux {
 			// "/../", a backslash or a percent-encoding, could make the
 			// server resolve it to a different path
 			return path.substr(0, 9) != "/announce"
-				|| path.find_first_of("/\\%", 9) < path.find_first_of("?#");
+				|| path.find_first_of("/\\%", 9) != string_view::npos;
 		}
 	}
 
@@ -106,18 +106,23 @@ namespace libtorrent::aux {
 
 		std::string url = tracker_req().url;
 
+		// the fragment is not sent to the tracker, and the arguments we append must not end up in
+		// it
+		url.resize(std::min(url.find('#'), url.size()));
+
 		if (tracker_req().kind & tracker_request::scrape_request)
 		{
-			// find and replace "announce" with "scrape"
-			// in request
+			// find and replace "announce" with "scrape" in the path
 
-			std::size_t pos = url.find("announce");
-			if (pos == std::string::npos)
+			error_code ec;
+			string_view const path = parse_url_view(url, ec).path;
+			std::size_t const pos = path.find("announce");
+			if (ec || pos == string_view::npos)
 			{
 				fail(errors::scrape_not_available, operation_t::bittorrent);
 				return;
 			}
-			url.replace(pos, 8, "scrape");
+			url.replace(std::size_t(path.data() - url.data()) + pos, 8, "scrape");
 		}
 
 #if TORRENT_USE_I2P

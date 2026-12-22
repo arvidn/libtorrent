@@ -739,12 +739,11 @@ namespace libtorrent::aux {
 		aux::write_int32(req.num_want, out); // num_want
 		aux::write_uint16(req.listen_port, out); // port
 
-		std::string request_string;
 		error_code ec;
-		using std::ignore;
-		std::tie(ignore, ignore, ignore, ignore, request_string)
-			= parse_url_components(req.url, ec);
-		if (ec) request_string.clear();
+		aux::url_view const url = parse_url_view(req.url, ec);
+		std::string request_string;
+		if (!ec)
+			request_string = request_target(url);
 
 		if (!request_string.empty())
 		{

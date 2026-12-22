@@ -32,25 +32,25 @@ struct url_view
 	// without the brackets of an IPv6 literal
 	string_view hostname;
 	int port = -1;
-	// unlike the path from parse_url_components(), this may be empty or
-	// start with '?' or '#'
+	// everything before the path, i.e. the protocol, auth, hostname and port
+	string_view base;
+	// either empty or starts with '/'
 	string_view path;
+	// either empty or starts with '?'
+	string_view query;
+	// either empty or starts with '#'
+	string_view fragment;
 };
 
-// like parse_url_components(), but the parts point into ``url``
+// the parts point into ``url``
 TORRENT_EXTRA_EXPORT url_view parse_url_view(string_view url, error_code& ec);
 
 // the parts would dangle as soon as the temporary is destroyed
 template <typename S, typename = std::enable_if_t<std::is_same_v<std::remove_cv_t<S>, std::string>>>
 url_view parse_url_view(S&& url, error_code& ec) = delete;
 
-// returns protocol, auth, hostname, port, path
-TORRENT_EXTRA_EXPORT std::tuple<std::string, std::string, std::string, int, std::string>
-parse_url_components(string_view url, error_code& ec);
-
-// split a URL in its base and path parts
-TORRENT_EXTRA_EXPORT std::tuple<std::string, std::string> split_url(
-	std::string url, error_code& ec);
+// the path and query to put in an HTTP request
+TORRENT_EXTRA_EXPORT std::string request_target(url_view const& url);
 
 // returns true if the url contains characters RFC 3986 requires to be
 // percent-encoded, i.e. control characters and space. URLs are written

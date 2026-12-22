@@ -186,38 +186,18 @@ namespace libtorrent {
 	std::string maybe_url_encode(string_view url)
 	{
 		error_code ec;
-		auto const [protocol, auth, host, port, path] = aux::parse_url_components(url, ec);
+		aux::url_view const parts = aux::parse_url_view(url, ec);
 		if (ec) return std::string(url);
+
+		std::string path = aux::request_target(parts);
+		// the '#' may be part of a filename
+		path += parts.fragment;
 
 		// first figure out if this url contains unencoded characters
 		if (!need_encoding(path.c_str(), int(path.size())))
 			return std::string(url);
 
-		std::string msg;
-		std::string escaped_path { escape_path(path) };
-		// reserve enough space so further append will
-		// only copy values to existing location
-		msg.reserve(protocol.size() + 3 + // protocol part
-			auth.size() + 1 + // auth part
-			host.size() + // host part
-			1 + 5 + // port part
-			escaped_path.size());
-		msg.append(protocol);
-		msg.append("://");
-		if (!auth.empty())
-		{
-			msg.append(auth);
-			msg.append("@");
-		}
-		msg.append(host);
-		if (port != -1)
-		{
-			msg.append(":");
-			msg.append(aux::to_string(port).data());
-		}
-		msg.append(escaped_path);
-
-		return msg;
+		return std::string(parts.base) + escape_path(path);
 	}
 
 	std::string base64encode(const std::string& s)
