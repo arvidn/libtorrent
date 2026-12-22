@@ -188,9 +188,7 @@ namespace {
 			size -= pr.length;
 		}
 
-		int proxy_type = m_settings.get_int(settings_pack::proxy_type);
-		bool using_proxy = (proxy_type == settings_pack::http
-			|| proxy_type == settings_pack::http_pw) && !m_ssl;
+		bool const using_proxy = boost::get<http_stream>(&get_socket()) != nullptr;
 
 		request += "GET ";
 		request += using_proxy ? m_url : m_path;
