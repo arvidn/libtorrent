@@ -86,8 +86,7 @@ void websocket_stream::do_connect(std::string url)
 	m_url = std::move(url);
 
 	error_code ec;
-	auto [protocol, _ignored, hostname, port, target] = parse_url_components(m_url, ec);
-	TORRENT_UNUSED(_ignored);
+	url_view const parts = parse_url_view(m_url, ec);
 	if (ec)
 	{
 		if (auto handler = std::exchange(m_connect_handler, nullptr))
@@ -106,11 +105,11 @@ void websocket_stream::do_connect(std::string url)
 	}
 #endif
 
-	if (protocol == "ws")
+	if (parts.protocol == "ws")
 	{
 		m_stream.emplace<stream_type>(m_io_service);
 	}
-	else if (protocol == "wss" && m_ssl_context)
+	else if (parts.protocol == "wss" && m_ssl_context)
 	{
 		m_stream.emplace<ssl_stream_type>(m_io_service, *m_ssl_context);
 	}
@@ -120,12 +119,13 @@ void websocket_stream::do_connect(std::string url)
 		return;
 	}
 
-	if (port <= 0) port = protocol == "ws" ? 80 : 443;
+	int port = parts.port;
+	if (port <= 0)
+		port = parts.protocol == "ws" ? 80 : 443;
 
-	if (!target.empty()) m_target = std::move(target);
-	else m_target = "/";
+	m_target = request_target(parts);
 
-	do_resolve(hostname, std::uint16_t(port));
+	do_resolve(std::string(parts.hostname), std::uint16_t(port));
 }
 
 void websocket_stream::do_resolve(std::string hostname, std::uint16_t port)

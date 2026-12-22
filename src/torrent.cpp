@@ -7386,7 +7386,6 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 
 		error_code ec;
 		url_view const url = parse_url_view(web->url, ec);
-		string_view const path = url.path;
 		if (ec)
 		{
 			if (m_ses.alerts().should_post<url_seed_alert>())
@@ -7421,7 +7420,7 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 		// settings_pack::proxy_hostnames), since a.address() is then an
 		// unspecified placeholder rather than the real target address
 		if (settings().get_bool(settings_pack::ssrf_mitigation) && address_known
-			&& aux::is_local(a.address()) && path.find('?') != string_view::npos)
+			&& aux::is_local(a.address()) && !url.query.empty())
 		{
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())

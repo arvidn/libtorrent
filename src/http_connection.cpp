@@ -121,14 +121,14 @@ void http_connection::get(std::string const& url,
 
 	error_code ec;
 
-	auto [protocol, auth, hostname, port, path]
-		= parse_url_components(url, ec);
-
-	if (auth.empty()) auth = auth_;
+	url_view const parts = parse_url_view(url, ec);
+	std::string const auth = parts.auth.empty() ? auth_ : std::string(parts.auth);
+	std::string hostname(parts.hostname);
+	int port = parts.port;
 
 	m_auth = auth;
 
-	int default_port = protocol == "https" ? 443 : 80;
+	int default_port = parts.protocol == "https" ? 443 : 80;
 	if (port == -1) port = default_port;
 
 	// keep ourselves alive even if the callback function
@@ -150,9 +150,9 @@ void http_connection::get(std::string const& url,
 		return;
 	}
 
-	if (protocol != "http"
+	if (parts.protocol != "http"
 #if TORRENT_USE_SSL
-		&& protocol != "https"
+		&& parts.protocol != "https"
 #endif
 		)
 	{
@@ -162,7 +162,7 @@ void http_connection::get(std::string const& url,
 		return;
 	}
 
-	bool const ssl = (protocol == "https");
+	bool const ssl = (parts.protocol == "https");
 
 #if TORRENT_USE_I2P
 	// Keep .i2p requests on SAM, not the configured HTTP proxy.
@@ -188,7 +188,7 @@ void http_connection::get(std::string const& url,
 	{
 		// if we're using an http proxy and not an ssl
 		// connection, just do a regular http proxy request
-		request << "GET " << url << " HTTP/1.1\r\n";
+		request << "GET " << parts.base << parts.path << parts.query << " HTTP/1.1\r\n";
 		if (ps->type == settings_pack::http_pw)
 			request << "Proxy-Authorization: Basic " << base64encode(
 				ps->username + ":" + ps->password) << "\r\n";
@@ -200,7 +200,7 @@ void http_connection::get(std::string const& url,
 	}
 	else
 	{
-		request << "GET " << path
+		request << "GET " << request_target(parts)
 				<< " HTTP/1.1\r\nHost: " << format_host_header(hostname, port, default_port)
 				<< "\r\n";
 	}

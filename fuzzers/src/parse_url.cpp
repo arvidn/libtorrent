@@ -33,22 +33,27 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, size_t size)
 	// catches any read past the end of the url
 	lt::string_view const url(reinterpret_cast<char const*>(data), size);
 
-	lt::error_code view_ec;
-	lt::aux::url_view const v = lt::aux::parse_url_view(url, view_ec);
+	lt::error_code ec;
+	lt::aux::url_view const v = lt::aux::parse_url_view(url, ec);
 
 	if (!within(v.protocol, url) || !within(v.auth, url) || !within(v.hostname, url)
-		|| !within(v.path, url))
+		|| !within(v.base, url) || !within(v.path, url) || !within(v.query, url)
+		|| !within(v.fragment, url))
 		std::abort();
 
-	lt::error_code ec;
-	auto const [protocol, auth, hostname, port, path] = lt::aux::parse_url_components(url, ec);
+	if (!v.path.empty() && v.path.front() != '/')
+		std::abort();
 
-	std::string expected_path(v.path);
-	if (expected_path.empty() || expected_path.front() == '?' || expected_path.front() == '#')
-		expected_path.insert(expected_path.begin(), '/');
+	if (!v.query.empty() && v.query.front() != '?')
+		std::abort();
 
-	if (ec != view_ec || protocol != v.protocol || auth != v.auth || hostname != v.hostname
-		|| port != v.port || path != expected_path)
+	if (!v.fragment.empty() && v.fragment.front() != '#')
+		std::abort();
+
+	// apart from leading whitespace, the parts make up the whole URL
+	std::string const parts = std::string(v.base) + std::string(v.path) + std::string(v.query)
+		+ std::string(v.fragment);
+	if (ec ? !parts.empty() : url.substr(url.size() - parts.size()) != parts)
 		std::abort();
 
 	return 0;

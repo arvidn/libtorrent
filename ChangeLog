@@ -1,5 +1,7 @@
 2.2.0 not released
 
+	* fix scrape URL replacing "announce" in the tracker's hostname
+	* don't send URL fragments in HTTP requests
 	* add ca_cert_alert for root CA certificates loaded from the operating system
 	* deprecate ip_ban_alert
 	* fix empty failure message from UDP tracker error responses

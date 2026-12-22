@@ -1320,6 +1320,11 @@ struct sim_config : sim::default_config
 			result.push_back(make_address_v4("123.0.0.2"));
 			return duration_cast<chrono::high_resolution_clock::duration>(chrono::milliseconds(100));
 		}
+		if (hostname == "announce.tracker.com")
+		{
+			result.push_back(make_address_v4("123.0.0.2"));
+			return duration_cast<chrono::high_resolution_clock::duration>(chrono::milliseconds(100));
+		}
 		if (hostname == "redirector.com")
 		{
 			result.push_back(make_address_v4("123.0.0.4"));
@@ -2224,6 +2229,25 @@ TORRENT_TEST(test_scrape)
 		, "/scrape");
 }
 
+// only the path of the announce URL is rewritten, not the hostname
+TORRENT_TEST(test_scrape_announce_in_hostname)
+{
+	bool got_scrape = false;
+	tracker_test(
+		[](lt::add_torrent_params& p, lt::session&) {
+			p.trackers.push_back("http://announce.tracker.com:8080/announce");
+			return 5;
+		},
+		[&](std::string, std::string, std::map<std::string, std::string>&) {
+			got_scrape = true;
+			return sim::send_response(200, "OK", 2) + "de";
+		},
+		[](torrent_handle h) { h.scrape_tracker(); },
+		[](torrent_handle) {},
+		"/scrape");
+	TEST_CHECK(got_scrape);
+}
+
 TORRENT_TEST(test_http_status)
 {
 	announce_entry_test(
@@ -3006,9 +3030,8 @@ TORRENT_TEST(ssrf_dot_segments)
 
 	// separators in the query string or fragment are not part of the path
 	TEST_CHECK(test_ssrf("/announce", true, "http://127.0.0.1:8080/announce?path=a/b/c"));
-	// the fragment is currently sent to the tracker as part of the request
-	// path, with the announce arguments appended after it
-	TEST_CHECK(test_ssrf("/announce#a/b/c", true, "http://127.0.0.1:8080/announce#a/b/c"));
+	// the fragment is not sent to the tracker
+	TEST_CHECK(test_ssrf("/announce", true, "http://127.0.0.1:8080/announce#a/b/c"));
 }
 
 bool test_idna(char const* tracker_url, char const* redirect

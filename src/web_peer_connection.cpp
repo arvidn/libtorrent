@@ -93,16 +93,21 @@ web_peer_connection::web_peer_connection(peer_connection_args& pack, aux::web_se
 	// TODO: introduce a web-seed default class which has a low download priority
 
 	{
-		std::string protocol;
 		error_code ec;
-		std::tie(protocol, m_basic_auth, m_host, m_port, m_path) =
-			parse_url_components(web.url, ec);
+		url_view const url = parse_url_view(web.url, ec);
 		TORRENT_ASSERT(!ec);
+		m_basic_auth = std::string(url.auth);
+		m_host = std::string(url.hostname);
+		m_port = url.port;
+		m_path = request_target(url);
+		// m_url is sent to HTTP proxies, which must not see the fragment
+		m_url.resize(m_url.size() - url.fragment.size());
 
-		if (m_port == -1 && protocol == "http") m_port = 80;
+		if (m_port == -1 && url.protocol == "http")
+			m_port = 80;
 
 #if TORRENT_USE_SSL
-		if (protocol == "https")
+		if (url.protocol == "https")
 		{
 			m_ssl = true;
 			if (m_port == -1) m_port = 443;
@@ -929,7 +934,7 @@ void web_peer_connection::handle_redirect(int const bytes_left)
 		// HTTP proxy. Then we wouldn't need to add new web seeds to the torrent,
 		// we could just make the redirect table contain full URLs.
 		error_code ec;
-		auto const [redirect_base, redirect_path] = split_url(location, ec);
+		url_view const redirect = parse_url_view(location, ec);
 
 		if (ec)
 		{
@@ -955,13 +960,16 @@ void web_peer_connection::handle_redirect(int const bytes_left)
 		// with base url=="http://example2.com/" and redirects[0]=="/subpath/file2").
 		// If we try to load resume with such "web_seed_t" then "web_peer_connection" will send
 		// request with wrong path "http://example2.com/file1" (cause "redirects" map is not serialized in resume)
-		web_seed_t* web = t->add_web_seed_redirect(
-			redirect_base, auth, m_extra_headers, web_seed_flags, m_web->redirect_depth + 1);
+		web_seed_t* web = t->add_web_seed_redirect(std::string(redirect.base),
+			auth,
+			m_extra_headers,
+			web_seed_flags,
+			m_web->redirect_depth + 1);
 		web->have_files.resize(m_ti->num_files(), false);
 
 		// the new web seed we're adding only has this file for now
 		// we may add more files later
-		web->redirects[file_index] = redirect_path;
+		web->redirects[file_index] = request_target(redirect);
 		if (web->have_files.get_bit(file_index) == false)
 		{
 			web->have_files.set_bit(file_index);

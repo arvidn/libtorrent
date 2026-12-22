@@ -33,25 +33,26 @@ url_view parse_url_view(string_view const url, error_code& ec)
 	// remove white spaces in front of the url
 	while (start != url.end() && aux::is_space(*start))
 		++start;
+	auto const base_start = start;
 	auto end = std::find(url.begin(), url.end(), ':');
 	ret.protocol = sub(start, end);
 
 	if (end == url.end())
 	{
 		ec = errors::unsupported_url_protocol;
-		goto exit;
+		return ret;
 	}
 	++end;
 	if (end == url.end() || *end != '/')
 	{
 		ec = errors::unsupported_url_protocol;
-		goto exit;
+		return ret;
 	}
 	++end;
 	if (end == url.end() || *end != '/')
 	{
 		ec = errors::unsupported_url_protocol;
-		goto exit;
+		return ret;
 	}
 	++end;
 	start = end;
@@ -76,7 +77,7 @@ url_view parse_url_view(string_view const url, error_code& ec)
 		if (port_pos == url.end())
 		{
 			ec = errors::expected_close_bracket_in_address;
-			goto exit;
+			return ret;
 		}
 		// strip the brackets
 		ret.hostname = sub(start + 1, port_pos);
@@ -92,7 +93,7 @@ url_view parse_url_view(string_view const url, error_code& ec)
 	if (ret.hostname.empty())
 	{
 		ec = errors::invalid_hostname;
-		goto exit;
+		return ret;
 	}
 	// LDH from RFC 952/1123 for DNS hostnames; IPv6 literals additionally
 	// allow ':', '%' (RFC 6874 zone separator '%25' parses as '%' + hex)
@@ -105,7 +106,7 @@ url_view parse_url_view(string_view const url, error_code& ec)
 		if (ipv6_literal && (c == ':' || c == '%' || c == '_' || c == '~'))
 			continue;
 		ec = errors::invalid_hostname;
-		goto exit;
+		return ret;
 	}
 
 	if (port_pos < end)
@@ -116,69 +117,32 @@ url_view parse_url_view(string_view const url, error_code& ec)
 			if (aux::is_digit(*i))
 				continue;
 			ec = errors::invalid_port;
-			goto exit;
+			return ret;
 		}
 		auto const port_num = parse_decimal(sub(port_pos, end));
 		if (!port_num)
 		{
 			ec = errors::invalid_port;
-			goto exit;
+			return ret;
 		}
 		ret.port = *port_num;
 	}
 
-	start = end;
-exit:
-	ret.path = sub(start, url.end());
+	auto const fragment_start = std::find(end, url.end(), '#');
+	auto const query_start = std::find(end, fragment_start, '?');
+	ret.base = sub(base_start, end);
+	ret.path = sub(end, query_start);
+	ret.query = sub(query_start, fragment_start);
+	ret.fragment = sub(fragment_start, url.end());
 	return ret;
 }
 
-// returns protocol, auth, hostname, port, path
-std::tuple<std::string, std::string, std::string, int, std::string> parse_url_components(
-	string_view const url, error_code& ec)
+std::string request_target(url_view const& url)
 {
-	url_view const v = parse_url_view(url, ec);
-	std::string path_component(v.path);
-	if (path_component.empty() || path_component.front() == '?' || path_component.front() == '#')
-	{
-		path_component.insert(path_component.begin(), '/');
-	}
-
-	return std::make_tuple(std::string(v.protocol),
-		std::string(v.auth),
-		std::string(v.hostname),
-		v.port,
-		std::move(path_component));
+	std::string ret(url.path.empty() ? "/"_sv : url.path);
+	ret += url.query;
+	return ret;
 }
-
-	// splits a url into the base url and the path
-	std::tuple<std::string, std::string>
-		split_url(std::string url, error_code& ec)
-	{
-		std::string base;
-		std::string path;
-
-		// PARSE URL
-		auto pos = std::find(url.begin(), url.end(), ':');
-
-		if (pos == url.end() || url.end() - pos < 3
-			|| *(pos + 1) != '/' || *(pos + 2) != '/')
-		{
-			ec = errors::unsupported_url_protocol;
-			return std::make_tuple(std::move(url), std::move(path));
-		}
-		pos += 3; // skip "://"
-
-		pos = std::find(pos, url.end(), '/');
-		if (pos == url.end())
-		{
-			return std::make_tuple(std::move(url), std::move(path));
-		}
-
-		base.assign(url.begin(), pos);
-		path.assign(pos, url.end());
-		return std::make_tuple(std::move(base), std::move(path));
-	}
 
 	TORRENT_EXTRA_EXPORT bool is_idna(string_view hostname)
 	{

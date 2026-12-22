@@ -63,75 +63,42 @@ namespace libtorrent::aux {
 			return location;
 
 		// otherwise it's likely to be just the path, or a relative path
-		std::size_t const scheme_end = referrer.find("://");
+		error_code referrer_ec;
+		url_view const ref = parse_url_view(referrer, referrer_ec);
 
 		// the referrer is not a valid full URL
-		if (scheme_end == std::string::npos)
+		if (referrer_ec)
 			return location;
 
-		std::size_t const authority_start = scheme_end + 3;
-		std::size_t const suffix = referrer.find_first_of("?#", authority_start);
-		std::size_t const path_end = suffix == std::string::npos ? referrer.size() : suffix;
-
+		// a network-path reference preserves only the referrer's scheme
 		if (network_path)
-		{
-			// a network-path reference preserves only the referrer's scheme
-			referrer.resize(scheme_end + 1);
-			referrer += location;
-		}
-		else if (location[0] == '/')
-		{
-			// it's an absolute path. replace the path component of
-			// referrer with location.
+			return std::string(ref.protocol) + ":" + location;
 
-			// find the end of the authority without considering slashes in the
-			// query string or fragment
-			std::size_t const path_start = referrer.find('/', authority_start);
-			referrer.resize(std::min(path_start, path_end));
+		std::string ret(ref.base);
 
-			referrer += location;
-		}
-		else if (location[0] == '?')
+		// it's an absolute path. replace the path component of referrer with location.
+		if (location[0] == '/')
+			return ret + location;
+
+		if (location[0] == '?')
 		{
 			// a query reference replaces the current query and fragment
-			referrer.resize(path_end);
-			referrer += location;
+			ret += ref.path;
 		}
 		else if (location[0] == '#')
 		{
 			// a fragment reference preserves the current path and query
-			std::size_t const fragment = referrer.find('#', authority_start);
-			if (fragment != std::string::npos)
-				referrer.resize(fragment);
-			referrer += location;
+			ret += ref.path;
+			ret += ref.query;
 		}
 		else
 		{
-			// some web servers send out relative paths
-			// in the location header.
-
-			// remove the query string and fragment before finding the leaf
-			// filename
-			referrer.resize(path_end);
-
-			std::size_t end = referrer.find_last_of('/');
-			// if the / we find is part of the scheme, there is no / in the path
-			// component or hostname.
-			if (end <= scheme_end + 2)
-				end = std::string::npos;
-
-			// if this fails, the referrer is just url-scheme and hostname. We can
-			// just append the location to it.
-			if (end != std::string::npos)
-				referrer.resize(end);
-
-			// however, we may still need to insert a '/' in case neither side
-			// has one. We know the location doesn't start with a / already.
-			// so, if the referrer doesn't end with one, add it.
-			ensure_trailing_slash(referrer);
-			referrer += location;
+			// some web servers send out relative paths in the location header. It replaces the leaf
+			// filename of the referrer
+			ret += ref.path.substr(0, ref.path.rfind('/'));
+			ensure_trailing_slash(ret);
 		}
-		return referrer;
+		return ret + location;
 	}
 
 	std::string const& http_parser::header(string_view const key) const

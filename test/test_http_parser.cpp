@@ -22,6 +22,24 @@ using namespace lt::aux;
 
 namespace {
 
+std::tuple<std::string, std::string, std::string, int, std::string> parse_url(
+	string_view const url, error_code& ec)
+{
+	url_view const v = parse_url_view(url, ec);
+	return {std::string(v.protocol),
+		std::string(v.auth),
+		std::string(v.hostname),
+		v.port,
+		request_target(v)};
+}
+
+std::tuple<string_view, string_view, string_view, string_view> split(string_view const url)
+{
+	error_code ec;
+	url_view const v = parse_url_view(url, ec);
+	return {v.base, v.path, v.query, v.fragment};
+}
+
 std::tuple<int, int, bool> feed_bytes(aux::http_parser& parser, string_view str)
 {
 	std::tuple<int, int, bool> ret(0, 0, false);
@@ -360,143 +378,126 @@ TORRENT_TEST(http_parser)
 	// test url parsing
 
 	error_code ec;
-	TEST_CHECK(parse_url_components("http://foo:bar@host.com:80/path/to/file", ec)
+	TEST_CHECK(parse_url("http://foo:bar@host.com:80/path/to/file", ec)
 		== std::make_tuple("http", "foo:bar", "host.com", 80, "/path/to/file"));
 
-	TEST_CHECK(parse_url_components("http://host.com/path/to/file", ec)
+	TEST_CHECK(parse_url("http://host.com/path/to/file", ec)
 		== std::make_tuple("http", "", "host.com", -1, "/path/to/file"));
 
-	TEST_CHECK(parse_url_components("ftp://host.com:21/path/to/file", ec)
+	TEST_CHECK(parse_url("ftp://host.com:21/path/to/file", ec)
 		== std::make_tuple("ftp", "", "host.com", 21, "/path/to/file"));
 
-	TEST_CHECK(parse_url_components("http://host.com/path?foo:bar@foo:", ec)
+	TEST_CHECK(parse_url("http://host.com/path?foo:bar@foo:", ec)
 		== std::make_tuple("http", "", "host.com", -1, "/path?foo:bar@foo:"));
 
-	TEST_CHECK(parse_url_components("http://192.168.0.1/path/to/file", ec)
+	TEST_CHECK(parse_url("http://192.168.0.1/path/to/file", ec)
 		== std::make_tuple("http", "", "192.168.0.1", -1, "/path/to/file"));
 
-	TEST_CHECK(parse_url_components("http://[2001:ff00::1]:42/path/to/file", ec)
+	TEST_CHECK(parse_url("http://[2001:ff00::1]:42/path/to/file", ec)
 		== std::make_tuple("http", "", "2001:ff00::1", 42, "/path/to/file"));
 
 	// RFC 6874 IPv6 zone identifier (link-local scope)
 	TEST_CHECK(
-		parse_url_components("http://[fe80::1%25eth0]:42/path", ec)
+		parse_url("http://[fe80::1%25eth0]:42/path", ec)
 		== std::make_tuple("http", "", "fe80::1%25eth0", 42, "/path")
 	);
 
 	// if there is no path component, "/" is added
-	TEST_CHECK(parse_url_components("http://test.com:42", ec)
+	TEST_CHECK(parse_url("http://test.com:42", ec)
 		== std::make_tuple("http", "", "test.com", 42, "/"));
 
-	TEST_CHECK(parse_url_components("http://test.com:42/", ec)
+	TEST_CHECK(parse_url("http://test.com:42/", ec)
 		== std::make_tuple("http", "", "test.com", 42, "/"));
 
-	TEST_CHECK(parse_url_components("http://test.com:42?query=string", ec)
+	TEST_CHECK(parse_url("http://test.com:42?query=string", ec)
 		== std::make_tuple("http", "", "test.com", 42, "/?query=string"));
 
-	TEST_CHECK(parse_url_components("http://test.com:42/?query=string", ec)
+	TEST_CHECK(parse_url("http://test.com:42/?query=string", ec)
 		== std::make_tuple("http", "", "test.com", 42, "/?query=string"));
 
-	TEST_CHECK(parse_url_components("http://test.com:42#fragment", ec)
-		== std::make_tuple("http", "", "test.com", 42, "/#fragment"));
+	// the fragment is not part of the request target
+	TEST_CHECK(parse_url("http://test.com:42#fragment", ec)
+		== std::make_tuple("http", "", "test.com", 42, "/"));
 
-	TEST_CHECK(parse_url_components("http://test.com:42/#fragment", ec)
-		== std::make_tuple("http", "", "test.com", 42, "/#fragment"));
+	TEST_CHECK(parse_url("http://test.com:42/?query=string#fragment", ec)
+		== std::make_tuple("http", "", "test.com", 42, "/?query=string"));
 
 	// leading spaces are supposed to be stripped
-	TEST_CHECK(parse_url_components(" \thttp://[2001:ff00::1]:42/path/to/file", ec)
+	TEST_CHECK(parse_url(" \thttp://[2001:ff00::1]:42/path/to/file", ec)
 		== std::make_tuple("http", "", "2001:ff00::1", 42, "/path/to/file"));
 
-	parse_url_components("http://[2001:ff00::1:42/path/to/file", ec);
+	parse_url("http://[2001:ff00::1:42/path/to/file", ec);
 	TEST_CHECK(ec == error_code(errors::expected_close_bracket_in_address));
 
-	parse_url_components("http:/", ec);
+	parse_url("http:/", ec);
 	TEST_CHECK(ec == error_code(errors::unsupported_url_protocol));
 	ec.clear();
 
-	parse_url_components("http:", ec);
+	parse_url("http:", ec);
 	TEST_CHECK(ec == error_code(errors::unsupported_url_protocol));
 	ec.clear();
 
-	parse_url_components("http://test.com:42abc", ec);
+	parse_url("http://test.com:42abc", ec);
 	TEST_CHECK(ec == error_code(errors::invalid_port));
 
 	// hostnames must not contain CR/LF or other characters not valid in a
 	// hostname (CRLF injection)
-	parse_url_components("http://test\r\n.com/path", ec);
+	parse_url("http://test\r\n.com/path", ec);
 	TEST_CHECK(ec == error_code(errors::invalid_hostname));
 	ec.clear();
 
-	parse_url_components("http://test\n.com/path", ec);
+	parse_url("http://test\n.com/path", ec);
 	TEST_CHECK(ec == error_code(errors::invalid_hostname));
 	ec.clear();
 
-	parse_url_components("http://test com/path", ec);
+	parse_url("http://test com/path", ec);
 	TEST_CHECK(ec == error_code(errors::invalid_hostname));
 	ec.clear();
 
 	// underscores are not valid in hostnames (RFC 952 / RFC 1123)
-	parse_url_components("http://under_score.com/path", ec);
+	parse_url("http://under_score.com/path", ec);
 	TEST_CHECK(ec == error_code(errors::invalid_hostname));
 	ec.clear();
 
-	parse_url_components("http:///path", ec);
+	parse_url("http:///path", ec);
 	TEST_CHECK(ec == error_code(errors::invalid_hostname));
 	ec.clear();
 
-	parse_url_components("http://:80/path", ec);
+	parse_url("http://:80/path", ec);
 	TEST_CHECK(ec == error_code(errors::invalid_hostname));
 	ec.clear();
 
-	parse_url_components("http://[]/path", ec);
+	parse_url("http://[]/path", ec);
 	TEST_CHECK(ec == error_code(errors::invalid_hostname));
 	ec.clear();
 
-	// test split_url
+	// test the base, path, query and fragment parts
 
-	TEST_CHECK(split_url("http://foo:bar@host.com:80/path/to/file", ec)
-		== std::make_tuple("http://foo:bar@host.com:80", "/path/to/file"));
+	TEST_CHECK(split("http://foo:bar@host.com:80/path/to/file")
+		== std::make_tuple("http://foo:bar@host.com:80", "/path/to/file", "", ""));
 
-	TEST_CHECK(split_url("http://host.com/path/to/file", ec)
-		== std::make_tuple("http://host.com", "/path/to/file"));
+	TEST_CHECK(split("http://host.com/path?foo:bar@foo:/#a?b")
+		== std::make_tuple("http://host.com", "/path", "?foo:bar@foo:/", "#a?b"));
 
-	TEST_CHECK(split_url("ftp://host.com:21/path/to/file", ec)
-		== std::make_tuple("ftp://host.com:21", "/path/to/file"));
+	TEST_CHECK(split("http://host.com/path#a?b/c")
+		== std::make_tuple("http://host.com", "/path", "", "#a?b/c"));
 
-	TEST_CHECK(split_url("http://host.com/path?foo:bar@foo:", ec)
-		== std::make_tuple("http://host.com", "/path?foo:bar@foo:"));
+	TEST_CHECK(split("http://host.com?foo=/bar")
+		== std::make_tuple("http://host.com", "", "?foo=/bar", ""));
 
-	TEST_CHECK(split_url("http://192.168.0.1/path/to/file", ec)
-		== std::make_tuple("http://192.168.0.1", "/path/to/file"));
+	TEST_CHECK(split("http://[2001:ff00::1]:42/path/to/file")
+		== std::make_tuple("http://[2001:ff00::1]:42", "/path/to/file", "", ""));
 
-	TEST_CHECK(split_url("http://[2001:ff00::1]:42/path/to/file", ec)
-		== std::make_tuple("http://[2001:ff00::1]:42", "/path/to/file"));
+	TEST_CHECK(split("http://[2001:ff00::1]:42")
+		== std::make_tuple("http://[2001:ff00::1]:42", "", "", ""));
 
-	TEST_CHECK(split_url("http://[2001:ff00::1]:42", ec)
-		== std::make_tuple("http://[2001:ff00::1]:42", ""));
+	TEST_CHECK(split(" \thttp://host.com/path")
+		== std::make_tuple("http://host.com", "/path", "", ""));
 
-	TEST_CHECK(split_url("bla://[2001:ff00::1]:42/path/to/file", ec)
-		== std::make_tuple("bla://[2001:ff00::1]:42", "/path/to/file"));
-
-	ec.clear();
-	TEST_CHECK(split_url("foo:/[2001:ff00::1]:42/path/to/file", ec)
-		== std::make_tuple("foo:/[2001:ff00::1]:42/path/to/file", ""));
-	TEST_CHECK(ec == error_code(errors::unsupported_url_protocol));
-
-	ec.clear();
-	TEST_CHECK(split_url("foo:/", ec)
-		== std::make_tuple("foo:/", ""));
-	TEST_CHECK(ec == error_code(errors::unsupported_url_protocol));
-
-	ec.clear();
-	TEST_CHECK(split_url("//[2001:ff00::1]:42/path/to/file", ec)
-		== std::make_tuple("//[2001:ff00::1]:42/path/to/file", ""));
-	TEST_CHECK(ec == error_code(errors::unsupported_url_protocol));
-
-	ec.clear();
-	TEST_CHECK(split_url("//host.com/path?foo:bar@foo:", ec)
-		== std::make_tuple("//host.com/path?foo:bar@foo:", ""));
-	TEST_CHECK(ec == error_code(errors::unsupported_url_protocol));
+	// all parts are empty when the URL is invalid
+	TEST_CHECK(split("foo:/[2001:ff00::1]:42/path/to/file") == std::make_tuple("", "", "", ""));
+	TEST_CHECK(split("//host.com/path?foo:bar@foo:") == std::make_tuple("", "", "", ""));
+	TEST_CHECK(split("http://under_score.com/path") == std::make_tuple("", "", "", ""));
 
 	// test is_valid_tracker_url
 
@@ -1074,7 +1075,9 @@ TORRENT_TEST(parse_url_view)
 	TEST_EQUAL(v.auth, "u:p");
 	TEST_EQUAL(v.hostname, "::1");
 	TEST_EQUAL(v.port, 6969);
-	TEST_EQUAL(v.path, "/announce?a=b");
+	TEST_EQUAL(v.base, "udp://u:p@[::1]:6969");
+	TEST_EQUAL(v.path, "/announce");
+	TEST_EQUAL(v.query, "?a=b");
 
 	// the parts point into the input
 	TEST_CHECK(v.hostname.data() == url.data() + 11);
@@ -1082,7 +1085,8 @@ TORRENT_TEST(parse_url_view)
 
 	TEST_EQUAL(parse_url_view("http://host.com", ec).path, "");
 	TEST_CHECK(!ec);
-	TEST_EQUAL(parse_url_view("http://host.com?x", ec).path, "?x");
+	TEST_EQUAL(parse_url_view("http://host.com?x", ec).path, "");
+	TEST_EQUAL(parse_url_view("http://host.com?x", ec).query, "?x");
 }
 
 namespace {

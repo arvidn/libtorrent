@@ -654,13 +654,14 @@ void upnp::on_reply(aux::socket_package& s, error_code const& ec, std::size_t co
 
 	if (i == m_devices.end())
 	{
-		std::string protocol;
-		std::string auth;
 		error_code err;
 		// we don't have this device in our list. Add it
-		std::tie(protocol, auth, d.hostname, d.port, d.path)
-			= parse_url_components(d.url, err);
-		if (d.port == -1) d.port = protocol == "http" ? 80 : 443;
+		aux::url_view const parts = aux::parse_url_view(d.url, err);
+		d.hostname = std::string(parts.hostname);
+		d.port = parts.port;
+		d.path = aux::request_target(parts);
+		if (d.port == -1)
+			d.port = parts.protocol == "http" ? 80 : 443;
 
 		if (err)
 		{
@@ -677,13 +678,13 @@ void upnp::on_reply(aux::socket_package& s, error_code const& ec, std::size_t co
 		// ignore the auth here. It will be re-parsed
 		// by the http connection later
 
-		if (protocol != "http")
+		if (parts.protocol != "http")
 		{
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())
 			{
 				log("unsupported protocol %s from %s"
-					, protocol.c_str(), print_endpoint(from).c_str());
+					, std::string(parts.protocol).c_str(), print_endpoint(from).c_str());
 			}
 #endif
 			return;
@@ -1138,15 +1139,16 @@ void upnp::on_upnp_xml(error_code const& e
 	}
 	else d.control_url = s.control_url;
 
-	std::string protocol;
-	std::string auth;
 	error_code ec;
 	if (!d.control_url.empty() && d.control_url[0] == '/')
 	{
-		std::tie(protocol, auth, d.hostname, d.port, d.path)
-			= parse_url_components(d.url, ec);
-		if (d.port == -1) d.port = protocol == "http" ? 80 : 443;
-		d.control_url = protocol + "://" + d.hostname + ":"
+		aux::url_view const parts = aux::parse_url_view(d.url, ec);
+		d.hostname = std::string(parts.hostname);
+		d.port = parts.port;
+		d.path = aux::request_target(parts);
+		if (d.port == -1)
+			d.port = parts.protocol == "http" ? 80 : 443;
+		d.control_url = std::string(parts.protocol) + "://" + d.hostname + ":"
 			+ to_string(d.port).data() + s.control_url;
 	}
 
@@ -1178,9 +1180,12 @@ void upnp::on_upnp_xml(error_code const& e
 	}
 #endif
 
-	std::tie(protocol, auth, d.hostname, d.port, d.path)
-		= parse_url_components(d.control_url, ec);
-	if (d.port == -1) d.port = protocol == "http" ? 80 : 443;
+	aux::url_view const control = aux::parse_url_view(d.control_url, ec);
+	d.hostname = std::string(control.hostname);
+	d.port = control.port;
+	d.path = aux::request_target(control);
+	if (d.port == -1)
+		d.port = control.protocol == "http" ? 80 : 443;
 
 	if (ec)
 	{
