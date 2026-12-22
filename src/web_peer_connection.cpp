@@ -987,6 +987,8 @@ void web_peer_connection::handle_redirect(int const bytes_left)
 		if (m_web->have_files[file_index])
 		{
 			m_web->have_files.clear_bit(file_index);
+			m_web->redirected_files.resize(m_ti->num_files(), false);
+			m_web->redirected_files.set_bit(file_index);
 #ifndef TORRENT_DISABLE_LOGGING
 			peer_log(peer_log_alert::info, peer_log_alert::missing_file, "redirection | file: %d"
 				, static_cast<int>(file_index));
@@ -1148,6 +1150,27 @@ void web_peer_connection::on_receive(error_code const& error
 						, m_parser.status_code(), static_cast<int>(file_req.file_index));
 #endif
 				}
+
+				// a web seed created by a redirect, that has served data, refuses
+				// a request: the redirect was most likely to a signed URL that
+				// has expired. The URLs of its other files were handed out the
+				// same way, so give all of them back to the web seeds that
+				// redirected here, to be redirected to fresh URLs, and remove
+				// this one. A redirect target that refuses from the start is kept
+				// as before, or it would be redirected to again and again. 429
+				// asks us to come back later (Retry-After), it's not an expiry
+				int const status = m_parser.status_code();
+				if (m_web->ephemeral && m_web->served && status >= 400 && status < 500
+					&& status != 429)
+				{
+					auto t = associated_torrent().lock();
+					TORRENT_ASSERT(t);
+					for (auto const& r : m_web->redirects)
+						t->restore_redirected_file(r.first);
+					received_bytes(0, int(recv_buffer.size()));
+					disable(error_code(status, http_category()));
+					return;
+				}
 				handle_error(int(recv_buffer.size()));
 				return;
 			}
@@ -1159,6 +1182,8 @@ void web_peer_connection::on_receive(error_code const& error
 			}
 
 			m_server_string = get_peer_name(m_parser, m_host);
+
+			m_web->served = true;
 
 			recv_buffer = recv_buffer.subspan(m_body_start);
 
