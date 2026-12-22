@@ -22,6 +22,7 @@ see LICENSE file.
 #include "libtorrent/session.hpp"
 #include "libtorrent/settings_pack.hpp"
 #include "libtorrent/alert_types.hpp"
+#include "libtorrent/session_stats.hpp"
 #include "libtorrent/aux_/escape_string.hpp" // for i2p_destination_hash
 
 #include <array>
@@ -673,6 +674,55 @@ TORRENT_TEST(incoming_i2p_with_outgoing_interfaces)
 		},
 		seconds(10)));
 	TEST_CHECK(!blocked);
+}
+
+// an incoming i2p connection says nothing about whether our listen port is
+// reachable
+TORRENT_TEST(incoming_i2p_not_has_incoming_connections)
+{
+	io_context ios;
+	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
+
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "127.0.0.1:0");
+	pack.set_str(settings_pack::i2p_hostname, "127.0.0.1");
+	pack.set_int(settings_pack::i2p_port, sam.local_endpoint().port());
+	lt::session ses(pack);
+
+	tcp::socket ctrl(ios);
+	tcp::socket accept(ios);
+	serve_sam_session(ios, sam, ctrl);
+	TEST_CHECK(serve_sam_accept(ios, sam, accept));
+
+	// incoming connections are rejected unless there's an active torrent
+	add_torrent_params atp = ::create_torrent(nullptr, "temporary", 16 * 1024, 13, false);
+	atp.save_path = ".";
+	atp.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
+	ses.async_add_torrent(std::move(atp));
+	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type, "ses"));
+
+	write_sam_line(accept, "STREAM STATUS RESULT=OK\n");
+	write_sam_line(accept, std::string(512, 'b') + "AAAA\n");
+
+	TEST_CHECK(wait_for_alert(
+		ses,
+		"ses",
+		[](alert const* a) {
+			auto const* ic = alert_cast<incoming_connection_alert>(a);
+			return ic && ic->socket_type == socket_type_t::i2p;
+		},
+		seconds(10)));
+
+	ses.post_session_stats();
+	alert const* a = wait_for_alert(ses, session_stats_alert::alert_type, "ses");
+	TEST_CHECK(a != nullptr);
+	if (a == nullptr)
+		return;
+	int const idx = find_metric_idx("net.has_incoming_connections");
+	TEST_CHECK(idx >= 0);
+	if (idx < 0)
+		return;
+	TEST_EQUAL(alert_cast<session_stats_alert>(a)->counters()[idx], 0);
 }
 
 TORRENT_TEST(outgoing_i2p_with_outgoing_interfaces)

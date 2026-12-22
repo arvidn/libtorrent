@@ -3513,7 +3513,7 @@ retry:
 		// coming from our own client through local service discovery
 		// and it does not reflect whether or not a router is open
 		// for incoming connections or not.
-		if (!is_local(endp.address()))
+		if (!i2p && !is_local(endp.address()))
 			m_stats_counters.set_value(counters::has_incoming_connections, 1);
 
 		// i2p peers have no IP address to filter on. This filter is also
