@@ -304,6 +304,7 @@ namespace libtorrent {
 		// be assumed we have already
 
 		int const payload_blocks = payload_blocks_in_piece(piece);
+		TORRENT_ASSERT(payload_blocks > 0);
 
 		int block_idx = 0;
 		for (auto& info : mutable_blocks_for_piece(ret))
@@ -328,8 +329,9 @@ namespace libtorrent {
 		}
 		downloading_iter = m_downloads[download_state].insert(downloading_iter, ret);
 
-		// in case every block was a pad block, we need to make sure the piece
-		// structure is correctly categorised
+		// a new piece has nothing in flight, so this only moves a filtered piece
+		// to the zero priority bucket. A piece made up entirely of pad blocks
+		// is never added here, set_pad_bytes() marks it as had
 		downloading_iter = update_piece_state(downloading_iter);
 
 #if TORRENT_USE_INVARIANT_CHECKS
@@ -405,6 +407,17 @@ namespace libtorrent {
 		downloading_piece const& dp) const
 	{
 		return const_cast<piece_picker*>(this)->mutable_blocks_for_piece(dp);
+	}
+
+	bool piece_picker::is_effectively_open(downloading_piece const& dp) const
+	{
+		int const pad_blocks = blocks_in_piece(dp.index) - payload_blocks_in_piece(dp.index);
+		TORRENT_ASSERT(dp.finished >= pad_blocks);
+		// a locked piece is waiting for restore_piece(). Erasing it would make
+		// it pickable while the disk thread may still be clearing it
+		return !dp.locked
+			&& dp.requested + dp.writing + dp.hashing == 0
+			&& dp.finished == pad_blocks;
 	}
 
 #if TORRENT_USE_INVARIANT_CHECKS
@@ -1115,8 +1128,13 @@ namespace libtorrent {
 		if (!blocks.empty())
 		{
 			auto const binfo = mutable_blocks_for_piece(*i);
+			int const payload_blocks = payload_blocks_in_piece(index);
 			for (int const block : blocks)
 			{
+				// pad blocks are never downloaded, so they can't have failed.
+				// Resetting one would make us request it from peers
+				TORRENT_ASSERT(block < payload_blocks);
+				if (block >= payload_blocks) continue;
 				block_info& info = binfo[block];
 				TORRENT_ASSERT(info.state >= block_info::state_writing);
 				if (info.state == block_info::state_writing)
@@ -1141,7 +1159,7 @@ namespace libtorrent {
 			i = update_piece_state(i);
 		}
 
-		if (blocks.empty() || i->requested + i->finished + i->writing == 0)
+		if (blocks.empty() || is_effectively_open(*i))
 		{
 			erase_download_piece(i);
 
@@ -3005,7 +3023,7 @@ get_out:
 		{
 			new_state = piece_pos::piece_zero_prio;
 		}
-		else if (dp->requested + dp->finished + dp->writing + dp->hashing == 0)
+		else if (is_effectively_open(*dp))
 		{
 			new_state = piece_pos::piece_open;
 		}
@@ -3204,6 +3222,10 @@ get_out:
 		piece_pos& p = m_piece_map[block.piece_index];
 		if (p.download_queue() == piece_pos::piece_open)
 		{
+			// pad blocks are implicitly finished, there's no reason to start
+			// the piece for one
+			if (block.block_index >= payload_blocks_in_piece(block.piece_index)) return false;
+
 #ifdef TORRENT_EXPENSIVE_INVARIANT_CHECKS
 			INVARIANT_CHECK;
 #endif
@@ -3366,6 +3388,10 @@ get_out:
 			// if we already have this piece, just ignore this
 			if (have_piece(block.piece_index)) return false;
 
+			// pad blocks are implicitly finished, there's no reason to start
+			// the piece for one
+			if (block.block_index >= payload_blocks_in_piece(block.piece_index)) return false;
+
 			int const prio = p.priority(this);
 			TORRENT_ASSERT(prio < int(m_priority_boundaries.size())
 				|| m_dirty);
@@ -3456,8 +3482,7 @@ get_out:
 		TORRENT_ASSERT(piece < m_piece_map.end_index());
 
 		piece_pos& p = m_piece_map[piece];
-		// if this piece was cancelled/aborted while hashing, the piece has been
-		// removed from the list
+		// the piece may have been removed while hashing, e.g. by restore_piece()
 		if (!p.downloading()) return;
 		auto i = find_dl_piece(p.download_queue(), piece);
 		TORRENT_ASSERT(i != m_downloads[p.download_queue()].end());
@@ -3471,6 +3496,21 @@ get_out:
 		TORRENT_ASSERT(i->hashing > 0);
 		--i->hashing;
 #endif
+
+		// a piece whose blocks were cancelled or aborted while hashing is kept
+		// until now. Had it been removed, it could be picked and downloaded
+		// again, and this hash result would be attributed to the new download
+		if (is_effectively_open(*i))
+		{
+			int const prev_priority = p.priority(this);
+			erase_download_piece(i);
+			int const new_priority = p.priority(this);
+
+			if (m_dirty) return;
+			if (new_priority == prev_priority) return;
+			if (prev_priority == -1) add(piece);
+			else update(prev_priority, p.index);
+		}
 	}
 
 	// calling this function prevents this piece from being picked
@@ -3562,7 +3602,7 @@ get_out:
 
 		i = update_piece_state(i);
 
-		if (i->finished + i->writing + i->requested + i->hashing == 0)
+		if (is_effectively_open(*i))
 		{
 			piece_pos& p = m_piece_map[block.piece_index];
 			int const prev_priority = p.priority(this);
@@ -3611,7 +3651,7 @@ get_out:
 			// i may be invalid after this call
 			i = update_piece_state(i);
 
-			if (i->finished + i->writing + i->requested + i->hashing == 0)
+			if (is_effectively_open(*i))
 			{
 				int const prev_priority = p.priority(this);
 				erase_download_piece(i);
@@ -3653,6 +3693,10 @@ get_out:
 		{
 			// if we already have this piece, just ignore this
 			if (have_piece(block.piece_index)) return;
+
+			// pad blocks are implicitly finished, there's no reason to start
+			// the piece for one
+			if (block.block_index >= payload_blocks_in_piece(block.piece_index)) return;
 
 #ifdef TORRENT_EXPENSIVE_INVARIANT_CHECKS
 			INVARIANT_CHECK;
@@ -3900,7 +3944,7 @@ get_out:
 
 		// if there are no other blocks in this piece
 		// that's being downloaded, remove it from the list
-		if (i->requested + i->finished + i->writing + i->hashing == 0)
+		if (is_effectively_open(*i))
 		{
 			TORRENT_ASSERT(prev_prio < int(m_priority_boundaries.size())
 				|| m_dirty);

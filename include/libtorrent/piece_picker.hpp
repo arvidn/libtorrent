@@ -569,6 +569,10 @@ namespace libtorrent {
 
 		span<block_info> mutable_blocks_for_piece(downloading_piece const& dp);
 
+		// true if no payload block of the piece is requested, writing,
+		// finished or hashing. Pad blocks are always finished.
+		bool is_effectively_open(downloading_piece const& dp) const;
+
 		std::tuple<bool, bool, int, int> requested_from(
 			piece_picker::downloading_piece const& p
 			, int num_blocks_in_piece, torrent_peer* peer) const;
