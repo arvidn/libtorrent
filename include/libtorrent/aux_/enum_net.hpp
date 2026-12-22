@@ -34,6 +34,10 @@ see LICENSE file.
 
 #include <vector>
 
+#if TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
+struct rt_msghdr;
+#endif
+
 namespace libtorrent::aux {
 
 	// internal
@@ -96,6 +100,10 @@ enum class if_state : std::uint8_t {
 		char name[64]{};
 		int mtu = 0;
 	};
+
+#if TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
+	TORRENT_EXTRA_EXPORT bool parse_sysctl_route(rt_msghdr* rtm, ip_route& route);
+#endif
 
 	// returns a list of the configured IP interfaces
 	// on the machine

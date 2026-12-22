@@ -17,13 +17,15 @@ see LICENSE file.
 
 #include "libtorrent/error_code.hpp"
 #include "libtorrent/io_context.hpp"
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+#include "libtorrent/span.hpp"
+#endif
 
 namespace libtorrent { namespace aux {
 
 	struct TORRENT_EXTRA_EXPORT ip_change_notifier
 	{
-		// cb will be invoked  when a change is detected in the
-		// system's IP addresses
+		// Invokes cb when the watched network configuration changes.
 		virtual void async_wait(std::function<void(error_code const&)> cb) = 0;
 		virtual void cancel() = 0;
 
@@ -31,6 +33,11 @@ namespace libtorrent { namespace aux {
 	};
 
 	TORRENT_EXTRA_EXPORT std::unique_ptr<ip_change_notifier> create_ip_notifier(io_context& ios);
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+	// Returns null if routing notifications are unavailable.
+	TORRENT_EXTRA_EXPORT std::unique_ptr<ip_change_notifier> create_route_notifier(io_context& ios);
+	TORRENT_EXTRA_EXPORT bool is_ip_route_change(span<char const> msg);
+#endif
 }}
 
 #endif

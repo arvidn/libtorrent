@@ -11,10 +11,15 @@ see LICENSE file.
 #include "test.hpp"
 #include "setup_transfer.hpp" // for supports_ipv6
 #include "libtorrent/aux_/enum_net.hpp"
+#include "libtorrent/aux_/ip_notifier.hpp"
 #include "libtorrent/address.hpp"
 #include "libtorrent/aux_/ip_helpers.hpp"
 #include "libtorrent/error_code.hpp"
 #include <cstring>
+
+#if defined __APPLE__ && TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
+#include "libtorrent/aux_/route.h"
+#endif
 
 using namespace lt;
 using namespace lt::aux;
@@ -321,3 +326,87 @@ TORRENT_TEST(has_internet_route)
 	TEST_CHECK(has_internet_route("tun1", AF_INET, routes));
 	TEST_CHECK(has_internet_route("tun1", AF_INET6, routes));
 }
+
+#if defined __APPLE__ && TORRENT_USE_SYSCTL && !defined TORRENT_BUILD_SIMULATOR
+TORRENT_TEST(darwin_ipv4_interface_route)
+{
+	// Darwin pads routing sockaddrs to four bytes. The link gateway takes
+	// twelve bytes and the compact /1 netmask has only one address byte.
+	struct
+	{
+		rt_msghdr header{};
+		sockaddr_in dst{};
+		char gateway[12]{};
+		char mask[8]{};
+	} msg;
+	msg.header.rtm_msglen = sizeof(msg);
+	msg.header.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_NETMASK;
+	msg.header.rtm_flags = RTF_UP;
+	msg.dst.sin_len = sizeof(msg.dst);
+	msg.dst.sin_family = AF_INET;
+	msg.dst.sin_addr.s_addr = htonl(0x80000000);
+	msg.gateway[0] = sizeof(msg.gateway);
+	msg.gateway[1] = AF_LINK;
+	msg.mask[0] = 5;
+	msg.mask[4] = static_cast<char>(0x80);
+	// Padding is outside sa_len and must not become part of the mask.
+	msg.mask[5] = 1;
+
+	ip_route route;
+	TEST_CHECK(parse_sysctl_route(&msg.header, route));
+	TEST_EQUAL(route.destination, make_address("128.0.0.0"));
+	TEST_EQUAL(route.netmask, make_address("128.0.0.0"));
+	TEST_CHECK(route.gateway.is_unspecified());
+
+	for (int flag : {RTF_HOST, RTF_IFSCOPE, RTF_REJECT, RTF_BLACKHOLE})
+	{
+		msg.header.rtm_flags = RTF_UP | flag;
+		TEST_CHECK(!parse_sysctl_route(&msg.header, route));
+	}
+	msg.header.rtm_flags = 0;
+	TEST_CHECK(!parse_sysctl_route(&msg.header, route));
+}
+#endif
+
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+TORRENT_TEST(darwin_route_change_notification)
+{
+	struct
+	{
+		rt_msghdr header{};
+		char destination[sizeof(sockaddr_in6)]{};
+	} msg;
+	msg.header.rtm_version = RTM_VERSION;
+	msg.header.rtm_addrs = RTA_DST;
+
+	auto const changed = [&] {
+		return is_ip_route_change({reinterpret_cast<char const*>(&msg), msg.header.rtm_msglen});
+	};
+	for (int family : {AF_INET, AF_INET6})
+	{
+		msg.destination[0] = family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+		msg.destination[1] = static_cast<char>(family);
+		msg.header.rtm_msglen = sizeof(rt_msghdr) + msg.destination[0];
+		for (int type : {RTM_ADD, RTM_DELETE, RTM_CHANGE})
+		{
+			msg.header.rtm_type = static_cast<unsigned char>(type);
+			// A route mutation can omit the outgoing interface index.
+			TEST_CHECK(changed());
+		}
+		for (int type : {RTM_GET, RTM_MISS, RTM_IFINFO})
+		{
+			msg.header.rtm_type = static_cast<unsigned char>(type);
+			TEST_CHECK(!changed());
+		}
+	}
+
+	msg.header.rtm_type = RTM_ADD;
+	// Even a truncated mutation should trigger an authoritative route check.
+	TEST_CHECK(is_ip_route_change({reinterpret_cast<char const*>(&msg), sizeof(rt_msghdr)}));
+	msg.header.rtm_errno = EEXIST;
+	TEST_CHECK(!changed());
+	msg.header.rtm_errno = 0;
+	msg.destination[1] = AF_LINK;
+	TEST_CHECK(!changed());
+}
+#endif

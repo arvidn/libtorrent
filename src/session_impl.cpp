@@ -346,6 +346,9 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 				// remove the matched endpoint so that another socket can't match it
 				// this also signals to the caller that it doesn't need to create a
 				// socket for the endpoint
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+				sock->watch_routes = match->watch_routes;
+#endif
 				eps.erase(match);
 				return true;
 			}
@@ -355,6 +358,21 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 			}
 		});
 	}
+
+	namespace {
+	bool local_by_routes(string_view const device, address const& addr, span<ip_route const> routes)
+	{
+		return has_any_internet_route(routes) && !has_internet_route(device, family(addr), routes);
+	}
+	}
+
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+	bool listen_socket_t::route_classification_changed(span<ip_route const> routes) const
+	{
+		return watch_routes && (bool(flags & local_network)
+			!= local_by_routes(device, local_endpoint.address(), routes));
+	}
+#endif
 
 	// To comply with BEP 45 multi homed clients must run separate DHT nodes
 	// on each interface they use to talk to the DHT. This is enforced
@@ -403,16 +421,26 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 				// if "routes" does not contain a single route to the internet,
 				// we don't use the last case. On MacOS, we can be notified of
 				// network changes *before* the routing table is updated
-				bool const local = ipface.interface_address.is_loopback()
+				bool const always_local = ipface.interface_address.is_loopback()
 					|| is_link_local(ipface.interface_address)
-					|| (ipface.flags & if_flags::loopback)
-					|| (!is_global(ipface.interface_address) && has_any_internet_route(routes)
-						&& !has_internet_route(
-							ipface.name, family(ipface.interface_address), routes));
+					|| (ipface.flags & if_flags::loopback);
+				bool const depends_on_routes = !always_local && !is_global(ipface.interface_address);
+				bool const local = always_local || (depends_on_routes
+					&& local_by_routes(ipface.name, ipface.interface_address, routes));
 
 				eps.emplace_back(ipface.interface_address, uep.port, uep.device
 					, uep.ssl, uep.flags | listen_socket_t::was_expanded
 					| (local ? listen_socket_t::local_network : listen_socket_flags_t{}));
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+				if (depends_on_routes && (ipface.flags & if_flags::pointopoint)
+					&& !(uep.flags & listen_socket_t::local_network))
+				{
+					// Keep the device used to classify this address. Another interface's
+					// subnet can also match it when expand_devices() fills in the netmask.
+					eps.back().device = ipface.name;
+					eps.back().watch_routes = true;
+				}
+#endif
 			}
 		}
 	}
@@ -1933,6 +1961,9 @@ namespace {
 		ret->ssl = lep.ssl;
 		ret->original_port = bind_ep.port();
 		ret->flags = lep.flags;
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+		ret->watch_routes = lep.watch_routes;
+#endif
 		ret->netmask = lep.netmask;
 		operation_t last_op = operation_t::unknown;
 		socket_type_t const sock_type
@@ -2322,6 +2353,38 @@ retry:
 		reopen_network_sockets({});
 	}
 
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+	void session_impl::on_route_change(error_code const& ec)
+	{
+		if (ec || m_abort || !m_route_notifier) return;
+		m_route_notifier->async_wait([this](error_code const& e)
+			{ wrap(&session_impl::on_route_change, e); });
+
+		if (m_retry_route_check == max_time()) check_route_changes();
+	}
+
+	void session_impl::check_route_changes()
+	{
+		m_retry_route_check = max_time();
+		if (std::none_of(m_listen_sockets.begin(), m_listen_sockets.end()
+			, [](auto const& s) { return s->watch_routes; })) return;
+
+		error_code err;
+		auto routes = enum_routes(m_io_context, err);
+		if (err)
+		{
+			// The notification is consumed. The table can grow between sysctl's
+			// size query and its read, without another notification to wake us.
+			m_retry_route_check = aux::time_now() + route_check_retry_interval;
+			return;
+		}
+
+		if (std::any_of(m_listen_sockets.begin(), m_listen_sockets.end()
+			, [&](auto const& s) { return s->route_classification_changed(routes); }))
+			reopen_listen_sockets(false, std::move(routes));
+	}
+#endif
+
 	// TODO: could this function be merged with expand_unspecified_addresses?
 	// right now both listen_endpoint_t and listen_interface_t are almost
 	// identical, maybe the latter could be removed too
@@ -2363,7 +2426,8 @@ retry:
 		}
 	}
 
-	void session_impl::reopen_listen_sockets(bool const map_ports)
+	void session_impl::reopen_listen_sockets(bool const map_ports
+		, std::optional<std::vector<ip_route>> routes)
 	{
 #ifndef TORRENT_DISABLE_LOGGING
 		session_log("reopen listen sockets");
@@ -2405,6 +2469,15 @@ retry:
 			{
 				m_cached_interfaces = ifs;
 			}
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+			// A route-driven rebind needs both snapshots. Preserve existing
+			// listeners if the interface list could not be read.
+			if (routes && ec)
+			{
+				m_retry_route_check = aux::time_now() + route_check_retry_interval;
+				return;
+			}
+#endif
 		}
 
 		if (use_proxy)
@@ -2422,11 +2495,14 @@ retry:
 		}
 		else
 		{
-			auto const routes = enum_routes(m_io_context, ec);
-			if (ec && m_alerts.should_post<listen_failed_alert>())
+			if (!routes)
 			{
-				m_alerts.emplace_alert<listen_failed_alert>(""
-					, operation_t::enum_route, ec, socket_type_t::tcp);
+				routes = enum_routes(m_io_context, ec);
+				if (ec && m_alerts.should_post<listen_failed_alert>())
+				{
+					m_alerts.emplace_alert<listen_failed_alert>(""
+						, operation_t::enum_route, ec, socket_type_t::tcp);
+				}
 			}
 
 			// expand device names and populate eps
@@ -2473,9 +2549,9 @@ retry:
 			// because for IPv6 this is not following BEP 32 and BEP 45. See:
 			// https://www.bittorrent.org/beps/bep_0032.html
 			// https://www.bittorrent.org/beps/bep_0045.html
-			if (!routes.empty()) expand_unspecified_address(ifs, routes, eps);
+			if (!routes->empty()) expand_unspecified_address(ifs, *routes, eps);
 #else
-			expand_unspecified_address(ifs, routes, eps);
+			expand_unspecified_address(ifs, *routes, eps);
 #endif
 			expand_devices(ifs, eps);
 		}
@@ -3952,6 +4028,10 @@ retry:
 
 		int const tick_interval_ms = aux::numeric_cast<int>(total_milliseconds(now - m_last_second_tick));
 		m_last_second_tick = now;
+
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+		if (!m_abort && now >= m_retry_route_check) check_route_changes();
+#endif
 
 		std::int32_t const stime = session_time();
 		if (stime > 65000)
@@ -7410,6 +7490,12 @@ retry:
 
 		if (m_ip_notifier) return;
 
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+		m_route_notifier = create_route_notifier(m_io_context);
+		if (m_route_notifier)
+			m_route_notifier->async_wait([this](error_code const& e)
+				{ wrap(&session_impl::on_route_change, e); });
+#endif
 		m_ip_notifier = create_ip_notifier(m_io_context);
 		m_ip_notifier->async_wait([this](error_code const& e)
 			{ wrap(&session_impl::on_ip_change, e); });
@@ -7512,6 +7598,14 @@ retry:
 
 	void session_impl::stop_ip_notifier()
 	{
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+		m_retry_route_check = max_time();
+		if (m_route_notifier)
+		{
+			m_route_notifier->cancel();
+			m_route_notifier.reset();
+		}
+#endif
 		if (!m_ip_notifier) return;
 
 		m_ip_notifier->cancel();

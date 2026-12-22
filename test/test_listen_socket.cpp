@@ -451,6 +451,7 @@ void test_expand_unspecified_if_flags(interface_flags const flags
 	std::vector<ip_interface> const ifs = { ifc("192.168.1.2", "eth0", flags) };
 	eps_t eps = { ep("0.0.0.0", 6881) };
 	aux::expand_unspecified_address(ifs, routes, eps);
+	aux::expand_devices(ifs, eps);
 	TEST_CHECK((eps == expected));
 }
 
@@ -473,8 +474,8 @@ TORRENT_TEST(expand_unspecified_ppp)
 	// as any other interface. eth0 has no route in test_expand_unspecified_if_flags()
 	// (the only route is on eth99), so it's local whether or not it's PPP.
 	test_expand_unspecified_if_flags(
-		if_flags::up | if_flags::pointopoint, eps_t{ep("192.168.1.2", 6881, local)});
-	test_expand_unspecified_if_flags(if_flags::up, eps_t{ ep("192.168.1.2", 6881, local) });
+		if_flags::up | if_flags::pointopoint, eps_t{ep("192.168.1.2", 6881, "eth0", local)});
+	test_expand_unspecified_if_flags(if_flags::up, eps_t{ ep("192.168.1.2", 6881, "eth0", local) });
 }
 
 TORRENT_TEST(expand_unspecified_ppp_with_route)
@@ -490,18 +491,67 @@ TORRENT_TEST(expand_unspecified_ppp_with_route)
 		ifc("192.168.1.2", "eth0", if_flags::up | if_flags::pointopoint)};
 	eps_t eps = {ep("0.0.0.0", 6881)};
 	aux::expand_unspecified_address(ifs, routes, eps);
-	TEST_CHECK((eps == eps_t{ep("192.168.1.2", 6881, global)}));
+	aux::expand_devices(ifs, eps);
+	TEST_CHECK((eps == eps_t{ep("192.168.1.2", 6881, "eth0", global)}));
 }
+
+#if TORRENT_USE_ROUTE_SOCKET_NOTIFIER
+TORRENT_TEST(delayed_point_to_point_routes)
+{
+	auto const ptp = if_flags::up | if_flags::pointopoint;
+	std::vector<ip_interface> const ifs = {
+		// The LAN subnet also covers the tunnel address.
+		ifc("10.0.0.1", "lan0", "255.0.0.0"),
+		ifc("10.13.37.2", "tun0", ptp, "255.255.255.255"),
+		ifc("169.254.1.1", "tun1", ptp, "255.255.0.0")
+	};
+	std::vector<ip_route> const before = {rt("0.0.0.0", "lan0", "10.0.0.254")};
+	auto after = before;
+	after.push_back(rt("128.0.0.0", "tun0", "0.0.0.0"));
+
+	auto expand = [&](std::vector<ip_route> const& routes, aux::listen_socket_flags_t flags)
+	{
+		eps_t eps = {ep("0.0.0.0", 6881, flags)};
+		aux::expand_unspecified_address(ifs, routes, eps);
+		aux::expand_devices(ifs, eps);
+		return eps;
+	};
+
+	auto const initial = expand(before, aux::listen_socket_t::accept_incoming);
+	TEST_EQUAL(initial.size(), 3);
+	if (initial.size() != 3) return;
+	TEST_CHECK(initial[1].flags & aux::listen_socket_t::local_network);
+	TEST_CHECK(initial[1].watch_routes);
+	TEST_CHECK(!initial[0].watch_routes);
+	TEST_CHECK(!initial[2].watch_routes);
+
+	TEST_EQUAL(initial[1].device, "tun0");
+	auto socket = sock("10.13.37.2", 6881, 6881, initial[1].device.c_str());
+	socket->flags = initial[1].flags;
+	socket->watch_routes = initial[1].watch_routes;
+	TEST_CHECK(!socket->route_classification_changed(before));
+	TEST_CHECK(socket->route_classification_changed(after));
+
+	auto const updated = expand(after, aux::listen_socket_t::accept_incoming);
+	TEST_CHECK(!(updated[1].flags & aux::listen_socket_t::local_network));
+	socket->flags = updated[1].flags;
+	TEST_CHECK(!socket->route_classification_changed(after));
+	TEST_CHECK(socket->route_classification_changed(before));
+
+	auto const forced_local = expand(after, aux::listen_socket_t::local_network);
+	TEST_CHECK(!forced_local[1].watch_routes);
+}
+#endif
 
 TORRENT_TEST(expand_unspecified_down_if)
 {
 	test_expand_unspecified_if_flags({}, eps_t{});
-	test_expand_unspecified_if_flags(if_flags::up, eps_t{ ep("192.168.1.2", 6881, local) });
+	test_expand_unspecified_if_flags(if_flags::up, eps_t{ ep("192.168.1.2", 6881, "eth0", local) });
 }
 
 TORRENT_TEST(expand_unspecified_if_loopback)
 {
-	test_expand_unspecified_if_flags(if_flags::up | if_flags::loopback, eps_t{ ep("192.168.1.2", 6881, local) });
+	test_expand_unspecified_if_flags(if_flags::up | if_flags::loopback, eps_t{ ep("192.168.1.2", 6881, "eth0", local) });
 }
 
 TORRENT_TEST(expand_unspecified_global_address)
