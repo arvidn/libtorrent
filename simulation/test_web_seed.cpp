@@ -810,6 +810,55 @@ TORRENT_TEST(web_seed_redirect_cross_origin_external_auth)
 	test_redirect_auth("http://3.3.3.3:4444/file1_redirected", false, true);
 }
 
+// when peer connections aren't proxied, the web seed connects directly to the
+// web server, so no proxy headers should be sent
+TORRENT_TEST(web_seed_no_proxy_auth_to_web_server)
+{
+	using namespace lt;
+	file_storage fs;
+	fs.add_file("file1", 0xc000);
+	lt::add_torrent_params params = ::create_torrent(fs);
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+
+	bool web_server_was_hit = false;
+	bool proxy_headers = false;
+
+	run_test(
+		[&params](lt::session& ses)
+		{
+			settings_pack pack;
+			pack.set_int(settings_pack::proxy_type, settings_pack::http_pw);
+			pack.set_str(settings_pack::proxy_hostname, "50.50.50.50");
+			pack.set_str(settings_pack::proxy_username, "testuser");
+			pack.set_str(settings_pack::proxy_password, "testpass");
+			pack.set_int(settings_pack::proxy_port, 4445);
+			pack.set_bool(settings_pack::proxy_peer_connections, false);
+			ses.apply_settings(pack);
+
+			ses.async_add_torrent(params);
+		},
+		[](lt::session&, lt::alert const*) {},
+		[&](sim::simulation& sim, lt::session&)
+		{
+			sim::asio::io_context web_server(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http(web_server, 8080);
+			http.register_handler("/file1"
+				, [&](std::string, std::string, std::map<std::string, std::string>& headers)
+			{
+				web_server_was_hit = true;
+				if (headers.count("proxy-authorization") || headers.count("proxy-connection"))
+					proxy_headers = true;
+				return sim::send_response(404, "Not Found", 0);
+			});
+
+			sim.run();
+		}
+	);
+
+	TEST_CHECK(web_server_was_hit);
+	TEST_CHECK(!proxy_headers);
+}
+
 TORRENT_TEST(urlseed_timeout)
 {
 	bool timeout = false;
