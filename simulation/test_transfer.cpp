@@ -9,6 +9,8 @@ see LICENSE file.
 
 #include "transfer_sim.hpp"
 #include "libtorrent/load_torrent.hpp"
+#include "libtorrent/read_resume_data.hpp"
+#include "libtorrent/write_resume_data.hpp"
 
 #include <functional>
 #include <set>
@@ -419,6 +421,265 @@ TORRENT_TEST(is_finished)
 			TEST_EQUAL(is_finished(*ses[1]), true);
 		});
 }
+
+namespace {
+
+// with tx::v2_only | tx::multiple_files, files are file-1, a pad file, file-2,
+// a pad file, file-3 and a pad file. file-2 spans more than one piece, and a magnet
+// download has no piece layer for it until peers send one
+lt::file_index_t const middle_file{2};
+
+// sets file-2 to dont_download. Before the metadata arrives the priorities
+// are only stored, and test_disk_io (which by default fails every
+// async_set_file_priority()) is not involved
+void skip_middle_file(lt::torrent_handle const& h)
+{
+	std::vector<lt::download_priority_t> prio(6, lt::default_priority);
+	prio[std::size_t(static_cast<int>(middle_file))] = lt::dont_download;
+	h.prioritize_files(prio);
+}
+
+void check_layout(lt::torrent_handle const& h)
+{
+	auto const& fs = h.torrent_file()->layout();
+	TEST_EQUAL(fs.num_files(), 6);
+	TEST_CHECK(!fs.pad_file_at(middle_file));
+	TEST_CHECK(fs.file_size(middle_file) > fs.piece_length());
+}
+
+bool has_piece_layer(lt::torrent_handle const& h)
+{
+	auto const layers = h.piece_layers();
+	return int(layers[std::size_t(static_cast<int>(middle_file))].size())
+		== h.torrent_file()->layout().file_num_pieces(middle_file);
+}
+
+} // anonymous namespace
+
+// a priority 0 file of a v2 magnet download never gets its piece layer. The
+// torrent finishes without it, and a copy of the torrent with hashes is not
+// available (see the check at the end of run_test())
+TORRENT_TEST(v2_magnet_priority_0_file)
+{
+	run_test(
+		no_init,
+		[](lt::session&, lt::alert const* a) {
+			if (auto const* ta = alert_cast<add_torrent_alert>(a))
+				skip_middle_file(ta->handle);
+			else if (auto const* ma = alert_cast<metadata_received_alert>(a))
+				check_layout(ma->handle);
+		},
+		[](std::shared_ptr<lt::session> ses[2]) {
+			TEST_EQUAL(is_seed(*ses[0]), false);
+			TEST_EQUAL(is_finished(*ses[0]), true);
+			TEST_CHECK(!has_piece_layer(ses[0]->get_torrents()[0]));
+#if TORRENT_ABI_VERSION < 4
+			// a torrent missing a piece layer is not a valid copy
+			TEST_CHECK(!ses[0]->get_torrents()[0].torrent_file_with_hashes());
+#endif
+		},
+		tx::v2_only | tx::magnet_download | tx::multiple_files);
+}
+
+// a priority 0 file without its piece layer survives a resume. The resume
+// data can only be written as a .torrent file that leaves that piece layer
+// out, and once the file is wanted again, the torrent completes
+TORRENT_TEST(v2_magnet_priority_0_file_resume)
+{
+	bool saved = false;
+	bool readded = false;
+	std::vector<char> resume;
+	run_test(
+		no_init,
+		[&](lt::session& ses, lt::alert const* a) {
+			if (auto const* ta = alert_cast<add_torrent_alert>(a))
+			{
+				if (!readded) skip_middle_file(ta->handle);
+			}
+			else if (auto const* ma = alert_cast<metadata_received_alert>(a))
+				check_layout(ma->handle);
+			else if (auto const* fa = alert_cast<torrent_finished_alert>(a))
+			{
+				if (saved) return;
+				saved = true;
+				TEST_CHECK(!has_piece_layer(fa->handle));
+				fa->handle.save_resume_data(torrent_handle::save_info_dict);
+			}
+			else if (auto const* rd = alert_cast<save_resume_data_alert>(a))
+			{
+				lt::error_code ec;
+				try { lt::write_torrent_file(rd->params); }
+				catch (lt::system_error const& e) { ec = e.code(); }
+				TEST_EQUAL(ec, lt::error_code(lt::errors::torrent_invalid_piece_layer));
+
+				lt::entry const e = lt::write_torrent_file(rd->params
+					, lt::write_flags::allow_missing_piece_layer);
+				auto const& fs = rd->params.ti->layout();
+				auto const& layers = e["piece layers"].dict();
+				TEST_CHECK(layers.find(fs.root(middle_file).to_string()) == layers.end());
+
+				resume = lt::write_resume_data_buf(rd->params);
+				ses.remove_torrent(rd->handle);
+			}
+			else if (alert_cast<torrent_removed_alert>(a))
+			{
+				lt::add_torrent_params atp = lt::read_resume_data(resume);
+				// the resume data also holds the piece priorities that follow
+				// from the file priorities
+				atp.file_priorities.assign(6, lt::default_priority);
+				atp.piece_priorities.clear();
+				readded = true;
+				ses.async_add_torrent(std::move(atp));
+			}
+		},
+		[&](std::shared_ptr<lt::session> ses[2]) {
+			TEST_CHECK(readded);
+			TEST_EQUAL(is_seed(*ses[0]), true);
+			TEST_CHECK(has_piece_layer(ses[0]->get_torrents()[0]));
+		},
+		tx::v2_only | tx::magnet_download | tx::multiple_files);
+}
+
+#ifndef TORRENT_DISABLE_LOGGING
+// a piece of file-2 fails its hash check, which queues a request for its
+// block hashes. file-2 is then set to dont_download before that request goes
+// out, which shrinks its tree to the piece layer. The queued request must be
+// dropped with the block layer: its reply would be ignored for the unwanted
+// file, so it would be sent again every few seconds while data arrives.
+//
+// The observable is the downloader's own outgoing HASH_REQUEST messages, as
+// logged by peer_log_alert. Unlike the num_outgoing_hash_request counter,
+// the log names the file and layer (base 0 is the block layer) of each
+// request actually sent
+TORRENT_TEST(v2_priority_0_file_drops_block_hash_request)
+{
+	int const piece_size = 2 * lt::default_block_size;
+	int const num_pieces = 10;
+	lt::create_flags_t const flags = lt::create_torrent::v2_only;
+	// setup_swarm() creates the same torrent. It is created here to find the
+	// first piece of file-2, and to compare against at the end
+	lt::add_torrent_params const atp = ::create_test_torrent(piece_size, num_pieces, flags, 3);
+	auto const& fs = atp.ti->layout();
+	lt::piece_index_t const bad_piece = fs.piece_index_at_file(middle_file);
+	std::string const block_request =
+		"file: " + std::to_string(static_cast<int>(middle_file)) + " base: 0 ";
+
+	int hash_failures = 0;
+	bool block_hashes_queued = false;
+	bool prio_applied = false;
+	int pieces_after_prio = 0;
+	int block_requests_after_prio = 0;
+
+	// the downloader's incoming link is slow enough for the rest of the
+	// download to take several seconds after the hash failure. That leaves
+	// time for a queued request to be sent, more than once
+	dsl_config network_cfg(100);
+	sim::simulation sim{network_cfg};
+
+	lt::add_torrent_params default_add_torrent;
+	default_add_torrent.flags &= ~lt::torrent_flags::paused;
+	default_add_torrent.flags &= ~lt::torrent_flags::auto_managed;
+
+	setup_swarm(
+		3,
+		swarm_test::download,
+		sim,
+		settings(),
+		default_add_torrent,
+		[](lt::session&) {},
+		[](lt::settings_pack&) {},
+		// of file-2, only bad_piece is wanted (at top priority, to leave more
+		// of the download after it). No other piece of file-2 sets block
+		// hashes, so once bad_piece failed the tree holds none, and setting
+		// the file to dont_download shrinks it
+		[&](lt::add_torrent_params& p) {
+			p.piece_priorities.assign(std::size_t(fs.num_pieces()), lt::default_priority);
+			int const first = static_cast<int>(bad_piece);
+			for (int i = first; i < first + fs.file_num_pieces(middle_file); ++i)
+				p.piece_priorities[std::size_t(i)] = lt::dont_download;
+			p.piece_priorities[std::size_t(static_cast<int>(bad_piece))] = lt::top_priority;
+		},
+		[&](lt::alert const* a, lt::session&) {
+			if (auto const* hf = alert_cast<hash_failed_alert>(a))
+			{
+				TEST_EQUAL(hf->piece_index, bad_piece);
+				// hash_failed_alert is posted right after the block hashes were
+				// queued. The priority change completes without advancing the
+				// simulated time, so before the queued request can be sent,
+				// which takes an incoming block, and long before a reply
+				if (hash_failures++ == 0)
+					skip_middle_file(hf->handle);
+			}
+			else if (alert_cast<file_prio_alert>(a))
+				prio_applied = true;
+			else if (alert_cast<piece_finished_alert>(a))
+			{
+				if (prio_applied)
+					++pieces_after_prio;
+			}
+			else if (auto const* tl = alert_cast<torrent_log_alert>(a))
+			{
+				std::string_view const msg = tl->log_message();
+				if (msg.find("hash failure, requesting block hashes") != std::string_view::npos)
+					block_hashes_queued = true;
+			}
+			else if (auto const* pl = alert_cast<peer_log_alert>(a))
+			{
+				// alerts are delivered in the order they were posted, so the
+				// requests sent once the priority took effect come after
+				// file_prio_alert
+				if (prio_applied && pl->direction == peer_log_alert::outgoing_message
+					&& pl->event_type == peer_log_alert::hash_request
+					&& std::string_view(pl->log_message()).starts_with(block_request))
+				{
+					++block_requests_after_prio;
+				}
+			}
+		},
+		[&](int const ticks, lt::session& ses) {
+			if (ticks < 60 && !(prio_applied && is_finished(ses)))
+				return false;
+
+			// bad_piece must have failed once and only once. Downloading it
+			// again would fill the tree, which may legitimately request block
+			// hashes again
+			TEST_EQUAL(hash_failures, 1);
+			TEST_CHECK(block_hashes_queued);
+			TEST_CHECK(prio_applied);
+			// a queued request would have been sent on the first block that
+			// arrived afterwards
+			TEST_CHECK(pieces_after_prio > 0);
+			TEST_EQUAL(block_requests_after_prio, 0);
+
+			TEST_CHECK(is_finished(ses));
+			TEST_CHECK(!is_seed(ses));
+#if TORRENT_ABI_VERSION < 4
+			// the tree kept its piece layer, as in run_test()
+			auto const ti = ses.get_torrents()[0].torrent_file_with_hashes();
+			TEST_CHECK(ti);
+			if (ti)
+			{
+				TEST_CHECK(ti->v2_piece_hashes_verified());
+				TEST_CHECK(serialize(*ti) == serialize(atp));
+			}
+#endif
+			return true;
+		},
+		// both seeds corrupt every block of bad_piece. Whichever sent it, the
+		// piece fails. A peer that sent all of it is banned, the other one
+		// stays connected to receive the hash requests
+		[&](test_disk& disk, int const i) {
+			if (i == 0)
+				disk = disk.set_file_priority_supported();
+			else
+				disk = disk.send_corrupt_data(0, bad_piece);
+		},
+		piece_size,
+		num_pieces,
+		flags,
+		3);
+}
+#endif
 
 TORRENT_TEST(v1_only_magnet)
 {

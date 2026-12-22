@@ -1413,7 +1413,21 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		//INVARIANT_CHECK;
 
 		m_hash_picker = std::make_unique<hash_picker>(m_torrent_file->layout()
-			, m_merkle_trees);
+			, m_merkle_trees, &m_file_priority);
+		update_wanted_hashes();
+	}
+
+	// shrinks the trees of files set to dont_download that have no block
+	// hashes. The hash picker reads m_file_priority itself
+	void torrent::update_wanted_hashes()
+	{
+		for (file_index_t const f : m_merkle_trees.range())
+		{
+			if (file_priority(f) != dont_download || !m_merkle_trees[f].release_unused())
+				continue;
+			if (m_hash_picker)
+				m_hash_picker->hashes_released(f);
+		}
 	}
 
 	aux::smart_ban* torrent::get_smart_ban()
@@ -6187,6 +6201,7 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 		{
 			update_piece_priorities(prios);
 			m_file_priority = std::move(prios);
+			update_wanted_hashes();
 			set_need_save_resume(torrent_handle::if_config_changed);
 #ifndef TORRENT_DISABLE_SHARE_MODE
 			if (m_flags & torrent_flags::share_mode) recalc_share_mode();
@@ -7705,9 +7720,18 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 			aux::vector<aux::vector<char>, file_index_t> v2_hashes;
 			std::vector<sha256_hash> scratch_space;
 			hasher256 scratch_hasher;
-			for (auto const& tree : m_merkle_trees)
+			file_storage const& fs = m_torrent_file->layout();
+			for (file_index_t const f : m_merkle_trees.range())
 			{
-				auto const& layer = tree.get_piece_layer(scratch_space, scratch_hasher);
+				auto const& layer = m_merkle_trees[f].get_piece_layer(scratch_space, scratch_hasher);
+				// a tree with only its root (e.g. a priority 0 file of a magnet
+				// download) has no piece layer at all
+				if (!fs.pad_file_at(f) && fs.file_size(f) > fs.piece_length()
+					&& int(layer.size()) != fs.file_num_pieces(f))
+				{
+					ret.reset();
+					return ret;
+				}
 				std::vector<char> out_layer;
 				out_layer.reserve(layer.size() * sha256_hash::size());
 				for (auto const& h : layer)
