@@ -22,6 +22,7 @@ see LICENSE file.
 #include "libtorrent/session.hpp"
 #include "libtorrent/settings_pack.hpp"
 #include "libtorrent/alert_types.hpp"
+#include "libtorrent/aux_/escape_string.hpp" // for i2p_destination_hash
 
 #include <array>
 #include <chrono>
@@ -672,6 +673,56 @@ TORRENT_TEST(incoming_i2p_with_outgoing_interfaces)
 		},
 		seconds(10)));
 	TEST_CHECK(!blocked);
+}
+
+TORRENT_TEST(outgoing_i2p_with_outgoing_interfaces)
+{
+	io_context ios;
+	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
+
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "127.0.0.2:0");
+	pack.set_str(settings_pack::outgoing_interfaces, "127.0.0.2");
+	pack.set_str(settings_pack::i2p_hostname, "127.0.0.1");
+	pack.set_int(settings_pack::i2p_port, sam.local_endpoint().port());
+	lt::session ses(pack);
+
+	tcp::socket ctrl(ios);
+	tcp::socket accept(ios);
+	serve_sam_session(ios, sam, ctrl);
+	TEST_CHECK(serve_sam_accept(ios, sam, accept));
+
+	add_torrent_params atp = ::create_torrent(nullptr, "temporary", 16 * 1024, 13, false);
+	atp.save_path = ".";
+	atp.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
+	ses.async_add_torrent(std::move(atp));
+	alert const* a = wait_for_alert(ses, torrent_checked_alert::alert_type, "ses");
+	TEST_CHECK(a != nullptr);
+	if (a == nullptr)
+		return;
+	torrent_handle const h = alert_cast<torrent_checked_alert>(a)->handle;
+
+	std::string const dest = std::string(512, 'b') + "AAAA";
+	h.connect_peer(i2p_destination_hash(dest));
+
+	TEST_CHECK(starts_with(read_sam_line(ctrl), "NAMING LOOKUP NAME="));
+	write_sam_line(ctrl, "NAMING REPLY RESULT=OK NAME=peer VALUE=" + dest + "\n");
+
+	tcp::socket conn(ios);
+	TEST_CHECK(accept_sam(ios, sam, conn));
+	TEST_CHECK(starts_with(read_sam_line(conn), "HELLO"));
+	write_sam_line(conn, "HELLO REPLY RESULT=OK VERSION=3.1\n");
+	TEST_CHECK(starts_with(read_sam_line(conn), "STREAM CONNECT"));
+	write_sam_line(conn, "STREAM STATUS RESULT=OK\n");
+
+	// outgoing_interfaces must not be applied to the SAM socket. If it were,
+	// the connection would be closed here instead of sending the handshake
+	std::array<char, 1> buf{};
+	error_code ec;
+	boost::asio::read(conn, boost::asio::buffer(buf), ec);
+	TEST_CHECK(!ec);
+	// protocol identifier length of the plaintext BitTorrent handshake
+	TEST_EQUAL(int(buf[0]), 19);
 }
 #else
 TORRENT_TEST(dummy) {}
