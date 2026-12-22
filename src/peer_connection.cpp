@@ -1186,6 +1186,10 @@ namespace {
 	void peer_connection::trancieve_ip_packet(int const bytes, bool const ipv6)
 	{
 		TORRENT_ASSERT(is_single_thread());
+#if TORRENT_USE_I2P
+		if (is_i2p(m_socket))
+			return;
+#endif
 		m_statistics.trancieve_ip_packet(bytes, ipv6);
 		if (m_ignore_stats) return;
 		auto t = m_torrent.lock();
@@ -1196,6 +1200,10 @@ namespace {
 	void peer_connection::sent_syn(bool const ipv6)
 	{
 		TORRENT_ASSERT(is_single_thread());
+#if TORRENT_USE_I2P
+		if (is_i2p(m_socket))
+			return;
+#endif
 		m_statistics.sent_syn(ipv6);
 		if (m_ignore_stats) return;
 		auto t = m_torrent.lock();
@@ -1206,6 +1214,10 @@ namespace {
 	void peer_connection::received_synack(bool const ipv6)
 	{
 		TORRENT_ASSERT(is_single_thread());
+#if TORRENT_USE_I2P
+		if (is_i2p(m_socket))
+			return;
+#endif
 		m_statistics.received_synack(ipv6);
 		if (m_ignore_stats) return;
 		auto t = m_torrent.lock();
