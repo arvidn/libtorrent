@@ -91,7 +91,6 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 			if (m_files.pad_file_at(f)) continue;
 
 			auto const& tree = m_merkle_trees[f];
-			auto const v = tree.verified_leafs();
 
 			if (m_files.file_size(f) <= m_files.piece_length())
 				continue;
@@ -113,7 +112,8 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 						m_piece_hash_requested[f][i].have = true;
 						break;
 					}
-					if ((m_files.piece_length() == default_block_size && !v.get_bit(j))
+					if ((m_files.piece_length() == default_block_size
+							&& !tree.blocks_verified(j, 1))
 						|| (m_files.piece_length() > default_block_size
 							&& !tree.has_node(piece_layer_start + j)))
 						break;
@@ -381,7 +381,6 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 				std::find(m_piece_block_requests.begin(), m_piece_block_requests.end(), resolved);
 			if (it != m_piece_block_requests.end())
 			{
-				it->last_request = min_time();
 				it->num_requests = std::max(0, it->num_requests - 1);
 				return;
 			}
@@ -392,7 +391,6 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 			for (int i = req.index; i < req.index + req.count; i += 512)
 			{
 				auto& piece_req = m_piece_hash_requested[req.file][i / 512];
-				piece_req.last_request = min_time();
 				piece_req.num_requests = std::max(0, piece_req.num_requests - 1);
 			}
 		}

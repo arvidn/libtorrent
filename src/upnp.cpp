@@ -163,26 +163,26 @@ void upnp::start()
 
 	error_code ec;
 	open_multicast_socket(m_multicast, ec);
-#ifndef TORRENT_DISABLE_LOGGING
-	if (ec && should_log())
+	if (ec)
 	{
-		log("failed to open multicast socket: \"%s\""
-			, ec.message().c_str());
-		m_disabled = true;
+#ifndef TORRENT_DISABLE_LOGGING
+		if (should_log())
+			log("failed to open multicast socket: \"%s\"", ec.message().c_str());
+#endif
+		disable(ec);
 		return;
 	}
-#endif
 
 	open_unicast_socket(m_unicast, ec);
-#ifndef TORRENT_DISABLE_LOGGING
-	if (ec && should_log())
+	if (ec)
 	{
-		log("failed to open unicast socket: \"%s\""
-			, ec.message().c_str());
-		m_disabled = true;
+#ifndef TORRENT_DISABLE_LOGGING
+		if (should_log())
+			log("failed to open unicast socket: \"%s\"", ec.message().c_str());
+#endif
+		disable(ec);
 		return;
 	}
-#endif
 
 	m_mappings.reserve(2);
 
@@ -529,7 +529,9 @@ void upnp::on_reply(aux::socket_package& s, error_code const& ec, std::size_t co
 	COMPLETE_ASYNC("upnp::on_reply");
 
 	if (ec == boost::asio::error::operation_aborted) return;
-	if (m_closing) return;
+	// disable() closes the sockets
+	if (m_closing || m_disabled)
+		return;
 
 	std::shared_ptr<upnp> me(self());
 	udp::endpoint const from = s.remote;

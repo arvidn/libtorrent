@@ -835,7 +835,9 @@ namespace libtorrent::aux {
 		torrent_peer* add_peer(tcp::endpoint const& adr
 			, peer_source_flags_t source, pex_flags_t flags = {});
 		bool ban_peer(torrent_peer* tp);
-		// returns false if the port was not accepted
+		// returns false if the port was not accepted, or if it duplicates
+		// another peer's endpoint, in which case p's connection has been
+		// disconnected and p erased
 		bool update_peer_port(int port, torrent_peer* p, peer_source_flags_t src);
 		void set_seed(torrent_peer* p, bool s);
 		void set_upload_only(torrent_peer* p, bool s);
@@ -1100,6 +1102,9 @@ namespace libtorrent::aux {
 		void on_i2p_resolve(
 			error_code const& ec, char const* dest, peer_source_flags_t source, pex_flags_t flags);
 		void add_i2p_peer(sha256_hash const& dest, peer_source_flags_t source, pex_flags_t flags);
+		void resolve_i2p_peer(sha256_hash const& dest_hash);
+		void on_i2p_peer_resolve(
+			error_code const& ec, char const* dest, sha256_hash const& dest_hash);
 		bool is_i2p() const { return bool(m_flags & torrent_flags::i2p_torrent); }
 #else
 		bool is_i2p() const { return false; }
@@ -1525,6 +1530,7 @@ namespace libtorrent::aux {
 		void arm_tracker_timer(time_point32 now, time_point32 next_announce);
 
 		void on_tracker_announce(error_code const& ec);
+		void on_tracker_failure_reannounce(bool high_priority);
 
 #ifndef TORRENT_DISABLE_DHT
 		static void on_dht_announce_response_disp(std::weak_ptr<torrent> t
@@ -1797,6 +1803,17 @@ namespace libtorrent::aux {
 		// connections (if we've reached the connection limit)
 		std::uint16_t m_num_connecting = 0;
 
+#if TORRENT_USE_I2P
+		// the number of i2p peer destination lookups we're waiting for. They
+		// share the session's SAM connection, which handles one lookup at a time
+		std::uint8_t m_pending_i2p_lookups = 0;
+
+		// lookups of unknown destinations can take long, and peers may
+		// introduce arbitrary ones. Limiting the lookups per torrent keeps one
+		// torrent from holding up every other lookup on the SAM connection
+		static constexpr int max_pending_i2p_lookups = 4;
+#endif
+
 		// this is the peer id we generate when we add the torrent. Peers won't
 		// use this (they generate their own peer ids) but this is used in case
 		// the tracker returns peer IDs, to identify ourself in the peer list to
@@ -1822,7 +1839,10 @@ namespace libtorrent::aux {
 		// for a reannounce
 		std::int8_t m_waiting_tracker = 0;
 
-// ----
+		// coalesces the re-announces triggered by tracker failures
+		aux::deferred_handler m_deferred_reannounce;
+
+		// ----
 
 		// the maximum number of uploads for this torrent
 		std::uint32_t m_max_uploads:24;

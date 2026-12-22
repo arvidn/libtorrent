@@ -70,8 +70,12 @@ namespace libtorrent::aux {
 
 		libtorrent::address address() const;
 #if TORRENT_USE_I2P
-		// the binary (not base64 encoded) i2p destination
+		// the binary (not base64 encoded) i2p destination. Empty if it hasn't
+		// been resolved yet
 		span<char const> dest() const;
+		// the sha256 of the binary i2p destination. This is the identity of
+		// i2p peers, and is known before the destination is resolved
+		sha256_hash destination_hash() const;
 #endif
 
 		tcp::endpoint ip() const { return tcp::endpoint(address(), port); }
@@ -240,18 +244,25 @@ namespace libtorrent::aux {
 #if TORRENT_USE_I2P
 	struct TORRENT_EXTRA_EXPORT i2p_peer : torrent_peer
 	{
-		// dest is the binary destination and must be valid
-		i2p_peer(span<char const> dest, bool connectable, peer_source_flags_t src);
+		// dest is the binary destination whose hash is dest_hash, or empty if
+		// it's not known yet
+		i2p_peer(sha256_hash const& dest_hash,
+			span<char const> dest,
+			bool connectable,
+			peer_source_flags_t src);
 		i2p_peer(i2p_peer const&) = delete;
 		i2p_peer& operator=(i2p_peer const&) = delete;
 		i2p_peer(i2p_peer&&) = default;
 		i2p_peer& operator=(i2p_peer&&) & = default;
 
-		// TODO: The peers should primarily be handled by the sha256 hash of
-		// their destination, that should be kept in here as well.
+		// dest must be a valid binary destination whose hash is dest_hash
+		void set_destination(span<char const> dest);
 
-		// a big-endian uint16 size followed by the destination
+		// a big-endian uint16 size followed by the destination, or nullptr if
+		// it hasn't been resolved yet
 		std::unique_ptr<char[]> destination;
+
+		sha256_hash dest_hash;
 	};
 #endif
 
@@ -298,18 +309,18 @@ namespace libtorrent::aux {
 		}
 
 #if TORRENT_USE_I2P
-		bool operator()(torrent_peer const* lhs, span<char const> rhs) const
+		bool operator()(torrent_peer const* lhs, sha256_hash const& rhs) const
 		{
 			if (lhs->address_type() != peer_address_type::i2p)
 				return true;
-			return dest_less(lhs->dest(), rhs);
+			return lhs->destination_hash() < rhs;
 		}
 
-		bool operator()(span<char const> lhs, torrent_peer const* rhs) const
+		bool operator()(sha256_hash const& lhs, torrent_peer const* rhs) const
 		{
 			if (rhs->address_type() != peer_address_type::i2p)
 				return false;
-			return dest_less(lhs, rhs->dest());
+			return lhs < rhs->destination_hash();
 		}
 #endif
 
@@ -322,35 +333,11 @@ namespace libtorrent::aux {
 				return lhs_i2p < rhs_i2p;
 
 			if (lhs_i2p)
-				return dest_less(lhs->dest(), rhs->dest());
+				return lhs->destination_hash() < rhs->destination_hash();
 #endif
 			return lhs->address() < rhs->address();
 		}
-
-#if TORRENT_USE_I2P
-	private:
-		static bool dest_less(span<char const> lhs, span<char const> rhs)
-		{
-			auto const as_byte = [](char const c) { return std::uint8_t(c); };
-			return std::ranges::lexicographical_compare(lhs, rhs, {}, as_byte, as_byte);
-		}
-#endif
 	};
-
-	inline bool torrent_peer_equal(torrent_peer const* lhs, torrent_peer const* rhs)
-	{
-#if TORRENT_USE_I2P
-		bool const lhs_i2p = lhs->address_type() == peer_address_type::i2p;
-		bool const rhs_i2p = rhs->address_type() == peer_address_type::i2p;
-		if (lhs_i2p != rhs_i2p)
-			return false;
-
-		if (lhs_i2p)
-			return lhs->dest() == rhs->dest();
-#endif
-		return lhs->address() == rhs->address()
-			&& lhs->port == rhs->port;
-	}
 }
 
 #endif

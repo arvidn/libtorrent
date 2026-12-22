@@ -19,6 +19,7 @@ see LICENSE file.
 
 #ifdef TORRENT_USE_OPENSSL
 #include <openssl/x509v3.h> // for GENERAL_NAME
+#include <openssl/err.h>
 #ifndef TORRENT_DISABLE_MUTABLE_TORRENTS
 #include <openssl/evp.h> // for EVP_sha256, EVP_MAX_MD_SIZE
 #endif
@@ -30,14 +31,34 @@ see LICENSE file.
 
 namespace libtorrent::aux::ssl {
 
+#if defined TORRENT_USE_OPENSSL
+namespace {
+
+// a single failure may push several errors, the last one is the most
+// specific. The queue is drained so no stale errors are left behind.
+// OpenSSL is not guaranteed to push an error, a failure must never be
+// reported as success.
+error_code last_ssl_error(boost::system::errc::errc_t const fallback)
+{
+	auto const e = ERR_peek_last_error();
+	ERR_clear_error();
+	if (e == 0)
+		return boost::system::errc::make_error_code(fallback);
+	return {int(e), error::get_ssl_category()};
+}
+}
+#endif
+
 sha256_hash set_trust_certificate(native_context_type nc, string_view pem, error_code& ec)
 {
 #if defined TORRENT_USE_OPENSSL
+	ERR_clear_error();
+
 	// create a new X.509 certificate store
 	X509_STORE* cert_store = X509_STORE_new();
 	if (!cert_store)
 	{
-		ec = error_code(int(ERR_get_error()), error::get_ssl_category());
+		ec = last_ssl_error(boost::system::errc::not_enough_memory);
 		return {};
 	}
 
@@ -47,13 +68,14 @@ sha256_hash set_trust_certificate(native_context_type nc, string_view pem, error
 			int(pem.size()));
 
 	// parse the certificate into OpenSSL's internal representation
-	X509* cert = PEM_read_bio_X509_AUX(bp, nullptr, nullptr, nullptr);
+	X509* cert =
+		PEM_read_bio_X509_AUX(bp, nullptr, [](char*, int, int, void*) { return -1; }, nullptr);
 	BIO_free(bp);
 
 	if (!cert)
 	{
 		X509_STORE_free(cert_store);
-		ec = error_code(int(ERR_get_error()), error::get_ssl_category());
+		ec = last_ssl_error(boost::system::errc::invalid_argument);
 		return {};
 	}
 	auto se = aux::scope_end([&] { X509_free(cert); });
@@ -72,7 +94,7 @@ sha256_hash set_trust_certificate(native_context_type nc, string_view pem, error
 	unsigned int md_len = 0;
 	if (X509_digest(cert, EVP_sha256(), md.data(), &md_len) != 1)
 	{
-		ec = error_code(int(ERR_get_error()), error::get_ssl_category());
+		ec = last_ssl_error(boost::system::errc::not_enough_memory);
 		// return the named object on every path, to allow NRVO
 		return fingerprint;
 	}

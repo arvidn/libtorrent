@@ -109,9 +109,9 @@ namespace {
 
 	struct dht_mutable_item : dht_immutable_item
 	{
-		signature sig{};
+		signature sig;
 		sequence_number seq;
-		public_key key{};
+		public_key key;
 		std::string salt;
 	};
 

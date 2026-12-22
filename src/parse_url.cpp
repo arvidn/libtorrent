@@ -240,6 +240,16 @@ std::tuple<std::string, std::string, std::string, int, std::string> parse_url_co
 			&& std::get<2>(oa) == std::get<2>(ob);
 	}
 
+	bool url_has_unencoded_chars(string_view const url)
+	{
+		// RFC 3986 requires control characters and space to be percent-encoded;
+		// control chars also enable header/CRLF injection
+		return std::any_of(url.begin(), url.end(), [](char const c) {
+			auto const uc = static_cast<unsigned char>(c);
+			return uc <= 0x20 || uc == 0x7f;
+		});
+	}
+
 	bool is_valid_url(
 		string_view const url, std::initializer_list<string_view> const allowed_schemes)
 	{
@@ -248,13 +258,8 @@ std::tuple<std::string, std::string, std::string, int, std::string> parse_url_co
 			return false;
 		}
 
-		// reject control characters and space. RFC 3986 requires both to be
-		// percent-encoded; control chars also enable header/CRLF injection
-		for (char const c : url)
-		{
-			auto const uc = static_cast<unsigned char>(c);
-			if (uc <= 0x20 || uc == 0x7f) return false;
-		}
+		if (url_has_unencoded_chars(url))
+			return false;
 
 		bool const scheme_ok = std::any_of(allowed_schemes.begin(),
 			allowed_schemes.end(),
