@@ -36,8 +36,14 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/enum_net.hpp"
 #include "libtorrent/address.hpp"
 #include "libtorrent/aux_/ip_helpers.hpp"
+#include "libtorrent/aux_/ip_notifier.hpp"
+#include "libtorrent/aux_/netlink_utils.hpp"
 #include "libtorrent/error_code.hpp"
 #include <cstring>
+
+#if TORRENT_USE_NETLINK && !defined TORRENT_BUILD_SIMULATOR
+#include <net/if.h> // for IFF_UP
+#endif
 
 using namespace lt;
 using namespace lt::aux;
@@ -280,3 +286,95 @@ TORRENT_TEST(has_internet_route)
 	TEST_CHECK(has_internet_route("tun1", AF_INET, routes));
 	TEST_CHECK(has_internet_route("tun1", AF_INET6, routes));
 }
+
+#if TORRENT_USE_NETLINK && !defined TORRENT_BUILD_SIMULATOR
+namespace {
+
+struct link_msg
+{
+	nlmsghdr header;
+	ifinfomsg info;
+};
+
+link_msg make_link_msg(int const type, unsigned int const flags, unsigned int const change)
+{
+	link_msg ret{};
+	ret.header.nlmsg_len = std::uint32_t(sizeof(nlmsghdr) + sizeof(ifinfomsg));
+	ret.header.nlmsg_type = std::uint16_t(type);
+	ret.info.ifi_flags = flags;
+	ret.info.ifi_change = change;
+	return ret;
+}
+
+template <typename T>
+bool ip_change(T const& msg, int const size = int(sizeof(T)))
+{
+	return is_ip_change({reinterpret_cast<char const*>(&msg), size});
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(netlink_address_change)
+{
+	struct
+	{
+		nlmsghdr header;
+		ifaddrmsg info;
+	} msg{};
+	msg.header.nlmsg_len = std::uint32_t(sizeof(nlmsghdr) + sizeof(ifaddrmsg));
+
+	msg.header.nlmsg_type = RTM_NEWADDR;
+	TEST_CHECK(ip_change(msg));
+	msg.header.nlmsg_type = RTM_DELADDR;
+	TEST_CHECK(ip_change(msg));
+	msg.header.nlmsg_type = RTM_NEWROUTE;
+	TEST_CHECK(!ip_change(msg));
+}
+
+TORRENT_TEST(netlink_link_change)
+{
+	// the interface was brought up
+	TEST_CHECK(ip_change(make_link_msg(RTM_NEWLINK, IFF_UP | IFF_RUNNING, IFF_UP)));
+
+	// the interface was created in the up state
+	TEST_CHECK(ip_change(make_link_msg(RTM_NEWLINK, IFF_UP, 0xffffffff)));
+
+	// the interface was created, but it's still down
+	TEST_CHECK(!ip_change(make_link_msg(RTM_NEWLINK, IFF_NOARP, 0xffffffff)));
+
+	// the interface was brought down
+	TEST_CHECK(!ip_change(make_link_msg(RTM_NEWLINK, 0, IFF_UP)));
+
+	// some other property changed on an interface that was already up
+	TEST_CHECK(!ip_change(make_link_msg(RTM_NEWLINK, IFF_UP | IFF_RUNNING, 0)));
+	TEST_CHECK(!ip_change(make_link_msg(RTM_NEWLINK, IFF_UP | IFF_PROMISC, IFF_PROMISC)));
+
+	// the interface was removed
+	TEST_CHECK(!ip_change(make_link_msg(RTM_DELLINK, IFF_UP, 0xffffffff)));
+}
+
+TORRENT_TEST(netlink_multiple_messages)
+{
+	link_msg msgs[2] = {
+		make_link_msg(RTM_NEWLINK, IFF_UP, 0),
+		make_link_msg(RTM_NEWLINK, IFF_UP, IFF_UP),
+	};
+	TEST_CHECK(ip_change(msgs));
+
+	// only the first message
+	TEST_CHECK(!ip_change(msgs, int(sizeof(link_msg))));
+}
+
+TORRENT_TEST(netlink_truncated_message)
+{
+	auto msg = make_link_msg(RTM_NEWLINK, IFF_UP, IFF_UP);
+
+	// the buffer is shorter than the message
+	TEST_CHECK(!ip_change(msg, int(sizeof(msg)) - 1));
+	TEST_CHECK(!ip_change(msg, 0));
+
+	// the message is too short to hold an ifinfomsg
+	msg.header.nlmsg_len = std::uint32_t(sizeof(nlmsghdr) + sizeof(ifinfomsg) - 1);
+	TEST_CHECK(!ip_change(msg));
+}
+#endif
