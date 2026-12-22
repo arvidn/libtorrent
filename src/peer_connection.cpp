@@ -412,22 +412,29 @@ namespace {
 #endif
 		}
 
-		tcp::endpoint const bound_ip = m_ses.bind_outgoing_socket(m_socket
-			, m_remote.address(), ec);
-#ifndef TORRENT_DISABLE_LOGGING
-		if (should_log(peer_log_alert::outgoing))
-		{
-			peer_log(peer_log_alert::outgoing, peer_log_alert::bind, "dst: %s ec: %s"
-				, print_endpoint(bound_ip).c_str()
-				, ec.message().c_str());
-		}
-#else
-		TORRENT_UNUSED(bound_ip);
+#if TORRENT_USE_I2P
+		if (!is_i2p(m_socket))
 #endif
-		if (ec)
 		{
-			disconnect(ec, operation_t::sock_bind);
-			return;
+			tcp::endpoint const bound_ip =
+				m_ses.bind_outgoing_socket(m_socket, m_remote.address(), ec);
+#ifndef TORRENT_DISABLE_LOGGING
+			if (should_log(peer_log_alert::outgoing))
+			{
+				peer_log(peer_log_alert::outgoing,
+					peer_log_alert::bind,
+					"dst: %s ec: %s",
+					print_endpoint(bound_ip).c_str(),
+					ec.message().c_str());
+			}
+#else
+			TORRENT_UNUSED(bound_ip);
+#endif
+			if (ec)
+			{
+				disconnect(ec, operation_t::sock_bind);
+				return;
+			}
 		}
 
 		{
@@ -6497,7 +6504,11 @@ namespace {
 
 		// if there are outgoing interfaces specified, verify this
 		// peer is correctly bound to one of them
-		if (!m_settings.get_str(settings_pack::outgoing_interfaces).empty())
+		if (!m_settings.get_str(settings_pack::outgoing_interfaces).empty()
+#if TORRENT_USE_I2P
+			&& !is_i2p(m_socket)
+#endif
+		)
 		{
 			if (!m_ses.verify_bound_address(m_local.address(), is_utp(m_socket)))
 			{
