@@ -321,7 +321,11 @@ namespace {
 				disconnect(ec, operation_t::getname);
 				return;
 			}
-			if (m_settings.get_int(settings_pack::peer_dscp) != 0)
+			if (m_settings.get_int(settings_pack::peer_dscp) != 0
+#if TORRENT_USE_I2P
+				&& !is_i2p(m_socket)
+#endif
+			)
 			{
 				int const value = m_settings.get_int(settings_pack::peer_dscp);
 				aux::set_traffic_class(m_socket, value, ec);
@@ -399,7 +403,11 @@ namespace {
 			return;
 		}
 
-		if (m_settings.get_int(settings_pack::peer_dscp) != 0)
+		if (m_settings.get_int(settings_pack::peer_dscp) != 0
+#if TORRENT_USE_I2P
+			&& !is_i2p(m_socket)
+#endif
+		)
 		{
 			int const value = m_settings.get_int(settings_pack::peer_dscp);
 			error_code err;
