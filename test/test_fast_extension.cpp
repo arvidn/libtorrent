@@ -292,14 +292,16 @@ void send_bitfield(tcp::socket& s, char const* bits)
 	if (ec) TEST_ERROR(ec.message());
 }
 
-void do_handshake(tcp::socket& s, info_hash_t const& ih, char* buffer)
+void do_handshake(tcp::socket& s, info_hash_t const& ih, char* buffer, char const pid_fill = 'a')
 {
-	char handshake[] = "\x13" "BitTorrent protocol\0\0\0\0\0\x10\0\x04"
-		"                    " // space for info-hash
-		"aaaaaaaaaaaaaaaaaaaa"; // peer-id
+	char handshake[] = "\x13"
+					   "BitTorrent protocol\0\0\0\0\0\x10\0\x04"
+					   "                    " // space for info-hash
+					   "                    "; // space for peer-id
 	log("==> handshake");
 	error_code ec;
 	std::memcpy(handshake + 28, ih.v1.data(), 20);
+	std::memset(handshake + 48, pid_fill, 20);
 	boost::asio::write(s, boost::asio::buffer(handshake, sizeof(handshake) - 1)
 		, boost::asio::transfer_all(), ec);
 	if (ec)
@@ -459,12 +461,16 @@ entry read_ut_metadata_msg(tcp::socket& s, span<char> recv_buffer)
 }
 #endif // TORRENT_DISABLE_EXTENSIONS
 
-std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s, io_context& ioc
-	, info_hash_t& ih
-	, std::shared_ptr<lt::session>& ses, bool incoming = true
-	, bool const magnet_link = false, bool const dht = false
-	, torrent_flags_t const flags = torrent_flags_t{}
-	, torrent_handle* th = nullptr)
+std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s,
+	io_context& ioc,
+	info_hash_t& ih,
+	std::shared_ptr<lt::session>& ses,
+	bool incoming = true,
+	bool const magnet_link = false,
+	bool const dht = false,
+	torrent_flags_t const flags = torrent_flags_t{},
+	torrent_handle* th = nullptr,
+	int const num_pieces = 13)
 {
 	std::ofstream out_file;
 	std::ofstream* file = nullptr;
@@ -482,7 +488,7 @@ std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s, io_context& ioc
 		if (ec) log("remove(): %s", ec.message().c_str());
 	}
 
-	add_torrent_params p = ::create_torrent(file);
+	add_torrent_params p = ::create_torrent(file, "temporary", 16 * 1024, num_pieces);
 	out_file.close();
 	ih = p.ti->info_hashes();
 	auto const ti = p.ti;
@@ -1615,6 +1621,54 @@ TORRENT_TEST(piece_before_metadata)
 	}
 	print_session_log(*ses);
 	TEST_EQUAL(ec, boost::asio::error::eof);
+}
+
+// in end-game, a block is requested from more than one peer. Once one copy
+// arrives, the other requests must be cancelled
+TORRENT_TEST(end_game_cancel)
+{
+	using namespace lt::aux;
+
+	info_hash_t ih;
+	std::shared_ptr<lt::session> ses;
+	io_context ios;
+	tcp::socket s1(ios);
+	// a single block, so the second peer can only be asked for it in end-game
+	setup_peer(s1, ios, ih, ses, true, false, false, torrent_flags_t{}, nullptr, 1);
+
+	tcp::socket s2(ios);
+	error_code ec;
+	s2.connect(ep("127.0.0.1", ses->listen_port()), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+
+	std::array<char, 1000> recv_buffer;
+	do_handshake(s1, ih, recv_buffer.data());
+	do_handshake(s2, ih, recv_buffer.data(), 'b');
+	print_session_log(*ses);
+
+	send_have_all(s1);
+	send_unchoke(s1);
+	TEST_EQUAL(read_request_piece(s1, recv_buffer), 0_piece);
+
+	send_have_all(s2);
+	send_unchoke(s2);
+	TEST_EQUAL(read_request_piece(s2, recv_buffer), 0_piece);
+
+	int const block_size = 0x4000;
+	std::vector<char> msg(std::size_t(4 + 9 + block_size), 0);
+	char* ptr = msg.data();
+	write_uint32(9 + block_size, ptr);
+	write_uint8(7, ptr); // piece
+	write_uint32(0, ptr);
+	write_uint32(0, ptr);
+	log("==> piece 0 (0,%d)", block_size);
+	boost::asio::write(s1, boost::asio::buffer(msg), boost::asio::transfer_all(), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+
+	TEST_CHECK(wait_for_counter(*ses, "ses.num_outgoing_cancel", 1));
+	print_session_log(*ses);
 }
 
 namespace {

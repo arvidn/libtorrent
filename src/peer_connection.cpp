@@ -2983,11 +2983,10 @@ namespace {
 		// if the block we got is already finished, then ignore it
 		if (picker.is_downloaded(block_finished))
 		{
-			aux::waste_reason const reason
-				= (b->timed_out) ? aux::waste_reason::piece_timed_out
-				: (b->not_wanted) ? aux::waste_reason::piece_cancelled
-				: (b->busy) ? aux::waste_reason::piece_end_game
-				: aux::waste_reason::piece_unknown;
+			aux::waste_reason const reason = (b->timed_out) ? aux::waste_reason::piece_timed_out
+				: (b->busy)									? aux::waste_reason::piece_end_game
+				: (b->not_wanted)							? aux::waste_reason::piece_cancelled
+															: aux::waste_reason::piece_unknown;
 
 			t->add_redundant_bytes(p.length, reason);
 
@@ -3835,10 +3834,8 @@ namespace {
 		TORRENT_ASSERT(block.block_index < t->torrent_file().piece_size(block.piece_index));
 		TORRENT_ASSERT(t->has_picker());
 
-		// if all the peers that requested this block has been
-		// cancelled, then just ignore the cancel.
-		if (!t->picker().is_requested(block)) return;
-
+		// the block may already be marked as writing, so the picker can't tell
+		// whether this peer still has it requested
 		auto const it = std::find_if(m_download_queue.begin(), m_download_queue.end()
 			, aux::has_block(block));
 		if (it == m_download_queue.end())
@@ -3861,9 +3858,19 @@ namespace {
 			return;
 		}
 
+		// this request is already cancelled
+		if (it->not_wanted && !force)
+			return;
+
 		it->not_wanted = true;
 
 		if (force) t->picker().abort_download(block, peer_info_struct());
+
+		// the block is partially received already. For peers without the fast
+		// extension, write_cancel() synthesizes a reject, which would remove
+		// it from the download queue mid-receive
+		if (m_receiving_block == block)
+			return;
 
 		peer_request const r = t->to_req(block);
 

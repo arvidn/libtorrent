@@ -162,7 +162,8 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 		m_state = read_name_lookup_response;
 		if (!format_command("NAMING LOOKUP NAME=%s\n", m_name_lookup.c_str()))
 		{
-			handle_error(boost::asio::error::message_size, h);
+			post(get_executor(),
+				std::bind<void>(std::move(h), error_code(boost::asio::error::message_size)));
 			return;
 		}
 		ADD_OUTSTANDING_ASYNC("i2p_stream::start_read_line");
