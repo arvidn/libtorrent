@@ -170,7 +170,7 @@ private:
 
 	void on_notify(int len, std::function<void(error_code const& ec)> cb)
 	{
-		if (!is_ip_change({m_buf.data(), len}))
+		if (!is_ip_change(span<char const>(m_buf).first(len)))
 		{
 			m_socket.async_receive(boost::asio::buffer(m_buf)
 				, [cb1=std::move(cb), this] (error_code const& ec, std::size_t const bytes_transferred)

@@ -334,23 +334,30 @@ TORRENT_TEST(netlink_address_change)
 TORRENT_TEST(netlink_link_change)
 {
 	// the interface was brought up
-	TEST_CHECK(ip_change(make_link_msg(RTM_NEWLINK, IFF_UP | IFF_RUNNING, IFF_UP)));
+	auto msg = make_link_msg(RTM_NEWLINK, IFF_UP | IFF_RUNNING, IFF_UP);
+	TEST_CHECK(ip_change(msg));
 
 	// the interface was created in the up state
-	TEST_CHECK(ip_change(make_link_msg(RTM_NEWLINK, IFF_UP, 0xffffffff)));
+	msg = make_link_msg(RTM_NEWLINK, IFF_UP, 0xffffffff);
+	TEST_CHECK(ip_change(msg));
 
 	// the interface was created, but it's still down
-	TEST_CHECK(!ip_change(make_link_msg(RTM_NEWLINK, IFF_NOARP, 0xffffffff)));
+	msg = make_link_msg(RTM_NEWLINK, IFF_NOARP, 0xffffffff);
+	TEST_CHECK(!ip_change(msg));
 
 	// the interface was brought down
-	TEST_CHECK(!ip_change(make_link_msg(RTM_NEWLINK, 0, IFF_UP)));
+	msg = make_link_msg(RTM_NEWLINK, 0, IFF_UP);
+	TEST_CHECK(!ip_change(msg));
 
 	// some other property changed on an interface that was already up
-	TEST_CHECK(!ip_change(make_link_msg(RTM_NEWLINK, IFF_UP | IFF_RUNNING, 0)));
-	TEST_CHECK(!ip_change(make_link_msg(RTM_NEWLINK, IFF_UP | IFF_PROMISC, IFF_PROMISC)));
+	msg = make_link_msg(RTM_NEWLINK, IFF_UP | IFF_RUNNING, 0);
+	TEST_CHECK(!ip_change(msg));
+	msg = make_link_msg(RTM_NEWLINK, IFF_UP | IFF_PROMISC, IFF_PROMISC);
+	TEST_CHECK(!ip_change(msg));
 
 	// the interface was removed
-	TEST_CHECK(!ip_change(make_link_msg(RTM_DELLINK, IFF_UP, 0xffffffff)));
+	msg = make_link_msg(RTM_DELLINK, IFF_UP, 0xffffffff);
+	TEST_CHECK(!ip_change(msg));
 }
 
 TORRENT_TEST(netlink_multiple_messages)
