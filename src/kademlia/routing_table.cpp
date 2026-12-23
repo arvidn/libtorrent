@@ -83,10 +83,17 @@ void ip_set::erase(address const& addr)
 		erase_one(m_ip4s, addr.to_v4().to_bytes());
 }
 
+namespace {
+int count_verified(bucket_t const& b)
+{
+	return static_cast<int>(
+		std::count_if(b.begin(), b.end(), [](node_entry const& e) { return e.verified; }));
+}
+}
+
 bool mostly_verified_nodes(bucket_t const& b)
 {
-	int const num_verified = static_cast<int>(std::count_if(b.begin(), b.end()
-		, [](node_entry const& e) { return e.verified; }));
+	int const num_verified = count_verified(b);
 	if (num_verified == 0 && b.size() > 0) return false;
 	return num_verified >= static_cast<int>(b.size()) * 2 / 3;
 }
@@ -271,6 +278,8 @@ void routing_table::status(std::vector<dht_routing_bucket>& s) const
 		dht_routing_bucket b;
 		b.num_nodes = int(i.live_nodes.size());
 		b.num_replacements = int(i.replacements.size());
+		b.num_verified = count_verified(i.live_nodes);
+		b.num_verified_replacements = count_verified(i.replacements);
 		s.push_back(b);
 	}
 }
@@ -294,6 +303,8 @@ void routing_table::status(session_status& s) const
 		dht_routing_bucket b;
 		b.num_nodes = int(i.live_nodes.size());
 		b.num_replacements = int(i.replacements.size());
+		b.num_verified = count_verified(i.live_nodes);
+		b.num_verified_replacements = count_verified(i.replacements);
 		b.last_active = 0;
 		s.dht_routing_table.push_back(b);
 	}

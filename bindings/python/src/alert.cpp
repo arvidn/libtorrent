@@ -71,6 +71,9 @@ list dht_stats_active_requests(dht_stats_alert const& a)
 		d["nodes_left"] = i->nodes_left;
 		d["last_sent"] = i->last_sent;
 		d["first_timeout"] = i->first_timeout;
+		d["verified_responses"] = i->verified_responses;
+		d["nodes_returned"] = i->nodes_returned;
+		d["verified_nodes_returned"] = i->verified_nodes_returned;
 
 		result.append(d);
 	}
@@ -89,6 +92,8 @@ list dht_stats_routing_table(dht_stats_alert const& a)
 
 		d["num_nodes"] = i->num_nodes;
 		d["num_replacements"] = i->num_replacements;
+		d["num_verified"] = i->num_verified;
+		d["num_verified_replacements"] = i->num_verified_replacements;
 
 		result.append(d);
 	}

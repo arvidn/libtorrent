@@ -2174,7 +2174,17 @@ class DhtStatsAlertTest(DhtAlertTest):
         alert = self.wait_for(lt.dht_stats_alert, timeout=5)
         self.assert_alert(alert, 0, "dht_stats")
         self.assertEqual(alert.active_requests, [])
-        self.assertEqual(alert.routing_table, [{"num_nodes": 0, "num_replacements": 0}])
+        self.assertEqual(
+            alert.routing_table,
+            [
+                {
+                    "num_nodes": 0,
+                    "num_replacements": 0,
+                    "num_verified": 0,
+                    "num_verified_replacements": 0,
+                }
+            ],
+        )
 
 
 class DhtLogAlertTest(DhtAlertTest):
