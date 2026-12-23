@@ -35,6 +35,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "setup_swarm.hpp"
 #include "setup_transfer.hpp" // for addr()
 #include "utils.hpp" // for print_alerts
+#include "fake_peer.hpp" // for udp_server
 #include "create_torrent.hpp"
 #include "simulator/simulator.hpp"
 #include "simulator/http_server.hpp"
@@ -2838,3 +2839,54 @@ TORRENT_TEST(peer_hostname_resolved_with_default_settings)
 	test_peer_hostname_resolve(no_proxy_configured);
 }
 
+// connection IDs must not be shared between UDP trackers on the same IP
+TORRENT_TEST(udp_trackers_same_ip)
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context ios(sim, addr("50.0.0.1"));
+	int announces = 0;
+
+	// fail every announce, to make the client move on to the other tracker
+	auto tracker = [&](std::uint64_t const id) {
+		return [&announces, id](char const* msg, int) {
+			std::uint64_t const connection_id = lt::aux::read_uint64(msg);
+			std::uint32_t const action = lt::aux::read_uint32(msg);
+			std::uint32_t const transaction_id = lt::aux::read_uint32(msg);
+
+			std::vector<char> ret;
+			auto out = std::back_inserter(ret);
+			lt::aux::write_uint32(action == 0 ? 0 : 3, out);
+			lt::aux::write_uint32(transaction_id, out);
+			if (action == 0)
+			{
+				lt::aux::write_uint64(id, out);
+			}
+			else
+			{
+				TEST_EQUAL(connection_id, id);
+				++announces;
+			}
+			return ret;
+		};
+	};
+	udp_server tracker1(sim, "2.2.2.2", 8080, tracker(1));
+	udp_server tracker2(sim, "2.2.2.2", 8081, tracker(2));
+
+	lt::session_proxy zombie;
+	auto ses = std::make_shared<lt::session>(settings(), ios);
+	lt::add_torrent_params p;
+	p.info_hashes.v1.assign("abababababababababab");
+	p.save_path = ".";
+	p.trackers = {"udp://2.2.2.2:8080/announce", "udp://2.2.2.2:8081/announce"};
+	ses->async_add_torrent(p);
+
+	sim::timer t(sim, lt::seconds(10), [&](boost::system::error_code const&)
+	{
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+
+	TEST_EQUAL(announces, 2);
+}
