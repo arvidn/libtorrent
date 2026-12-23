@@ -4678,7 +4678,7 @@ node_entry n(ip_set* ips, char const* nid, bool verified = true, int rtt = 0, in
 	e.verified = verified;
 	e.rtt = static_cast<std::uint16_t>(rtt);
 	e.id = to_hash(nid);
-	if (failed != 0) e.timeout_count = static_cast<std::uint8_t>(failed);
+	e.timeout_count = static_cast<std::uint8_t>(failed);
 	return e;
 }
 }
@@ -4705,8 +4705,9 @@ TORRENT_TEST(replace_node_impl)
 	};
 	TEST_EQUAL(p.size(), 8);
 	TEST_CHECK(
-		replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")
-	, b, p, 0, 8, true LOGGER) == routing_table::node_added);
+		replace_node_impl(
+			n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"), b, p, 0, 8, true, false LOGGER)
+		== routing_table::node_added);
 	TEST_CHECK(b[4].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 	TEST_EQUAL(p.size(), 8);
 	}
@@ -4726,9 +4727,14 @@ TORRENT_TEST(replace_node_impl)
 		n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 500),
 	};
 	TEST_EQUAL(p.size(), 8);
-	TEST_CHECK(
-		replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 100)
-	, b, p, 0, 8, true LOGGER) != routing_table::node_added);
+	TEST_CHECK(replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 100),
+				   b,
+				   p,
+				   0,
+				   8,
+				   true,
+				   false LOGGER)
+		!= routing_table::node_added);
 	TEST_CHECK(b[4].id == to_hash("9fffffffffffffffffffffffffffffffffffffff"));
 	TEST_EQUAL(p.size(), 8);
 	}
@@ -4748,9 +4754,14 @@ TORRENT_TEST(replace_node_impl)
 		n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50),
 	};
 	TEST_EQUAL(p.size(), 8);
-	TEST_CHECK(
-		replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 50)
-	, b, p, 0, 8, true LOGGER) == routing_table::node_added);
+	TEST_CHECK(replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 50),
+				   b,
+				   p,
+				   0,
+				   8,
+				   true,
+				   false LOGGER)
+		== routing_table::node_added);
 	TEST_CHECK(b[5].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 	TEST_EQUAL(p.size(), 8);
 	}
@@ -4770,12 +4781,202 @@ TORRENT_TEST(replace_node_impl)
 		n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50, 1), // <== replaced
 	};
 	TEST_EQUAL(p.size(), 8);
-	TEST_CHECK(
-		replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 50)
-	, b, p, 0, 8, true LOGGER) == routing_table::node_added);
+	TEST_CHECK(replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 50),
+				   b,
+				   p,
+				   0,
+				   8,
+				   true,
+				   false LOGGER)
+		== routing_table::node_added);
 	TEST_CHECK(b[7].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 	TEST_EQUAL(p.size(), 8);
 	}
+}
+
+TORRENT_TEST(replace_node_impl_unverified)
+{
+	// a stale verified node is replaced by an unverified one
+	{
+		ip_set p;
+		dht::bucket_t b = {
+			n(&p, "1fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "3fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "5fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "7fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "9fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "dfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50, 1), // <== replaced
+		};
+		TEST_CHECK(
+			replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 10),
+				b,
+				p,
+				0,
+				8,
+				true,
+				true LOGGER)
+			== routing_table::node_added);
+		TEST_CHECK(b[7].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+		TEST_EQUAL(p.size(), 8);
+	}
+
+	// empty prefix slot, but all duplicates are verified and confirmed
+	{
+		ip_set p;
+		dht::bucket_t b = {
+			n(&p, "1fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "3fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "5fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "7fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 51),
+			n(&p, "dfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50),
+		};
+		TEST_CHECK(
+			replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 10),
+				b,
+				p,
+				0,
+				8,
+				true,
+				true LOGGER)
+			!= routing_table::node_added);
+		TEST_CHECK(b[5].id == to_hash("bfffffffffffffffffffffffffffffffffffffff"));
+		TEST_EQUAL(p.size(), 8);
+	}
+
+	// empty prefix slot, only the verified duplicate that was never pinged may
+	// be replaced, even though the confirmed one has a higher RTT
+	{
+		ip_set p;
+		dht::bucket_t b = {
+			n(&p, "1fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "3fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "5fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "7fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 50, 0xff), // <== replaced
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 500),
+			n(&p, "dfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50),
+		};
+		TEST_CHECK(
+			replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 10),
+				b,
+				p,
+				0,
+				8,
+				true,
+				true LOGGER)
+			== routing_table::node_added);
+		TEST_CHECK(b[4].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+		TEST_EQUAL(p.size(), 8);
+	}
+
+	// without keep_verified, confirmed verified nodes may be replaced
+	{
+		ip_set p;
+		dht::bucket_t b = {
+			n(&p, "1fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "3fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "5fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "7fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 51), // <== replaced
+			n(&p, "dfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50),
+		};
+		TEST_CHECK(
+			replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 10),
+				b,
+				p,
+				0,
+				8,
+				true,
+				false LOGGER)
+			== routing_table::node_added);
+		TEST_CHECK(b[5].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+		TEST_EQUAL(p.size(), 8);
+	}
+}
+
+namespace {
+enum class replacement_state
+{
+	unpinged,
+	confirmed,
+	failed
+};
+
+// fills the live and replacement buckets with verified nodes, then hears about
+// an unverified node. Returns the number of verified replacement nodes left
+int verified_replacements_after_unverified(replacement_state const state)
+{
+	auto sett = test_settings();
+	sett.set_bool(settings_pack::dht_extended_routing_table, false);
+	sett.set_bool(settings_pack::dht_prefer_verified_node_ids, true);
+	obs observer;
+	routing_table tbl(
+		to_hash("0000000000000000000000000000000000000000"), udp::v4(), 8, sett, &observer);
+
+	auto const node = [](bool const verified) {
+		address const ip = rand_v4();
+		node_id id = generate_id(ip);
+		if (!verified)
+			id[0] ^= 0x80;
+		TEST_EQUAL(verify_id(id, ip), verified);
+		return std::make_pair(id, udp::endpoint(ip, 6881));
+	};
+
+	node_id id;
+	udp::endpoint ep;
+	for (int i = 0; i < 8; ++i)
+	{
+		std::tie(id, ep) = node(true);
+		tbl.node_seen(id, ep, 20);
+	}
+	std::vector<std::pair<node_id, udp::endpoint>> replacements;
+	for (int i = 0; i < 8; ++i)
+	{
+		replacements.push_back(node(true));
+		tbl.heard_about(replacements.back().first, replacements.back().second);
+	}
+	if (state != replacement_state::unpinged)
+	{
+		// the live bucket is full, so this confirms the replacement entry in
+		// place
+		for (auto const& r : replacements)
+			tbl.node_seen(r.first, r.second, 20);
+	}
+	if (state == replacement_state::failed)
+	{
+		for (auto const& r : replacements)
+			tbl.node_failed(r.first, r.second);
+	}
+
+	std::tie(id, ep) = node(false);
+	tbl.heard_about(id, ep);
+
+	std::vector<dht_routing_bucket> st;
+	tbl.status(st);
+	TEST_EQUAL(st.size(), 1);
+	if (st.empty())
+		return -1;
+	TEST_EQUAL(st[0].num_nodes, 8);
+	TEST_EQUAL(st[0].num_verified, 8);
+	TEST_EQUAL(st[0].num_replacements, 8);
+	return st[0].num_verified_replacements;
+}
+} // anonymous namespace
+
+TORRENT_TEST(routing_table_unverified_keeps_verified_replacements)
+{
+	TEST_EQUAL(verified_replacements_after_unverified(replacement_state::confirmed), 8);
+	// nodes we only heard about, or that stopped responding, are not protected
+	TEST_EQUAL(verified_replacements_after_unverified(replacement_state::unpinged), 7);
+	TEST_EQUAL(verified_replacements_after_unverified(replacement_state::failed), 7);
 }
 
 TORRENT_TEST(all_in_same_bucket)

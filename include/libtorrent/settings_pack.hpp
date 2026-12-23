@@ -936,7 +936,9 @@ namespace aux {
 			enable_ip_notifier,
 
 			// when this is true, nodes whose IDs are derived from their source
-			// IP according to `BEP 42`_ are preferred in the routing table.
+			// IP according to `BEP 42`_ are preferred in the routing table. A
+			// node whose ID fails this check never evicts a responsive node whose
+			// ID passes it.
 			dht_prefer_verified_node_ids,
 
 			// determines if the routing table entries should restrict entries to one
