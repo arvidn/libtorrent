@@ -116,7 +116,8 @@ namespace libtorrent {
 			time_point expires;
 		};
 
-		static std::map<address, connection_cache_entry> m_connection_cache;
+		static std::map<std::pair<std::string, udp::endpoint>
+			, connection_cache_entry> m_connection_cache;
 		static std::mutex m_cache_mutex;
 
 		udp::endpoint m_target;
