@@ -1,6 +1,7 @@
 2.2.0 not released
 
 	* add BEP 42 verified node counts to dht_routing_bucket and dht_lookup
+	* with dht_prefer_verified_node_ids, unverified DHT nodes never evict responsive verified ones
 	* add ca_cert_alert for root CA certificates loaded from the operating system
 	* deprecate ip_ban_alert
 	* fix empty failure message from UDP tracker error responses

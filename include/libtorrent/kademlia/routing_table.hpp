@@ -310,14 +310,18 @@ private:
 	int const m_bucket_size;
 };
 
-TORRENT_EXTRA_EXPORT routing_table::add_node_status_t
-replace_node_impl(node_entry const& e, bucket_t& b, ip_set& ips
-	, int bucket_index, int bucket_size_limit, bool last_bucket
+TORRENT_EXTRA_EXPORT routing_table::add_node_status_t replace_node_impl(node_entry const& e,
+	bucket_t& b,
+	ip_set& ips,
+	int bucket_index,
+	int bucket_size_limit,
+	bool last_bucket,
+	bool keep_verified
 #ifndef TORRENT_DISABLE_LOGGING
-	, dht_logger* log
+	,
+	dht_logger* log
 #endif
-	);
-
+);
 } } // namespace libtorrent::dht
 
 #endif // ROUTING_TABLE_HPP
