@@ -127,6 +127,9 @@ private:
 	std::int8_t m_sorted_results = 0;
 	std::int16_t m_responses = 0;
 	std::int16_t m_timeouts = 0;
+	std::int16_t m_verified_responses = 0;
+	std::int32_t m_nodes_returned = 0;
+	std::int32_t m_verified_nodes_returned = 0;
 
 	// set to true when done() is called, and will prevent adding new results, as
 	// they would never be serviced and the whole traversal algorithm would stall

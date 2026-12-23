@@ -17,6 +17,7 @@ see LICENSE file.
 #include <libtorrent/kademlia/dht_observer.hpp> // for dht_logger
 #include <libtorrent/kademlia/dht_settings.hpp>
 #include <libtorrent/kademlia/io.hpp>
+#include <libtorrent/kademlia/node_id.hpp> // for verify_id
 #include <libtorrent/aux_/socket_io.hpp> // for read_*_endpoint
 #include <libtorrent/alert_types.hpp> // for dht_lookup
 #include <libtorrent/aux_/time.hpp>
@@ -290,6 +291,10 @@ void traversal_algorithm::traverse(node_id const& id, udp::endpoint const& addr)
 	}
 #endif
 
+	++m_nodes_returned;
+	if (verify_id(id, addr.address()))
+		++m_verified_nodes_returned;
+
 	if (filtered(addr))
 		return;
 
@@ -331,6 +336,8 @@ void traversal_algorithm::finished(observer_ptr o)
 	o->flags |= observer::flag_alive;
 
 	++m_responses;
+	if (verify_id(o->id(), o->target_addr()))
+		++m_verified_responses;
 	TORRENT_ASSERT(m_invoke_count > 0);
 	--m_invoke_count;
 	bool const is_done = add_requests();
@@ -612,6 +619,9 @@ void traversal_algorithm::status(dht_lookup& l)
 	INVARIANT_CHECK;
 	l.timeouts = m_timeouts;
 	l.responses = m_responses;
+	l.verified_responses = m_verified_responses;
+	l.nodes_returned = m_nodes_returned;
+	l.verified_nodes_returned = m_verified_nodes_returned;
 	l.outstanding_requests = m_invoke_count;
 	l.branch_factor = m_branch_factor;
 	l.type = name();

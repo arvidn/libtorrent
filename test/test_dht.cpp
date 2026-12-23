@@ -35,6 +35,7 @@ see LICENSE file.
 #include "libtorrent/aux_/session_impl.hpp"
 
 #include "libtorrent/kademlia/node_id.hpp"
+#include "libtorrent/alert_types.hpp" // for dht_routing_bucket
 #include "libtorrent/kademlia/routing_table.hpp"
 #include "libtorrent/kademlia/item.hpp"
 #include "libtorrent/kademlia/dht_observer.hpp"
@@ -2204,6 +2205,71 @@ TORRENT_TEST(get_peers_v4)
 	test_get_peers(rand_v4);
 }
 
+TORRENT_TEST(lookup_status_verified)
+{
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+
+	auto const node = [](bool const verified) {
+		address const ip = rand_v4();
+		node_id id = generate_id(ip);
+		if (!verified)
+			id[0] ^= 0x80;
+		TEST_EQUAL(verify_id(id, ip), verified);
+		return node_entry{id, udp::endpoint(ip, 6881)};
+	};
+
+	node_entry const initial = node(true);
+	t.dht_node.m_table.add_node(node_entry{initial.id, initial.ep(), 10, true});
+
+	g_sent_packets.clear();
+	t.dht_node.announce(
+		to_hash("1234876923549721020394873245098347598635"), 1234, {}, get_peers_cb);
+	TEST_EQUAL(g_sent_packets.size(), 1);
+	if (g_sent_packets.empty())
+		return;
+
+	bdecode_node request;
+	node_from_entry(g_sent_packets.front().second, request);
+
+	node_entry const unverified = node(false);
+	std::vector<node_entry> const nodes{node(true), node(true), unverified};
+	msg_args args;
+	args.a["id"] = initial.id.to_string();
+	args.nodes(nodes).token("10");
+	g_sent_packets.clear();
+	send_dht_response(t.dht_node, request, initial.ep(), args);
+
+	auto const check = [&](int const responses, int const verified_responses) {
+		dht_status const st = t.dht_node.status();
+		TEST_EQUAL(st.requests.size(), 1);
+		if (st.requests.empty())
+			return;
+		dht_lookup const& l = st.requests.front();
+		TEST_EQUAL(l.responses, responses);
+		TEST_EQUAL(l.verified_responses, verified_responses);
+		TEST_EQUAL(l.nodes_returned, 3);
+		TEST_EQUAL(l.verified_nodes_returned, 2);
+	};
+	check(1, 1);
+
+	auto const req = std::find_if(g_sent_packets.begin(),
+		g_sent_packets.end(),
+		[&](std::pair<udp::endpoint, entry> const& e) { return e.first == unverified.ep(); });
+	TEST_CHECK(req != g_sent_packets.end());
+	if (req == g_sent_packets.end())
+		return;
+	node_from_entry(req->second, request);
+
+	msg_args args2;
+	args2.a["id"] = unverified.id.to_string();
+	args2.token("11");
+	send_dht_response(t.dht_node, request, unverified.ep(), args2);
+	check(2, 1);
+
+	g_sent_packets.clear();
+	g_got_peers.clear();
+}
+
 TORRENT_TEST(get_peers_v6)
 {
 	if (supports_ipv6())
@@ -3493,6 +3559,56 @@ TORRENT_TEST(routing_table_set_id)
 	TEST_EQUAL(intersection.size(), remaining_nodes.size());
 
 	print_state(std::cout, tbl);
+}
+
+TORRENT_TEST(routing_table_status_verified)
+{
+	auto sett = test_settings();
+	sett.set_bool(settings_pack::dht_prefer_verified_node_ids, false);
+	obs observer;
+	routing_table tbl(
+		to_hash("0000000000000000000000000000000000000000"), udp::v4(), 8, sett, &observer);
+
+	auto const node = [](bool const verified) {
+		address const ip = rand_v4();
+		node_id id = generate_id(ip);
+		if (!verified)
+			id[0] ^= 0x80;
+		TEST_EQUAL(verify_id(id, ip), verified);
+		return std::make_pair(id, udp::endpoint(ip, 6881));
+	};
+
+	node_id id;
+	udp::endpoint ep;
+	for (bool const v : {true, true, true, false, false})
+	{
+		std::tie(id, ep) = node(v);
+		tbl.node_seen(id, ep, 20);
+	}
+	for (bool const v : {true, false})
+	{
+		std::tie(id, ep) = node(v);
+		tbl.heard_about(id, ep);
+	}
+
+	std::vector<dht_routing_bucket> st;
+	tbl.status(st);
+
+	int nodes = 0;
+	int replacements = 0;
+	int verified = 0;
+	int verified_replacements = 0;
+	for (auto const& b : st)
+	{
+		TEST_CHECK(b.num_verified <= b.num_nodes);
+		TEST_CHECK(b.num_verified_replacements <= b.num_replacements);
+		nodes += b.num_nodes;
+		replacements += b.num_replacements;
+		verified += b.num_verified;
+		verified_replacements += b.num_verified_replacements;
+	}
+	TEST_EQUAL(nodes + replacements, 7);
+	TEST_EQUAL(verified + verified_replacements, 4);
 }
 
 TORRENT_TEST(routing_table_for_each)

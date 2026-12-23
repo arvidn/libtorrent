@@ -103,6 +103,11 @@ namespace libtorrent {
 
 		// number of seconds since last activity
 		int last_active = 0;
+
+		// the number of nodes and replacement nodes whose node ID passes
+		// the BEP 42 check against their IP address
+		int num_verified = 0;
+		int num_verified_replacements = 0;
 	};
 
 TORRENT_VERSION_NAMESPACE_4
@@ -2671,6 +2676,17 @@ TORRENT_VERSION_NAMESPACE_4
 		// sense that they increased the branch
 		// factor
 		int first_timeout;
+
+		// the number of responses from nodes whose node ID passes the BEP 42
+		// check against their IP address
+		int verified_responses = 0;
+
+		// the total number of nodes returned in responses for this lookup,
+		// and how many of them have a node ID that passes the BEP 42 check
+		// against their IP address. A node returned by several responses is
+		// counted every time.
+		int nodes_returned = 0;
+		int verified_nodes_returned = 0;
 
 		// the node-id or info-hash target for this lookup
 		sha1_hash target;
