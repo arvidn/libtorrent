@@ -83,6 +83,18 @@ TORRENT_TEST(session)
 	// the session object
 }
 
+// when using a proxy, there is no TCP listen socket
+TORRENT_TEST(socket_buffer_size_proxy)
+{
+	settings_pack p = settings();
+	p.set_int(settings_pack::proxy_type, settings_pack::socks5);
+	lt::session ses(p);
+
+	p.set_int(settings_pack::recv_socket_buffer_size, 16384);
+	ses.apply_settings(p);
+	TEST_EQUAL(ses.get_settings().get_int(settings_pack::recv_socket_buffer_size), 16384);
+}
+
 #if TORRENT_ABI_VERSION < 3
 TORRENT_TEST(async_add_torrent_deprecated_magnet)
 {

@@ -7937,7 +7937,9 @@ bool trigger_announce(aux::session_interface& ses,
 			// info for each unfinished piece
 			for (auto const& dp : q)
 			{
-				if (dp.finished == 0 && dp.writing == 0)
+				int const pad_blocks = m_picker->blocks_in_piece(dp.index)
+					- m_picker->payload_blocks_in_piece(dp.index);
+				if (dp.finished == pad_blocks && dp.writing == 0)
 					continue;
 
 				bitfield bitmask;

@@ -871,6 +871,51 @@ TORRENT_TEST(web_seed_redirect_cross_origin_external_auth)
 }
 #endif
 
+// when peer connections aren't proxied, the web seed connects directly to the
+// web server, so no proxy headers should be sent
+TORRENT_TEST(web_seed_no_proxy_auth_to_web_server)
+{
+	using namespace lt;
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("file1", 0xc000);
+	lt::add_torrent_params params = ::create_torrent(std::move(files));
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+
+	bool web_server_was_hit = false;
+	bool proxy_headers = false;
+
+	run_test(
+		[&params](lt::session& ses) {
+			settings_pack pack;
+			pack.set_int(settings_pack::proxy_type, settings_pack::http_pw);
+			pack.set_str(settings_pack::proxy_hostname, "50.50.50.50");
+			pack.set_str(settings_pack::proxy_username, "testuser");
+			pack.set_str(settings_pack::proxy_password, "testpass");
+			pack.set_int(settings_pack::proxy_port, 4445);
+			pack.set_bool(settings_pack::proxy_peer_connections, false);
+			ses.apply_settings(pack);
+
+			ses.async_add_torrent(params);
+		},
+		[](lt::session&, lt::alert const*) {},
+		[&](sim::simulation& sim, lt::session&) {
+			sim::asio::io_context web_server(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http(web_server, 8080);
+			http.register_handler("/file1",
+				[&](std::string, std::string, std::map<std::string, std::string>& headers) {
+					web_server_was_hit = true;
+					if (headers.count("proxy-authorization") || headers.count("proxy-connection"))
+						proxy_headers = true;
+					return sim::send_response(404, "Not Found", 0);
+				});
+
+			sim.run();
+		});
+
+	TEST_CHECK(web_server_was_hit);
+	TEST_CHECK(!proxy_headers);
+}
+
 TORRENT_TEST(urlseed_timeout)
 {
 	bool timeout = false;
@@ -913,11 +958,12 @@ TORRENT_TEST(restart_data_behind_other_requests)
 	using namespace lt;
 	int const piece_size = 8 * default_block_size;
 	std::vector<lt::create_file_entry> files;
-	// the web server closes the first connection partway into this file
-	files.emplace_back(combine_path("foo", "1"), piece_size - 16200);
-	// the last two blocks of piece 1 are pad blocks, finished as soon as the
-	// piece is picked. That keeps it partial across the disconnect, so it's
-	// picked ahead of the suggested piece with the restart data
+	// the web server closes the second connection partway into this file
+	files.emplace_back(combine_path("foo", "1"), 3 * default_block_size - 16200);
+	// the first connection downloads all but the last block of this file. Its
+	// piece is partial when the third connection is made, so the last block is
+	// picked ahead of, and in the same request as, the suggested piece with the
+	// restart data
 	files.emplace_back(combine_path("foo", "2"), piece_size - 2 * default_block_size);
 	// smaller than the restart data, and requested once the restart block has
 	// reached the front of the request queue
@@ -929,14 +975,17 @@ TORRENT_TEST(restart_data_behind_other_requests)
 	params.flags &= ~lt::torrent_flags::paused;
 	params.save_path = ".";
 	params.url_seeds.push_back("http://2.2.2.2:8080/");
+	params.piece_priorities = {lt::dont_download, lt::default_priority, lt::default_priority};
 
 	file_storage const& fs = params.ti->layout();
 
 	bool seeding = false;
 	bool hash_failure = false;
 	bool peer_error = false;
+	int disconnects = 0;
 	// the start offsets of the requests for the first file
 	std::vector<std::int64_t> requests;
+	int requests2 = 0;
 
 	run_test([&params](lt::session& ses) { ses.async_add_torrent(params); },
 		[&](lt::session&, lt::alert const* alert) {
@@ -946,33 +995,62 @@ TORRENT_TEST(restart_data_behind_other_requests)
 				hash_failure = true;
 			else if (lt::alert_cast<lt::peer_error_alert>(alert))
 				peer_error = true;
+			else if (auto const* pd = lt::alert_cast<lt::peer_disconnected_alert>(alert))
+			{
+				++disconnects;
+				// the second connection must only download the restart data, and
+				// leave piece 1 partial
+				if (disconnects == 1)
+				{
+					pd->handle.piece_priority(piece_index_t(0), lt::default_priority);
+					pd->handle.piece_priority(piece_index_t(1), lt::dont_download);
+				}
+				else if (disconnects == 2)
+				{
+					pd->handle.piece_priority(piece_index_t(1), lt::default_priority);
+				}
+			}
 		},
 		[&](sim::simulation& sim, lt::session&) {
 			sim::asio::io_context web_server(sim, make_address_v4("2.2.2.2"));
 			sim::http_server http(web_server, 8080);
-			serve_content_for(http, "/foo/2", fs, file_index_t(2));
 			serve_content_for(http, "/foo/3", fs, file_index_t(4));
+
+			auto const respond = [&](file_index_t const file,
+									 std::map<std::string, std::string>& headers,
+									 std::int64_t const close_after) {
+				std::string const range = headers["range"];
+				std::int64_t const start = std::stoll(range.substr(range.find('=') + 1));
+				std::int64_t const end = std::stoll(range.substr(range.find('-') + 1)) + 1;
+
+				std::string const header = "Content-Range: bytes " + std::to_string(start) + "-"
+					+ std::to_string(end - 1) + "/" + std::to_string(fs.file_size(file)) + "\r\n";
+				std::array<char const*, 4> extra_headers{{header.c_str(), "", "", ""}};
+				std::string const response = sim::send_response(
+					206, "Partial Content", int(end - start), extra_headers.data());
+
+				std::int64_t const file_offset = fs.file_offset(file);
+				if (close_after < 0)
+					return response + generate_content(file_offset, piece_size, start, end - start);
+
+				headers["connection"] = "close";
+				return response + generate_content(file_offset, piece_size, start, close_after);
+			};
 
 			http.register_handler("/foo/1",
 				[&](std::string, std::string, std::map<std::string, std::string>& headers) {
 					std::string const range = headers["range"];
-					std::int64_t const start = std::stoll(range.substr(range.find('=') + 1));
-					std::int64_t const end = std::stoll(range.substr(range.find('-') + 1)) + 1;
-					requests.push_back(start);
-
-					std::string const header = "Content-Range: bytes " + std::to_string(start) + "-"
-						+ std::to_string(end - 1) + "/"
-						+ std::to_string(fs.file_size(file_index_t(0))) + "\r\n";
-					std::array<char const*, 4> extra_headers{{header.c_str(), "", "", ""}};
-					std::string const response = sim::send_response(
-						206, "Partial Content", int(end - start), extra_headers.data());
-
-					if (requests.size() > 1)
-						return response + generate_content(0, piece_size, start, end - start);
-
+					requests.push_back(std::stoll(range.substr(range.find('=') + 1)));
 					// leaves 16000 bytes of restart data for block (0,0)
-					headers["connection"] = "close";
-					return response + generate_content(0, piece_size, start, 16000);
+					return respond(file_index_t(0), headers, requests.size() > 1 ? -1 : 16000);
+				});
+
+			http.register_handler("/foo/2",
+				[&](std::string, std::string, std::map<std::string, std::string>& headers) {
+					++requests2;
+					// whole blocks, so no restart data is left in piece 1
+					return respond(
+						file_index_t(2), headers, requests2 > 1 ? -1 : 5 * default_block_size);
 				});
 
 			sim.run();

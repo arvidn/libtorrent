@@ -124,7 +124,7 @@ private:
 	std::int8_t m_branch_factor = 3;
 	// the number of elements at the beginning of m_results that are sorted by
 	// node_id.
-	std::int8_t m_sorted_results = 0;
+	std::int16_t m_sorted_results = 0;
 	std::int16_t m_responses = 0;
 	std::int16_t m_timeouts = 0;
 

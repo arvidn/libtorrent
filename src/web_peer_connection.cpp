@@ -481,9 +481,10 @@ void web_peer_connection::write_request(peer_request const& r)
 #endif
 
 	bool const single_file_request = t->torrent_file().num_files() == 1;
-	int const proxy_type = m_settings.get_int(settings_pack::proxy_type);
-	bool const using_proxy = (proxy_type == settings_pack::http
-		|| proxy_type == settings_pack::http_pw) && !m_ssl;
+	// SSL connections are tunnelled through the proxy with CONNECT, and when
+	// peer connections aren't proxied we're connected to the web server
+	// directly. Only a plain http_stream speaks HTTP to the proxy
+	bool const using_proxy = std::get_if<http_stream>(&get_socket()) != nullptr;
 
 	// the number of pad files that have been "requested". In case we _only_
 	// request padfiles, we can't rely on handling them in the on_receive()

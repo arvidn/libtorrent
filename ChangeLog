@@ -108,6 +108,7 @@
 
 2.0.17 not released
 
+	* improve detection of network changes on linux
 	* fix hybrid torrents failing with "v1 and v2 hashes do not describe the same data" when a piece failed twice
 	* fix hash request loop with peers rejecting hash requests
 	* on macOS, load trusted root certificates from the system keychain
