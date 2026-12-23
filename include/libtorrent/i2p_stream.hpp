@@ -226,9 +226,9 @@ private:
 		TORRENT_ASSERT(m_magic == 0x1337);
 		if (e || ips.empty())
 		{
-			h(e);
 			error_code ec;
 			close(ec);
+			std::move(h)(e);
 			return;
 		}
 
@@ -301,8 +301,8 @@ private:
 			// this is the line containing the destination
 			// of the incoming connection in an accept call
 			m_dest = &m_buffer[0];
-			h(e);
 			std::vector<char>().swap(m_buffer);
+			std::move(h)(e);
 			return;
 		}
 
@@ -402,7 +402,7 @@ private:
 		error_code ec(result, i2p_category());
 		if (ec)
 		{
-			std::forward<Handler>(h)(ec);
+			std::move(h)(ec);
 			return;
 		}
 
@@ -423,15 +423,16 @@ private:
 				case cmd_none:
 				case cmd_name_lookup:
 				case cmd_incoming:
-					std::forward<Handler>(h)(ec);
 					std::vector<char>().swap(m_buffer);
+					std::move(h)(ec);
 			}
 			break;
 		case read_connect_response:
 		case read_session_create_response:
 		case read_name_lookup_response:
-			std::forward<Handler>(h)(ec);
+			// the handler may send the next command, which uses m_buffer
 			std::vector<char>().swap(m_buffer);
+			std::move(h)(ec);
 			break;
 		case read_accept_response:
 			// the SAM bridge is waiting for an incoming
@@ -633,7 +634,7 @@ private:
 
 		if (ec)
 		{
-			h(ec);
+			std::move(h)(ec);
 			return;
 		}
 
@@ -673,11 +674,11 @@ private:
 
 		if (ec)
 		{
-			handler(ec, nullptr);
+			std::move(handler)(ec, nullptr);
 			return;
 		}
 
-		handler(ec, name.c_str());
+		std::move(handler)(ec, name.c_str());
 	}
 
 
@@ -689,7 +690,7 @@ private:
 		else
 			m_i2p_local_endpoint.clear();
 
-		h(ec);
+		std::move(h)(ec);
 	}
 
 	// to talk to i2p SAM bridge
