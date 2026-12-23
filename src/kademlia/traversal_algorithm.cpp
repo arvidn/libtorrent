@@ -717,12 +717,17 @@ void traversal_observer::reply(msg const& m)
 	dht_observer* logger = get_observer();
 	if (logger != nullptr && logger->should_log(dht_logger::traversal))
 	{
-		char hex_id[41];
-		aux::to_hex({id.string_ptr(), 20}, hex_id);
-		logger->log(dht_logger::traversal
-			, "[%u] RESPONSE id: %s invoke-count: %d addr: %s type: %s"
-			, algorithm()->id(), hex_id, algorithm()->invoke_count()
-			, aux::print_endpoint(target_ep()).c_str(), algorithm()->name());
+		std::array<char, 41> hex_id{};
+		bool const valid_id = id && id.string_length() == 20;
+		if (valid_id)
+			aux::to_hex({id.string_ptr(), 20}, hex_id.data());
+		logger->log(dht_logger::traversal,
+			"[%u] RESPONSE id: %s invoke-count: %d addr: %s type: %s",
+			algorithm()->id(),
+			valid_id ? hex_id.data() : "<invalid>",
+			algorithm()->invoke_count(),
+			aux::print_endpoint(target_ep()).c_str(),
+			algorithm()->name());
 	}
 #endif
 
