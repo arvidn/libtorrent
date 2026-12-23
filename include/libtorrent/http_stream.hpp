@@ -126,6 +126,8 @@ private:
 		}
 
 		// send CONNECT
+		// a previous, failed, connection attempt may have left data in here
+		m_buffer.clear();
 		std::back_insert_iterator<std::vector<char>> p(m_buffer);
 		// if we were given the original host (domain or IP), prefer using it so
 		// the proxy can resolve domains; otherwise fall back to the resolved
@@ -193,9 +195,9 @@ private:
 			char const* status = std::strchr(m_buffer.data(), ' ');
 			if (status == nullptr)
 			{
-				h(boost::asio::error::operation_not_supported);
 				error_code ec;
 				close(ec);
+				std::move(h)(boost::asio::error::operation_not_supported);
 				return;
 			}
 
@@ -203,14 +205,14 @@ private:
 			int const code = std::atoi(status);
 			if (code != 200)
 			{
-				h(boost::asio::error::operation_not_supported);
 				error_code ec;
 				close(ec);
+				std::move(h)(boost::asio::error::operation_not_supported);
 				return;
 			}
 
-			h(e);
 			std::vector<char>().swap(m_buffer);
+			std::move(h)(e);
 			return;
 		}
 

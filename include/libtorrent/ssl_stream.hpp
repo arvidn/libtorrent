@@ -433,7 +433,7 @@ private:
 	{
 		if (e)
 		{
-			h(e);
+			std::move(h)(e);
 			return;
 		}
 
@@ -446,7 +446,7 @@ private:
 	template <typename Handler>
 	void handshake(error_code const& e, Handler h)
 	{
-		h(e);
+		std::move(h)(e);
 	}
 
 	// to make us movable
