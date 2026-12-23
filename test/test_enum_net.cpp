@@ -307,9 +307,9 @@ link_msg make_link_msg(int const type, unsigned int const flags, unsigned int co
 }
 
 template <typename T>
-bool ip_change(T const& msg, int const size = int(sizeof(T)))
+span<char const> as_bytes(T const& msg)
 {
-	return is_ip_change({reinterpret_cast<char const*>(&msg), size});
+	return {reinterpret_cast<char const*>(&msg), int(sizeof(T))};
 }
 
 } // anonymous namespace
@@ -324,40 +324,40 @@ TORRENT_TEST(netlink_address_change)
 	msg.header.nlmsg_len = std::uint32_t(sizeof(nlmsghdr) + sizeof(ifaddrmsg));
 
 	msg.header.nlmsg_type = RTM_NEWADDR;
-	TEST_CHECK(ip_change(msg));
+	TEST_CHECK(is_ip_change(as_bytes(msg)));
 	msg.header.nlmsg_type = RTM_DELADDR;
-	TEST_CHECK(ip_change(msg));
+	TEST_CHECK(is_ip_change(as_bytes(msg)));
 	msg.header.nlmsg_type = RTM_NEWROUTE;
-	TEST_CHECK(!ip_change(msg));
+	TEST_CHECK(!is_ip_change(as_bytes(msg)));
 }
 
 TORRENT_TEST(netlink_link_change)
 {
 	// the interface was brought up
 	auto msg = make_link_msg(RTM_NEWLINK, IFF_UP | IFF_RUNNING, IFF_UP);
-	TEST_CHECK(ip_change(msg));
+	TEST_CHECK(is_ip_change(as_bytes(msg)));
 
 	// the interface was created in the up state
 	msg = make_link_msg(RTM_NEWLINK, IFF_UP, 0xffffffff);
-	TEST_CHECK(ip_change(msg));
+	TEST_CHECK(is_ip_change(as_bytes(msg)));
 
 	// the interface was created, but it's still down
 	msg = make_link_msg(RTM_NEWLINK, IFF_NOARP, 0xffffffff);
-	TEST_CHECK(!ip_change(msg));
+	TEST_CHECK(!is_ip_change(as_bytes(msg)));
 
 	// the interface was brought down
 	msg = make_link_msg(RTM_NEWLINK, 0, IFF_UP);
-	TEST_CHECK(!ip_change(msg));
+	TEST_CHECK(!is_ip_change(as_bytes(msg)));
 
 	// some other property changed on an interface that was already up
 	msg = make_link_msg(RTM_NEWLINK, IFF_UP | IFF_RUNNING, 0);
-	TEST_CHECK(!ip_change(msg));
+	TEST_CHECK(!is_ip_change(as_bytes(msg)));
 	msg = make_link_msg(RTM_NEWLINK, IFF_UP | IFF_PROMISC, IFF_PROMISC);
-	TEST_CHECK(!ip_change(msg));
+	TEST_CHECK(!is_ip_change(as_bytes(msg)));
 
 	// the interface was removed
 	msg = make_link_msg(RTM_DELLINK, IFF_UP, 0xffffffff);
-	TEST_CHECK(!ip_change(msg));
+	TEST_CHECK(!is_ip_change(as_bytes(msg)));
 }
 
 TORRENT_TEST(netlink_multiple_messages)
@@ -366,10 +366,10 @@ TORRENT_TEST(netlink_multiple_messages)
 		make_link_msg(RTM_NEWLINK, IFF_UP, 0),
 		make_link_msg(RTM_NEWLINK, IFF_UP, IFF_UP),
 	};
-	TEST_CHECK(ip_change(msgs));
+	TEST_CHECK(is_ip_change(as_bytes(msgs)));
 
 	// only the first message
-	TEST_CHECK(!ip_change(msgs, int(sizeof(link_msg))));
+	TEST_CHECK(!is_ip_change(as_bytes(msgs).first(int(sizeof(link_msg)))));
 }
 
 TORRENT_TEST(netlink_truncated_message)
@@ -377,11 +377,11 @@ TORRENT_TEST(netlink_truncated_message)
 	auto msg = make_link_msg(RTM_NEWLINK, IFF_UP, IFF_UP);
 
 	// the buffer is shorter than the message
-	TEST_CHECK(!ip_change(msg, int(sizeof(msg)) - 1));
-	TEST_CHECK(!ip_change(msg, 0));
+	TEST_CHECK(!is_ip_change(as_bytes(msg).first(int(sizeof(msg)) - 1)));
+	TEST_CHECK(!is_ip_change(as_bytes(msg).first(0)));
 
 	// the message is too short to hold an ifinfomsg
 	msg.header.nlmsg_len = std::uint32_t(sizeof(nlmsghdr) + sizeof(ifinfomsg) - 1);
-	TEST_CHECK(!ip_change(msg));
+	TEST_CHECK(!is_ip_change(as_bytes(msg)));
 }
 #endif
