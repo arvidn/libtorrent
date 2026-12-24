@@ -35,6 +35,8 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "utils.hpp"
 #include "libtorrent/alert.hpp"
 #include "libtorrent/alert_types.hpp"
+#include "libtorrent/announce_entry.hpp"
+#include "libtorrent/disabled_disk_io.hpp"
 #include "libtorrent/session.hpp"
 #include "libtorrent/session_stats.hpp"
 #include "libtorrent/aux_/path.hpp"
@@ -45,8 +47,10 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "setup_transfer.hpp" // for ep()
 #include "fake_peer.hpp"
 
+#include "simulator/http_server.hpp"
 #include "simulator/nat.hpp"
 #include "simulator/queue.hpp"
+#include "simulator/utils.hpp"
 #include "utils.hpp"
 
 #include <fstream>
@@ -537,6 +541,223 @@ struct nat_config : sim::default_config
 	}
 	std::shared_ptr<nat> m_nat_hop;
 };
+
+namespace {
+
+// a tracker introduces 3 new peers, one at a time, to a torrent that already
+// knows about "num_dead" peers that refused our connection. Returns the number of
+// new peers that were connected to by the connect boost.
+int test_connect_boost(int const boost, int const num_dead)
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+
+	// the compact peers the tracker responds with
+	std::string peers;
+
+	sim::asio::io_context web_server(sim, addr("2.2.2.2"));
+	sim::http_server http(web_server, 8080);
+	http.register_handler("/announce"
+		, [&peers](std::string, std::string, std::map<std::string, std::string>&)
+	{
+		std::string const ret = "d8:intervali1800e5:peers"
+			+ std::to_string(peers.size()) + ":" + peers + "e";
+		return sim::send_response(200, "OK", static_cast<int>(ret.size())) + ret;
+	});
+
+	std::vector<std::unique_ptr<fake_peer>> new_peers;
+	for (char const* ip : {"60.0.0.1", "60.0.0.2", "60.0.0.3"})
+		new_peers.emplace_back(std::make_unique<fake_peer>(sim, ip));
+
+	lt::settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "0.0.0.0:6881");
+	pack.set_bool(settings_pack::enable_outgoing_utp, false);
+	pack.set_int(settings_pack::torrent_connect_boost, boost);
+	pack.set_int(settings_pack::connections_limit, 2000);
+	pack.set_int(settings_pack::connection_speed, 2000);
+	pack.set_bool(settings_pack::smooth_connects, false);
+
+	sim::asio::io_context ios(sim, addr("50.0.0.1"));
+	lt::session_params sp(pack);
+	sp.disk_io_constructor = lt::disabled_disk_io_constructor;
+	auto ses = std::make_shared<lt::session>(sp, ios);
+	lt::session_proxy zombie;
+
+	lt::torrent_handle h;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		auto const* at = alert_cast<add_torrent_alert>(a);
+		if (!at) return;
+		h = at->handle;
+		// nothing is listening on these addresses. Peers added this way are
+		// connected to by the session tick, not by the connect boost
+		for (int i = 0; i < num_dead; ++i)
+		{
+			char ip[30];
+			std::snprintf(ip, sizeof(ip), "70.0.%d.%d", i >> 8, i & 0xff);
+			h.connect_peer(ep(ip, 6881));
+		}
+	});
+
+	lt::add_torrent_params params;
+	params.ti = ::create_torrent(nullptr, "temporary", 16 * 1024, 13, false
+		, lt::create_torrent::v1_only);
+	params.save_path = ".";
+	params.flags &= ~lt::torrent_flags::auto_managed;
+	params.flags &= ~lt::torrent_flags::paused;
+	ses->async_add_torrent(params);
+
+	sim::timer t1(sim, lt::seconds(20), [&](boost::system::error_code const&)
+	{
+		// the dead peers have all refused, but they still count as connect
+		// candidates
+		torrent_status const st = h.status();
+		TEST_EQUAL(st.list_peers, num_dead);
+		TEST_EQUAL(st.connect_candidates, num_dead);
+
+		// from now on, only the connect boost makes connections
+		lt::settings_pack p;
+		p.set_int(settings_pack::connection_speed, 0);
+		ses->apply_settings(p);
+
+		// the first announce doesn't return any peers
+		h.add_tracker(lt::announce_entry("http://2.2.2.2:8080/announce"));
+	});
+
+	std::vector<std::unique_ptr<sim::timer>> announces;
+	for (int i = 0; i < 3; ++i)
+	{
+		announces.emplace_back(std::make_unique<sim::timer>(sim, lt::seconds(25 + i * 5)
+			, [&, i](boost::system::error_code const&)
+		{
+			// 60.0.0.x, port 6881
+			char const compact[] = {60, 0, 0, static_cast<char>(i + 1), '\x1a', '\xe1'};
+			peers.append(compact, sizeof(compact));
+			h.force_reannounce(0, -1, torrent_handle::ignore_min_interval);
+		}));
+	}
+
+	sim::timer t2(sim, lt::seconds(40), [&](boost::system::error_code const&)
+	{
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+
+	return int(std::count_if(new_peers.begin(), new_peers.end()
+		, [](std::unique_ptr<fake_peer> const& p) { return p->accepted(); }));
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(connect_boost)
+{
+	TEST_EQUAL(test_connect_boost(30, 0), 3);
+}
+
+// peers we can't connect to right now must not use up the boost
+TORRENT_TEST(connect_boost_refused_peers)
+{
+	TEST_EQUAL(test_connect_boost(30, 1), 3);
+}
+
+// a single call to peer_list::connect_one_peer() does not look at every peer in
+// a list this large
+TORRENT_TEST(connect_boost_refused_peers_large_list)
+{
+	TEST_EQUAL(test_connect_boost(3, 1000), 3);
+}
+
+// the boost still limits the number of connection attempts
+TORRENT_TEST(connect_boost_limit)
+{
+	TEST_EQUAL(test_connect_boost(2, 0), 2);
+	TEST_EQUAL(test_connect_boost(2, 1), 2);
+	TEST_EQUAL(test_connect_boost(0, 1), 0);
+}
+
+// a torrent that keeps hearing from its tracker, but only knows about a peer we
+// can't connect to right now, must not prevent other torrents from connecting to
+// their peers
+TORRENT_TEST(connect_boost_other_torrent)
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+
+	sim::asio::io_context web_server(sim, addr("2.2.2.2"));
+	sim::http_server http(web_server, 8080);
+	http.register_handler("/announce"
+		, [](std::string, std::string, std::map<std::string, std::string>&)
+	{
+		return sim::send_response(200, "OK", 11) + "d5:peers0:e";
+	});
+
+	fake_peer peer(sim, "60.0.0.1");
+
+	lt::settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "0.0.0.0:6881");
+	pack.set_bool(settings_pack::enable_outgoing_utp, false);
+
+	sim::asio::io_context ios(sim, addr("50.0.0.1"));
+	lt::session_params sp(pack);
+	sp.disk_io_constructor = lt::disabled_disk_io_constructor;
+	auto ses = std::make_shared<lt::session>(sp, ios);
+	lt::session_proxy zombie;
+
+	lt::torrent_handle h1;
+	lt::torrent_handle h2;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		auto const* at = alert_cast<add_torrent_alert>(a);
+		if (!at) return;
+		if (at->handle.status(torrent_handle::query_name).name == "torrent-1")
+		{
+			h1 = at->handle;
+			// nothing is listening on this address
+			h1.connect_peer(ep("70.0.0.1", 6881));
+		}
+		else
+		{
+			h2 = at->handle;
+		}
+	});
+
+	for (char const* name : {"torrent-1", "torrent-2"})
+	{
+		lt::add_torrent_params params;
+		params.ti = ::create_torrent(nullptr, name, 16 * 1024, 13, false
+			, lt::create_torrent::v1_only);
+		params.save_path = ".";
+		params.flags &= ~lt::torrent_flags::auto_managed;
+		params.flags &= ~lt::torrent_flags::paused;
+		ses->async_add_torrent(params);
+	}
+
+	std::vector<std::unique_ptr<sim::timer>> announces;
+	for (int i = 0; i < 5; ++i)
+	{
+		announces.emplace_back(std::make_unique<sim::timer>(sim, lt::seconds(10 + i * 2)
+			, [&, i](boost::system::error_code const&)
+		{
+			if (i == 0) h1.add_tracker(lt::announce_entry("http://2.2.2.2:8080/announce"));
+			else h1.force_reannounce(0, -1, torrent_handle::ignore_min_interval);
+		}));
+	}
+
+	sim::timer t1(sim, lt::seconds(20), [&](boost::system::error_code const&)
+	{
+		TEST_EQUAL(h1.status().connect_candidates, 1);
+		h2.connect_peer(ep("60.0.0.1", 6881));
+	});
+
+	sim::timer t2(sim, lt::seconds(23), [&](boost::system::error_code const&)
+	{
+		TEST_CHECK(peer.accepted());
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+}
 
 TORRENT_TEST(self_connect)
 {
