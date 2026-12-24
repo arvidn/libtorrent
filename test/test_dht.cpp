@@ -20,6 +20,7 @@ see LICENSE file.
 #include "libtorrent/session.hpp"
 #include "libtorrent/kademlia/msg.hpp" // for verify_message
 #include "libtorrent/kademlia/node.hpp"
+#include "libtorrent/kademlia/io.hpp" // for read_node_endpoint
 #include "libtorrent/bencode.hpp"
 #include "libtorrent/bdecode.hpp"
 #include "libtorrent/aux_/socket_io.hpp" // for hash_address
@@ -2391,6 +2392,60 @@ TORRENT_TEST(referrals_from_global_node) { test_referrals(udp::endpoint(rand_v4(
 TORRENT_TEST(referrals_from_local_node)
 {
 	test_referrals(udp::endpoint(make_address("10.0.0.5"), 1234), true);
+}
+
+namespace {
+
+std::vector<udp::endpoint> nodes_in_response(bdecode_node const& response)
+{
+	std::vector<udp::endpoint> ret;
+	bdecode_node const r = response.dict_find_dict("r");
+	TEST_CHECK(r);
+	if (!r)
+	{
+		std::printf("invalid response: %s\n", print_entry(response).c_str());
+		return ret;
+	}
+	bdecode_node const n = r.dict_find_string("nodes");
+	if (!n)
+		return ret;
+	char const* ptr = n.string_ptr();
+	char const* const end = ptr + n.string_length();
+	while (end - ptr >= 26)
+		ret.push_back(dht::read_node_endpoint(udp::v4(), ptr).ep);
+	return ret;
+}
+
+void test_write_local_nodes(udp::endpoint const& requester, bool const expect_local)
+{
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+	udp::endpoint const local_node(make_address("192.168.7.7"), 2235);
+	udp::endpoint const global_node(rand_v4(), 2236);
+	t.dht_node.m_table.add_node(node_entry{rand_hash(), local_node, 10, true});
+	t.dht_node.m_table.add_node(node_entry{rand_hash(), global_node, 10, true});
+
+	bdecode_node response;
+	g_sent_packets.clear();
+	send_dht_request(t.dht_node, "find_node", requester, &response, msg_args().target(rand_hash()));
+
+	std::vector<udp::endpoint> const nodes = nodes_in_response(response);
+	auto const has = [&](udp::endpoint const& ep) {
+		return std::find(nodes.begin(), nodes.end(), ep) != nodes.end();
+	};
+	TEST_CHECK(has(global_node));
+	TEST_EQUAL(has(local_node), expect_local);
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(write_nodes_to_global_node)
+{
+	test_write_local_nodes(udp::endpoint(rand_v4(), 1234), false);
+}
+
+TORRENT_TEST(write_nodes_to_local_node)
+{
+	test_write_local_nodes(udp::endpoint(make_address("10.0.0.5"), 1234), true);
 }
 
 namespace {
