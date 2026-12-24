@@ -958,6 +958,15 @@ bool utp_socket_impl::destroy()
 	m_receive_buffer.clear();
 	m_receive_buffer_size = 0;
 
+	for (std::uint16_t i = std::uint16_t(m_inbuf.cursor()),
+					   end((m_inbuf.cursor() + m_inbuf.capacity()) & ACK_MASK);
+		 i != end;
+		 i = (i + 1) & ACK_MASK)
+	{
+		release_packet(m_inbuf.remove(i));
+	}
+	m_buffered_incoming_bytes = 0;
+
 	if ((state() == state_t::error_wait
 		|| state() == state_t::none
 		|| state() == state_t::syn_sent) && cancelled)
