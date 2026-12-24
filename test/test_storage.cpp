@@ -727,7 +727,8 @@ void test_pre_allocate()
 		else
 		{
 			TEST_CHECK(!ec);
-			std::cerr << "error: " << ec.message() << std::endl;
+			if (ec)
+				std::cerr << "error: " << ec.message() << std::endl;
 			TEST_EQUAL(st.file_size, fs.file_size(i));
 
 			if (supports_prealloc || fs.file_size(i) == 0)
@@ -753,7 +754,8 @@ void test_pre_allocate()
 		file_status st;
 		std::string const path = fs.file_path(i, test_path);
 		stat_file(path, &st, ec);
-		std::cerr << "error: " << ec.message() << std::endl;
+		if (ec)
+			std::cerr << "error: " << ec.message() << std::endl;
 		TEST_CHECK(!ec);
 
 		if (supports_prealloc || fs.file_size(i) == 0)
@@ -2859,9 +2861,12 @@ void test_move_storage_to_self()
 
 	s->move_storage(save_path, move_flags_t::always_replace_files, se);
 	TEST_EQUAL(se.ec, boost::system::errc::success);
-	std::cerr << "file: " << se.file() << '\n';
-	std::cerr << "op: " << int(se.operation) << '\n';
-	std::cerr << "ec: " << se.ec.message() << '\n';
+	if (se.ec)
+	{
+		std::cerr << "file: " << se.file() << '\n';
+		std::cerr << "op: " << int(se.operation) << '\n';
+		std::cerr << "ec: " << se.ec.message() << '\n';
+	}
 
 	TEST_CHECK(exists(test_path));
 
@@ -2931,9 +2936,12 @@ void test_move_storage_reset(move_flags_t const flags)
 	std::tie(ret, new_path) = s->move_storage(test_path, flags, se);
 	TEST_EQUAL(new_path, test_path);
 	TEST_EQUAL(se.ec, boost::system::errc::success);
-	std::cerr << "file: " << se.file() << '\n';
-	std::cerr << "op: " << int(se.operation) << '\n';
-	std::cerr << "ec: " << se.ec.message() << '\n';
+	if (se.ec)
+	{
+		std::cerr << "file: " << se.file() << '\n';
+		std::cerr << "op: " << int(se.operation) << '\n';
+		std::cerr << "ec: " << se.ec.message() << '\n';
+	}
 
 	// the root directory is created, but none of the files are moved
 	TEST_CHECK(exists(test_path));
