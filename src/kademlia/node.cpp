@@ -410,6 +410,8 @@ void node::add_router_node(udp::endpoint const& router)
 
 void node::add_node(udp::endpoint const& node)
 {
+	// TODO: 2 pass in the address of whoever told us about this node, when
+	// there is one, and apply aux::valid_referral() to it
 	if (!native_address(node)) return;
 
 	if (m_observer != nullptr && m_settings.get_bool(settings_pack::apply_filter_to_dht))
@@ -637,8 +639,13 @@ struct ping_observer : observer
 #endif
 			return;
 		}
-		look_for_nodes(algorithm()->get_node().protocol_nodes_key(), algorithm()->get_node().protocol(), r,
-			[this](node_endpoint const& nep) { algorithm()->get_node().m_table.heard_about(nep.id, nep.ep); });
+		look_for_nodes(algorithm()->get_node().protocol_nodes_key(),
+			algorithm()->get_node().protocol(),
+			m.addr.address(),
+			r,
+			[this](node_endpoint const& nep) {
+				algorithm()->get_node().m_table.heard_about(nep.id, nep.ep);
+			});
 	}
 };
 

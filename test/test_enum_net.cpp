@@ -67,6 +67,91 @@ TORRENT_TEST(is_local)
 	TEST_CHECK(!ec);
 }
 
+TORRENT_TEST(valid_referral)
+{
+	address const global = make_address("14.14.251.63");
+	address const local = make_address("192.168.0.1");
+
+	TEST_CHECK(valid_referral(global, make_address("14.14.251.64")));
+	TEST_CHECK(valid_referral(global, make_address("2001:db8::1")));
+	TEST_CHECK(!valid_referral(global, make_address("10.0.0.1")));
+	TEST_CHECK(!valid_referral(global, make_address("127.0.0.1")));
+	TEST_CHECK(!valid_referral(global, make_address("::ffff:127.0.0.1")));
+	TEST_CHECK(!valid_referral(global, make_address("0.0.0.0")));
+	TEST_CHECK(!valid_referral(global, make_address("::")));
+	TEST_CHECK(!valid_referral(global, make_address("fe80::1")));
+
+	TEST_CHECK(valid_referral(local, make_address("14.14.251.64")));
+	TEST_CHECK(valid_referral(local, make_address("10.0.0.1")));
+	TEST_CHECK(valid_referral(local, make_address("127.0.0.1")));
+	TEST_CHECK(valid_referral(make_address("::ffff:10.0.0.1"), make_address("10.0.0.2")));
+
+	for (address const& source : {global, local})
+	{
+		TEST_CHECK(!valid_referral(source, make_address("224.0.0.1")));
+		TEST_CHECK(!valid_referral(source, make_address("239.255.255.250")));
+		TEST_CHECK(!valid_referral(source, make_address("::ffff:224.0.0.1")));
+		TEST_CHECK(!valid_referral(source, make_address("ff02::1")));
+		TEST_CHECK(!valid_referral(source, make_address("ff0e::1")));
+		TEST_CHECK(!valid_referral(source, make_address("255.255.255.255")));
+		TEST_CHECK(!valid_referral(source, make_address("240.0.0.1")));
+		TEST_CHECK(!valid_referral(source, make_address("0.1.2.3")));
+		TEST_CHECK(!valid_referral(source, make_address("64:ff9b::c0a8:101")));
+		TEST_CHECK(!valid_referral(source, make_address("100::1")));
+		TEST_CHECK(!valid_referral(source, make_address("0.0.0.0")));
+		TEST_CHECK(!valid_referral(source, make_address("::")));
+		TEST_CHECK(!valid_referral(source, make_address("::ffff:0.0.0.0")));
+	}
+}
+
+TORRENT_TEST(is_global)
+{
+	TEST_CHECK(is_global(make_address("14.14.251.63")));
+	TEST_CHECK(is_global(make_address("::ffff:14.14.251.63")));
+	TEST_CHECK(is_global(make_address("2001:db8::1")));
+	TEST_CHECK(is_global(make_address("3fff::1")));
+	TEST_CHECK(is_global(make_address("2a00:1450:4001::1")));
+	// Yggdrasil
+	TEST_CHECK(is_global(make_address("200::1")));
+	TEST_CHECK(is_global(make_address("301:1234::1")));
+	// Teredo
+	TEST_CHECK(is_global(make_address("2001:0:4136:e378:8000:63bf:3fff:fdd2")));
+	// currently unallocated, but not reserved for a special purpose
+	TEST_CHECK(is_global(make_address("4::4")));
+	TEST_CHECK(is_global(make_address("4000::1")));
+	TEST_CHECK(is_global(make_address("64:ff9b::e0e:fb3f")));
+	TEST_CHECK(is_global(make_address("2002:e0e:fb3f::1")));
+	TEST_CHECK(is_global(make_address("5f01::1")));
+	TEST_CHECK(is_global(make_address("100:0:0:2::1")));
+
+	TEST_CHECK(!is_global(make_address("10.0.0.1")));
+	TEST_CHECK(!is_global(make_address("127.0.0.1")));
+	TEST_CHECK(!is_global(make_address("0.0.0.0")));
+	TEST_CHECK(!is_global(make_address("0.1.2.3")));
+	TEST_CHECK(!is_global(make_address("224.0.0.1")));
+	TEST_CHECK(!is_global(make_address("240.0.0.1")));
+	TEST_CHECK(!is_global(make_address("255.255.255.255")));
+	TEST_CHECK(!is_global(make_address("::")));
+	TEST_CHECK(!is_global(make_address("::1")));
+	TEST_CHECK(!is_global(make_address("fe80::1")));
+	TEST_CHECK(!is_global(make_address("fc00::1")));
+	TEST_CHECK(!is_global(make_address("ff0e::1")));
+	TEST_CHECK(!is_global(make_address("64:ff9b::c0a8:101")));
+	TEST_CHECK(!is_global(make_address("64:ff9b::7f00:1")));
+	TEST_CHECK(!is_global(make_address("64:ff9b:1::e0e:fb3f")));
+	TEST_CHECK(!is_global(make_address("2002:c0a8:101::1")));
+	TEST_CHECK(!is_global(make_address("2002:7f00:1::1")));
+	TEST_CHECK(!is_global(make_address("::7f00:1")));
+	TEST_CHECK(!is_global(make_address("::e0e:fb3f")));
+	TEST_CHECK(!is_global(make_address("100::1")));
+	TEST_CHECK(!is_global(make_address("100:0:0:1::1")));
+	TEST_CHECK(!is_global(make_address("5f00::1")));
+	TEST_CHECK(!is_global(make_address("fec0::1")));
+	TEST_CHECK(!is_global(make_address("fd00::1")));
+	TEST_CHECK(!is_global(make_address("ff02::1")));
+	TEST_CHECK(!is_global(make_address("ff3e::1")));
+}
+
 TORRENT_TEST(match_addr_mask)
 {
 	TEST_CHECK(match_addr_mask(
