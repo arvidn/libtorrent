@@ -11,6 +11,7 @@ see LICENSE file.
 
 #include "test.hpp"
 #include "test_utils.hpp"
+#include "setup_transfer.hpp"
 
 #include <vector>
 #include <iostream>
@@ -179,31 +180,6 @@ TORRENT_TEST(read_resume_missing_file_format)
 	TEST_EQUAL(ec, error_code(errors::invalid_file_tag));
 }
 
-namespace {
-add_torrent_params generate_torrent()
-{
-	std::vector<lt::create_file_entry> fs;
-	fs.emplace_back("test_resume/tmp1", 128 * 1024 * 8);
-	fs.emplace_back("test_resume/tmp2", 128 * 1024);
-	fs.emplace_back("test_resume/tmp3", 128 * 1024);
-	lt::create_torrent t(std::move(fs), 128 * 1024);
-
-	t.add_tracker("http://torrent-file-tracker.com/announce");
-	t.add_url_seed("http://torrent-file-url-seed.com/");
-
-	int num = t.num_pieces();
-	TEST_CHECK(num > 0);
-	for (auto const i : t.piece_range())
-	{
-		sha1_hash ph;
-		aux::random_bytes(ph);
-		t.set_hash(i, ph);
-	}
-
-	return load_torrent_buffer(bencode(t.generate()));
-}
-} // anonymous namespace
-
 TORRENT_TEST(read_resume_torrent)
 {
 	add_torrent_params p = generate_torrent();
@@ -221,6 +197,93 @@ TORRENT_TEST(read_resume_torrent)
 
 	TEST_EQUAL(atp.ti->info_hashes(), p.ti->info_hashes());
 	TEST_EQUAL(atp.ti->name(), p.ti->name());
+}
+
+namespace {
+// read back resume data of a torrent with duplicate filenames, saved with
+// only the given renames in "mapped_files"
+add_torrent_params read_back(add_torrent_params p, std::map<file_index_t, std::string> renamed)
+{
+	p.renamed_files = std::move(renamed);
+	error_code ec;
+	add_torrent_params ret = read_resume_data(write_resume_data_buf(p), ec);
+	TEST_CHECK(!ec);
+	TEST_CHECK(ret.ti);
+	return ret;
+}
+} // anonymous namespace
+
+TORRENT_TEST(read_resume_duplicate_filenames)
+{
+	add_torrent_params const p =
+		make_torrent({{"dup/foo.txt", 1024}, {"dup/foo.txt", 1024}, {"dup/other.txt", 1024}},
+			16 * 1024,
+			lt::create_torrent::v1_only);
+	std::string const resolved_name = combine_path("dup", "foo.1.txt");
+	TEST_CHECK(p.renamed_files == (std::map<file_index_t, std::string>{{1_file, resolved_name}}));
+
+	// "mapped_files" missing the resolved name
+	{
+		add_torrent_params const atp = read_back(p, {});
+		TEST_CHECK(atp.renamed_files == p.renamed_files);
+#if TORRENT_ABI_VERSION < 4
+		TEST_EQUAL(atp.ti->files().file_path(1_file), resolved_name);
+#endif
+	}
+
+	// "mapped_files" with only an unrelated rename
+	std::string const other_name = combine_path("dup", "renamed.txt");
+	TEST_CHECK(read_back(p, {{2_file, other_name}}).renamed_files
+		== (std::map<file_index_t, std::string>{{1_file, resolved_name}, {2_file, other_name}}));
+
+	// "mapped_files" overrides the resolved name
+	std::string const user_name = combine_path("dup", "bar.txt");
+	{
+		add_torrent_params const atp = read_back(p, {{1_file, user_name}});
+		TEST_CHECK(atp.renamed_files == (std::map<file_index_t, std::string>{{1_file, user_name}}));
+#if TORRENT_ABI_VERSION < 4
+		TEST_EQUAL(atp.ti->files().file_path(1_file), user_name);
+#endif
+	}
+
+	// "mapped_files" with more entries than there are files
+	{
+		std::string const bogus_name = combine_path("dup", "bogus.txt");
+		add_torrent_params const atp = read_back(p, {{10_file, bogus_name}});
+		TEST_CHECK(atp.renamed_files
+			== (std::map<file_index_t, std::string>{
+				{1_file, resolved_name}, {10_file, bogus_name}}));
+#if TORRENT_ABI_VERSION < 4
+		TEST_EQUAL(atp.ti->files().num_files(), 3);
+		TEST_EQUAL(atp.ti->files().file_path(1_file), resolved_name);
+#endif
+	}
+}
+
+TORRENT_TEST(read_resume_duplicate_filenames_above_limit)
+{
+	// more duplicates than the default max_duplicate_filenames. Each pair
+	// is one collision
+	int const num_pairs = load_torrent_limits{}.max_duplicate_filenames + 1;
+	std::vector<lt::create_file_entry> fs;
+	for (int i = 0; i < num_pairs; ++i)
+	{
+		fs.emplace_back("dup/" + std::to_string(i), 1);
+		fs.emplace_back("dup/" + std::to_string(i), 1);
+	}
+	lt::create_torrent t(std::move(fs), 16 * 1024, lt::create_torrent::v1_only);
+	t.set_hash(0_piece, sha1_hash::max());
+	load_torrent_limits cfg;
+	cfg.max_duplicate_filenames = num_pairs;
+	add_torrent_params const p = load_torrent_buffer(bencode(t.generate()), cfg);
+	TEST_EQUAL(int(p.renamed_files.size()), num_pairs);
+
+	// complete "mapped_files" is used as-is
+	TEST_CHECK(read_back(p, p.renamed_files).renamed_files == p.renamed_files);
+
+	// without "mapped_files" the duplicates can't be resolved, but the
+	// resume data is still loaded
+	TEST_CHECK(read_back(p, {}).renamed_files.empty());
 }
 
 TORRENT_TEST(mismatching_v1_hash)
