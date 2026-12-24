@@ -953,6 +953,11 @@ bool utp_socket_impl::destroy()
 	m_write_buffer.clear();
 	m_write_buffer_size = 0;
 
+	for (auto& p : m_receive_buffer)
+		release_packet(std::move(p));
+	m_receive_buffer.clear();
+	m_receive_buffer_size = 0;
+
 	if ((state() == state_t::error_wait
 		|| state() == state_t::none
 		|| state() == state_t::syn_sent) && cancelled)
@@ -2234,6 +2239,14 @@ void utp_socket_impl::incoming(std::uint8_t const* buf, int size, packet_ptr p
 	TORRENT_ASSERT(!p || p->size - p->header_size == size);
 	TORRENT_ASSERT(!p || !buf);
 
+	// nobody will ever read it. The data is still ACKed, to let the remote
+	// complete the shutdown
+	if (m_userdata == nullptr)
+	{
+		release_packet(std::move(p));
+		return;
+	}
+
 	while (!m_read_buffer.empty())
 	{
 		UTP_LOGV("%8p: incoming: have user buffer (%d)\n", static_cast<void*>(this), m_read_buffer_size);
@@ -2427,6 +2440,11 @@ bool utp_socket_impl::consume_incoming_data(
 				, static_cast<void*>(this), int(ph->seq_nr));
 			return true;
 		}
+
+		// nobody will read it. Not storing it means it won't be SACKed, so
+		// the remote will resend it and we drop it in order instead
+		if (m_userdata == nullptr)
+			return false;
 
 		// we don't need to save the packet header, just the payload
 		packet_ptr p = acquire_packet(payload_size);
