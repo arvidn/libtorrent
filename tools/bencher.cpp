@@ -186,6 +186,16 @@ namespace pp_bench {
 		return piece_picker(std::int64_t(num_pieces) * piece_size, piece_size);
 	}
 
+	// v2 torrents pad every file to a piece boundary. This is a torrent of
+	// 1 MiB files (16 pieces each), each ending with one block of padding
+	piece_picker make_padded_picker()
+	{
+		piece_picker p = make_picker();
+		for (int i = 15; i < num_pieces; i += 16)
+			p.set_pad_bytes(piece_index_t(i), 16 * 1024);
+		return p;
+	}
+
 	// a bitfield with `k` bits set, spread evenly across the whole piece range,
 	// rather than clustered, so scan cost doesn't depend on where in the range
 	// the peer's pieces happen to fall
@@ -540,6 +550,58 @@ namespace pp_bench {
 				c.at_name, analyze([&] { pick_partials(p, all_pieces, boundary, picked); }));
 			results.emplace_back(
 				c.above_name, analyze([&] { pick_partials(p, all_pieces, boundary + 1, picked); }));
+		}
+
+		// scenario 9: pad blocks are never picked, so starting, picking and
+		// cancelling a piece looks up its pad bytes. With pad files every piece
+		// pays for that, not just the ones that have padding
+		{
+			piece_picker p = make_padded_picker();
+			p.inc_refcount_all(nullptr);
+			typed_bitfield<piece_index_t> const dense_peer(num_pieces, true);
+			std::vector<piece_block> picked;
+			results.emplace_back(
+				"piece picker: pad files, pick pieces 64 times, dense peer", analyze([&] {
+					for (int i = 0; i < 64; ++i)
+					{
+						pick(p, dense_peer, 4, picked);
+						do_not_optimize(picked);
+					}
+				}));
+		}
+		{
+			piece_picker p = make_padded_picker();
+			p.inc_refcount_all(nullptr);
+
+			int const open_pieces = 5000;
+			for (int i = 1; i <= open_pieces; ++i)
+				p.mark_as_downloading(piece_block(piece_index_t(i), 0), nullptr);
+
+			piece_block const high_block(piece_index_t(open_pieces + 1), 0);
+			results.emplace_back(
+				"piece picker: pad files, mark as downloading 32 times, high index", analyze([&] {
+					for (int i = 0; i < 32; ++i)
+					{
+						p.mark_as_downloading(high_block, nullptr);
+						p.abort_download(high_block, nullptr);
+					}
+				}));
+		}
+		{
+			int const count = 5000;
+			piece_picker p = make_padded_picker();
+			for (int i = 0; i < count; ++i)
+			{
+				piece_index_t const piece(i);
+				for (int availability = 0; availability <= i % 8; ++availability)
+					p.inc_refcount(piece, &peers[std::size_t(availability)]);
+				p.mark_as_downloading(piece_block(piece, 0), nullptr);
+			}
+
+			typed_bitfield<piece_index_t> const all_pieces(num_pieces, true);
+			std::vector<piece_block> picked;
+			results.emplace_back("piece picker: pad files, rare partials, 5000, all blocks",
+				analyze([&] { pick_partials(p, all_pieces, count * 3, picked); }));
 		}
 	}
 

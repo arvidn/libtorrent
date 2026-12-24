@@ -389,12 +389,16 @@ namespace libtorrent::aux {
 
 	bool piece_picker::is_effectively_open(downloading_piece const& dp) const
 	{
-		int const pad_blocks = blocks_in_piece(dp.index) - payload_blocks_in_piece(dp.index);
-		TORRENT_ASSERT(dp.finished >= pad_blocks);
 		// a locked piece is waiting for restore_piece(). Erasing it would make
 		// it pickable while the disk thread may still be clearing it
-		return !dp.locked && dp.requested + dp.writing + dp.hashing == 0
-			&& dp.finished == pad_blocks;
+		if (dp.locked || dp.requested + dp.writing + dp.hashing != 0)
+			return false;
+		// pad blocks are always finished, so there are none to look up
+		if (dp.finished == 0)
+			return true;
+		int const pad_blocks = pad_bytes_in_piece(dp.index) / block_size();
+		TORRENT_ASSERT(dp.finished >= pad_blocks);
+		return dp.finished == pad_blocks;
 	}
 
 #if TORRENT_USE_INVARIANT_CHECKS
@@ -616,6 +620,7 @@ namespace libtorrent::aux {
 		{
 			piece_pos const& p = *i;
 
+			TORRENT_ASSERT(bool(p.has_pad) == (m_pads_in_piece.count(piece) > 0));
 			int const pad_bytes = pad_bytes_in_piece(piece);
 			if (p.filtered())
 			{
@@ -2670,8 +2675,9 @@ get_out:
 	// TODO: 2 the first_block returned here is the largest free range, not
 	// the first-fit range, which would be better
 	std::tuple<bool, bool, int, int> piece_picker::requested_from(
-		piece_picker::downloading_piece const& p
-		, int const num_blocks_in_piece, aux::torrent_peer* peer) const
+		piece_picker::downloading_piece const& p,
+		int const payload_blocks,
+		aux::torrent_peer* peer) const
 	{
 		bool exclusive = true;
 		bool exclusive_active = true;
@@ -2679,8 +2685,10 @@ get_out:
 		int max_contiguous = 0;
 		int first_block = 0;
 		int idx = -1;
-		int const payload_blocks = payload_blocks_in_piece(p.index);
-		for (auto const& info : blocks_for_piece(p))
+		// pad blocks are not downloaded from any peer, they must not make
+		// the piece non-exclusive. Being finished, they also end any
+		// contiguous run, so they can be skipped entirely
+		for (auto const& info : blocks_for_piece(p).first(payload_blocks))
 		{
 			++idx;
 			TORRENT_ASSERT(info.peer == nullptr || info.peer->in_use);
@@ -2696,10 +2704,6 @@ get_out:
 				first_block = idx - contiguous_blocks;
 			}
 			contiguous_blocks = 0;
-			// pad blocks are not downloaded from any peer, they must not make
-			// the piece non-exclusive
-			if (idx >= payload_blocks)
-				continue;
 			if (info.peer != peer)
 			{
 				exclusive = false;
@@ -2713,7 +2717,7 @@ get_out:
 		if (contiguous_blocks > max_contiguous)
 		{
 			max_contiguous = contiguous_blocks;
-			first_block = num_blocks_in_piece - contiguous_blocks;
+			first_block = payload_blocks - contiguous_blocks;
 		}
 		return std::make_tuple(exclusive, exclusive_active, max_contiguous
 			, first_block);
@@ -2821,19 +2825,25 @@ get_out:
 		// is true if all the other pieces that are currently
 		// requested from this piece are from the same
 		// peer as 'peer'.
-		bool exclusive;
-		bool exclusive_active;
+		bool exclusive = true;
+		bool exclusive_active = true;
 
 		// used to report back the largest contiguous block run
-		int contiguous_blocks;
-		int first_block;
-		std::tie(exclusive, exclusive_active, contiguous_blocks, first_block)
-			= requested_from(dp, num_blocks_in_piece, peer);
+		int contiguous_blocks = 0;
+		int first_block = 0;
 
-		// no need in picking from the largest contiguous block run unless
-		// we're interested in it. In fact, we really want the opposite.
-		if (prefer_contiguous_blocks <= 0)
-			first_block = 0;
+		// these are only used in parole mode and when preferring contiguous
+		// blocks. With neither, the defaults give the same picks
+		if (prefer_contiguous_blocks > 0 || (options & on_parole))
+		{
+			std::tie(exclusive, exclusive_active, contiguous_blocks, first_block) =
+				requested_from(dp, payload_blocks_in_piece(dp.index), peer);
+
+			// no need in picking from the largest contiguous block run unless
+			// we're interested in it. In fact, we really want the opposite.
+			if (prefer_contiguous_blocks <= 0)
+				first_block = 0;
+		}
 
 		// peers on parole are only allowed to pick blocks from
 		// pieces that only they have downloaded/requested from
@@ -3250,7 +3260,7 @@ get_out:
 		{
 			// pad blocks are implicitly finished, there's no reason to start
 			// the piece for one
-			if (block.block_index >= payload_blocks_in_piece(block.piece_index))
+			if (p.has_pad && block.block_index >= payload_blocks_in_piece(block.piece_index))
 				return false;
 
 #ifdef TORRENT_EXPENSIVE_INVARIANT_CHECKS
@@ -3417,7 +3427,7 @@ get_out:
 
 			// pad blocks are implicitly finished, there's no reason to start
 			// the piece for one
-			if (block.block_index >= payload_blocks_in_piece(block.piece_index))
+			if (p.has_pad && block.block_index >= payload_blocks_in_piece(block.piece_index))
 				return false;
 
 			int const prio = p.priority(this);
@@ -3722,7 +3732,7 @@ get_out:
 
 			// pad blocks are implicitly finished, there's no reason to start
 			// the piece for one
-			if (block.block_index >= payload_blocks_in_piece(block.piece_index))
+			if (p.has_pad && block.block_index >= payload_blocks_in_piece(block.piece_index))
 				return;
 
 #ifdef TORRENT_EXPENSIVE_INVARIANT_CHECKS
@@ -3816,6 +3826,7 @@ get_out:
 		m_pads_in_piece[piece] = bytes;
 
 		piece_pos& p = m_piece_map[piece];
+		p.has_pad = 1;
 		// the "had" notion used for the pad-byte and filtered counters is
 		// have_piece() (i.e. p.flushed() OR a downloading piece that has passed
 		// the hash check). check_invariant() classifies pieces this way, and
@@ -3845,10 +3856,10 @@ get_out:
 		}
 	}
 
-	int piece_picker::pad_bytes_in_piece(piece_index_t const index) const
+	int piece_picker::lookup_pad_bytes(piece_index_t const index) const
 	{
 		auto const it = m_pads_in_piece.find(index);
-		if (it == m_pads_in_piece.end()) return 0;
+		TORRENT_ASSERT(it != m_pads_in_piece.end());
 		return it->second;
 	}
 
