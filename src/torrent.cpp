@@ -3864,11 +3864,13 @@ namespace {
 		// if we don't know of any peers
 		if (!m_peer_list) return;
 
+		// the number of peers we've looked at since the last one we could connect
+		// to
+		int skipped = 0;
+
 		while (want_peers() && conns > 0)
 		{
 			TORRENT_ASSERT(m_connect_boost_counter > 0);
-			--conns;
-			--m_connect_boost_counter;
 			torrent_state st = get_peer_list_state();
 			torrent_peer* p = m_peer_list->connect_one_peer(m_ses.session_time(), &st);
 			peers_erased(st.erased);
@@ -3876,8 +3878,23 @@ namespace {
 			if (p == nullptr)
 			{
 				update_want_peers();
+
+				// the remaining connect candidates may all have been tried
+				// recently, and have to wait for min_reconnect_time. Save the rest
+				// of the boost for when we learn about new peers. In a large peer
+				// list, connect_one_peer() only looks at some of the peers, so
+				// don't give up until we've looked at all of them (peers it erased
+				// don't count, they are no longer in the list). Return, instead of
+				// break, to not call prioritize_connections() when there's no one
+				// to connect to right now
+				skipped += st.loop_counter - int(st.erased.size());
+				if (skipped >= m_peer_list->num_peers()) return;
 				continue;
 			}
+
+			skipped = 0;
+			--conns;
+			--m_connect_boost_counter;
 
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())
