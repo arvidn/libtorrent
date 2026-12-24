@@ -12010,6 +12010,10 @@ namespace {
 			return nullptr;
 		}
 
+		// TODO: 2 pass in the address of whoever told us about this peer (a
+		// tracker, a DHT node, a PEX peer), and apply aux::valid_referral() to
+		// it here and for the DHT ping below. Peers from trackers are exempt
+		// on purpose, see tracker_response()
 #ifndef TORRENT_DISABLE_DHT
 		if (source != peer_info::resume_data)
 		{

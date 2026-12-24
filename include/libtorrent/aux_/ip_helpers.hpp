@@ -27,6 +27,12 @@ namespace aux {
 	TORRENT_EXTRA_EXPORT bool is_teredo(address const& addr);
 	TORRENT_EXTRA_EXPORT bool is_ip_address(std::string const& host);
 
+	// whether a remote party at ``source`` may tell us about an endpoint at
+	// ``target`` (a peer or a DHT node). Only a local source can know about
+	// hosts on our local network, and no one may refer us to an address that's
+	// neither global nor local, such as a multicast group or a reserved range
+	TORRENT_EXTRA_EXPORT bool valid_referral(address const& source, address const& target);
+
 	// whether two IPv6 addresses share a /56, the unit used to bound how many
 	// peer list entries one network can claim
 	TORRENT_EXTRA_EXPORT bool same_v6_prefix(

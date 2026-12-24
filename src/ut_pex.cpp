@@ -317,8 +317,8 @@ namespace libtorrent { namespace {
 
 					if (int(m_peers.size()) >= m_tp.max_pex_peers()) break;
 
-					// ignore local addresses unless the peer is local to us
-					if (aux::is_local(adr.address()) && !aux::is_local(m_pc.remote().address())) continue;
+					if (!aux::valid_referral(m_pc.remote().address(), adr.address()))
+						continue;
 
 					peers4_t::value_type const v(adr.address().to_v4().to_bytes(), adr.port());
 					auto const j = std::lower_bound(m_peers.begin(), m_peers.end(), v);
@@ -367,8 +367,8 @@ namespace libtorrent { namespace {
 					// this is an internal flag. disregard it from the internet
 					flags &= ~pex_lt_v2;
 
-					// ignore local addresses unless the peer is local to us
-					if (aux::is_local(adr.address()) && !aux::is_local(m_pc.remote().address())) continue;
+					if (!aux::valid_referral(m_pc.remote().address(), adr.address()))
+						continue;
 					if (int(m_peers6.size()) >= m_tp.max_pex_peers()) break;
 
 					peers6_t::value_type const v(adr.address().to_v6().to_bytes(), adr.port());

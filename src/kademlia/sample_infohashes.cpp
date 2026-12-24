@@ -12,10 +12,9 @@ see LICENSE file.
 #include <libtorrent/kademlia/sample_infohashes.hpp>
 #include <libtorrent/kademlia/dht_observer.hpp>
 #include <libtorrent/kademlia/node.hpp>
-#include <libtorrent/kademlia/io.hpp>
+#include <libtorrent/kademlia/io.hpp> // for node_endpoint
 #include <libtorrent/performance_counters.hpp>
 #include <libtorrent/aux_/numeric_cast.hpp>
-#include <libtorrent/aux_/socket_io.hpp>
 
 namespace libtorrent::dht
 {
@@ -59,23 +58,12 @@ void sample_infohashes_observer::reply(msg const& m)
 		return;
 	}
 
-	// look for nodes
 	std::vector<std::pair<sha1_hash, udp::endpoint>> nodes;
-	udp const protocol = algorithm()->get_node().protocol();
-	int const protocol_size = int(aux::address_size(protocol));
-	char const* nodes_key = algorithm()->get_node().protocol_nodes_key();
-	bdecode_node const n = r.dict_find_string(nodes_key);
-	if (n)
-	{
-		char const* ptr = n.string_ptr();
-		char const* end = ptr + n.string_length();
-
-		while (end - ptr >= 20 + protocol_size + 2)
-		{
-			node_endpoint nep = read_node_endpoint(protocol, ptr);
-			nodes.emplace_back(nep.id, nep.ep);
-		}
-	}
+	look_for_nodes(algorithm()->get_node().protocol_nodes_key(),
+		algorithm()->get_node().protocol(),
+		m.addr.address(),
+		r,
+		[&](node_endpoint const& nep) { nodes.emplace_back(nep.id, nep.ep); });
 
 	bdecode_node const id = r.dict_find_string("id");
 	if (!id || id.string_length() != 20)

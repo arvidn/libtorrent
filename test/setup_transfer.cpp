@@ -130,7 +130,8 @@ address rand_v4()
 	do
 	{
 		ret = address_v4(aux::random(0xffffffff));
-	} while (ret.is_unspecified() || aux::is_local(ret) || ret.is_loopback());
+	}
+	while (!aux::is_global(ret));
 	return ret;
 }
 
@@ -157,7 +158,8 @@ address rand_v6()
 		for (std::uint8_t& b : bytes)
 			b = std::uint8_t(aux::random(0xff));
 		ret = address_v6(bytes);
-	} while (ret.is_unspecified() || aux::is_local(ret) || ret.is_loopback());
+	}
+	while (!aux::is_global(ret));
 	return ret;
 }
 

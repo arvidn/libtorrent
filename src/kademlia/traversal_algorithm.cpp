@@ -19,6 +19,7 @@ see LICENSE file.
 #include <libtorrent/kademlia/io.hpp>
 #include <libtorrent/kademlia/node_id.hpp> // for verify_id
 #include <libtorrent/aux_/socket_io.hpp> // for read_*_endpoint
+#include <libtorrent/aux_/ip_helpers.hpp> // for valid_referral
 #include <libtorrent/alert_types.hpp> // for dht_lookup
 #include <libtorrent/aux_/time.hpp>
 
@@ -691,7 +692,11 @@ void traversal_algorithm::check_invariant() const
 }
 #endif
 
-void look_for_nodes(char const* nodes_key, udp const& protocol, bdecode_node const& r, std::function<void(const node_endpoint&)> f)
+void look_for_nodes(char const* nodes_key,
+	udp const& protocol,
+	address const& source,
+	bdecode_node const& r,
+	std::function<void(node_endpoint const&)> f)
 {
 	bdecode_node const n = r.dict_find_string(nodes_key);
 	if (n)
@@ -702,7 +707,10 @@ void look_for_nodes(char const* nodes_key, udp const& protocol, bdecode_node con
 
 		while (end - nodes >= 20 + protocol_size + 2)
 		{
-			f(read_node_endpoint(protocol, nodes));
+			node_endpoint const nep = read_node_endpoint(protocol, nodes);
+			if (!aux::valid_referral(source, nep.ep.address()))
+				continue;
+			f(nep);
 		}
 	}
 }
@@ -743,7 +751,10 @@ void traversal_observer::reply(msg const& m)
 	}
 #endif
 
-	look_for_nodes(algorithm()->get_node().protocol_nodes_key(), algorithm()->get_node().protocol(), r,
+	look_for_nodes(algorithm()->get_node().protocol_nodes_key(),
+		algorithm()->get_node().protocol(),
+		m.addr.address(),
+		r,
 		[this](node_endpoint const& nep) { algorithm()->traverse(nep.id, nep.ep); });
 
 	if (!id || id.string_length() != 20)

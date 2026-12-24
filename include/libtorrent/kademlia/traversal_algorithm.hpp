@@ -157,8 +157,13 @@ private:
 #endif
 };
 
-void look_for_nodes(char const* nodes_key, udp const& protocol
-	, bdecode_node const& r, std::function<void(node_endpoint const&)> f);
+// ``source`` is the node that sent the response ``r``. Nodes it isn't allowed
+// to refer us to are dropped (see aux::valid_referral())
+void look_for_nodes(char const* nodes_key,
+	udp const& protocol,
+	address const& source,
+	bdecode_node const& r,
+	std::function<void(node_endpoint const&)> f);
 
 struct traversal_observer : observer
 {

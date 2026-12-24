@@ -1622,15 +1622,14 @@ namespace {
 			} break;
 			case hp_message::connect:
 			{
-				// ignore local addresses unless the peer is local
-				if (aux::is_local(ep.address()) && !aux::is_local(remote().address()))
+				if (!aux::valid_referral(remote().address(), ep.address()))
 				{
 #ifndef TORRENT_DISABLE_LOGGING
 					if (should_log(peer_log_alert::incoming_message))
 					{
 						peer_log(peer_log_alert::incoming_message,
 							peer_log_alert::holepunch,
-							"msg:connect to: %s ERROR: rejected local address from non-local peer",
+							"msg:connect to: %s ERROR: invalid referral",
 							print_address(ep.address()).c_str());
 					}
 #endif
