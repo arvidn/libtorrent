@@ -18,7 +18,7 @@ see LICENSE file.
 
 #if TORRENT_HAS_PTHREAD_SET_NAME
 #include <pthread.h>
-#ifdef TORRENT_BSD
+#if __has_include(<pthread_np.h>)
 #include <pthread_np.h>
 #endif
 #endif
@@ -81,7 +81,9 @@ namespace libtorrent::aux {
 	{
 		TORRENT_UNUSED(name);
 #if TORRENT_HAS_PTHREAD_SET_NAME
-#ifdef TORRENT_BSD
+#if defined __NetBSD__
+		pthread_setname_np(pthread_self(), "%s", const_cast<char*>(name));
+#elif defined TORRENT_BSD
 		pthread_set_name_np(pthread_self(), name);
 #else
 		pthread_setname_np(pthread_self(), name);
