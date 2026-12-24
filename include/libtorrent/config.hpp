@@ -93,6 +93,7 @@ see LICENSE file.
 
 #ifdef __NetBSD__
 #define TORRENT_HAS_FSYNC_RANGE 1
+#define TORRENT_HAS_FSTATVFS 1
 #endif
 
 #if defined __APPLE__
@@ -592,6 +593,10 @@ see LICENSE file.
 
 #ifndef TORRENT_HAS_FSYNC_RANGE
 #define TORRENT_HAS_FSYNC_RANGE 0
+#endif
+
+#ifndef TORRENT_HAS_FSTATVFS
+#define TORRENT_HAS_FSTATVFS 0
 #endif
 
 // if pwritev() exists
