@@ -30,7 +30,7 @@ see LICENSE file.
 #include <libtorrent/aux_/random.hpp>
 #include <libtorrent/aux_/vector.hpp>
 #include <libtorrent/aux_/numeric_cast.hpp>
-#include <libtorrent/aux_/ip_helpers.hpp> // for is_v4
+#include <libtorrent/aux_/ip_helpers.hpp> // for is_v4, valid_referral
 #include <libtorrent/bdecode.hpp>
 
 namespace libtorrent::dht {
@@ -241,6 +241,8 @@ namespace {
 
 				for (auto const& p : peersv)
 				{
+					if (!aux::valid_referral(requester, p.addr.address()))
+						continue;
 					sha1_hash const iphash = aux::hash_address(p.addr.address());
 					if (p.seed) seeds.set(iphash);
 					else downloaders.set(iphash);
@@ -261,8 +263,11 @@ namespace {
 					to_pick /= 4;
 				entry::list_type& pe = peers["values"].list();
 
-				int candidates = int(std::count_if(peersv.begin(), peersv.end()
-					, [=](peer_entry const& e) { return !(noseed && e.seed); }));
+				int candidates =
+					int(std::count_if(peersv.begin(), peersv.end(), [&](peer_entry const& e) {
+						return !(noseed && e.seed)
+							&& aux::valid_referral(requester, e.addr.address());
+					}));
 
 				to_pick = std::min(to_pick, candidates);
 
@@ -271,6 +276,8 @@ namespace {
 					// if the node asking for peers is a seed, skip seeds from the
 					// peer list
 					if (noseed && iter->seed) continue;
+					if (!aux::valid_referral(requester, iter->addr.address()))
+						continue;
 
 					TORRENT_ASSERT(candidates >= to_pick);
 
