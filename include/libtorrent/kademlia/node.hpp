@@ -238,8 +238,9 @@ private:
 
 	void incoming_request(msg const&, entry&);
 
-	void write_nodes_entries(sha1_hash const& info_hash
-		, bdecode_node const& want, entry& r);
+	// only nodes ``requester`` may be referred to are written
+	void write_nodes_entries(
+		sha1_hash const& info_hash, bdecode_node const& want, address const& requester, entry& r);
 
 	node_id m_id;
 
