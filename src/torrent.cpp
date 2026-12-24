@@ -2054,6 +2054,24 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		// --- MAPPED FILES ---
 		file_storage const& fs = m_torrent_file->layout();
+#if TORRENT_ABI_VERSION < 4
+		// a torrent_info may carry renames (e.g. resolved duplicate filenames)
+		// that never made it into add_torrent_params::renamed_files. Record
+		// them, or they will be missing from the resume data. A file_storage
+		// with a different number of files is from remap_files(), not renames
+		{
+			file_storage const& modified_fs = m_torrent_file->files_impl();
+			if (&modified_fs != &fs && modified_fs.num_files() == fs.num_files())
+			{
+				for (auto const i : fs.file_range())
+				{
+					std::string const path = modified_fs.file_path(i);
+					if (path != fs.file_path(i))
+						m_renamed_files.rename_file(fs, i, path);
+				}
+			}
+		}
+#endif
 		if (m_add_torrent_params)
 		{
 			m_renamed_files.import_filenames(m_torrent_file->layout()
