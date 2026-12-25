@@ -327,6 +327,12 @@ TORRENT_VERSION_NAMESPACE_4
 		void internal_rename_path_elements(std::map<path_index_t, std::string> const& renames);
 #endif
 
+#if TORRENT_ABI_VERSION < 4
+		// internal
+		// the ruleset this object's file layout was built with
+		path_sanitize_flags_t internal_sanitize_flags() const { return m_sanitize_flags; }
+#endif
+
 		// These two functions are related to `BEP 38`_ (mutable torrents). The
 		// vectors returned from these correspond to the "similar" and
 		// "collections" keys in the .torrent file. Both info-hashes and
@@ -868,6 +874,12 @@ TORRENT_VERSION_NAMESPACE_4
 #endif
 
 		torrent_info_flags_t m_flags{};
+
+#if TORRENT_ABI_VERSION < 4
+		// the deprecated constructors parse with a different ruleset than
+		// add_torrent_params::sanitize_flags defaults to
+		path_sanitize_flags_t m_sanitize_flags = path_sanitize_flags::default_flags;
+#endif
 	};
 
 TORRENT_VERSION_NAMESPACE_4_END

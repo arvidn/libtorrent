@@ -395,6 +395,9 @@ TORRENT_VERSION_NAMESPACE_3
 		// field to whatever ruleset they actually used, so round-tripping an
 		// ``add_torrent_params`` object through resume data preserves it
 		// automatically. It cannot be changed after the torrent is added.
+		// If ``ti`` is set, this must be the ruleset ``ti`` was parsed with.
+		// When built with ``TORRENT_ABI_VERSION`` < 4, a valid ``ti`` takes
+		// precedence and its ruleset is used, ignoring this field.
 		path_sanitize_flags_t sanitize_flags = path_sanitize_flags::default_flags;
 
 		// the posix time of the last time payload was received or sent for this

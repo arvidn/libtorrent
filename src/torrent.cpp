@@ -226,7 +226,12 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		: m_flags((p.flags & torrent_flags::public_flags)
 			  | (is_i2p_torrent(p) ? torrent_flags::i2p_torrent : torrent_flags_t{})
 			  | (session_paused ? torrent_internal_flags::session_paused : torrent_flags_t{}))
+#if TORRENT_ABI_VERSION < 4
+		, m_sanitize_flags(
+			  p.ti && p.ti->is_valid() ? p.ti->internal_sanitize_flags() : p.sanitize_flags)
+#else
 		, m_sanitize_flags(p.sanitize_flags)
+#endif
 		, m_ses(ses)
 		, m_complete(to_scrape_field(p.num_complete))
 		, m_max_connections(0xffffff)

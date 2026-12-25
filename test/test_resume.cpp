@@ -26,6 +26,7 @@ see LICENSE file.
 #include "libtorrent/aux_/file.hpp"
 #include "libtorrent/alert_types.hpp"
 #include "libtorrent/load_torrent.hpp"
+#include "libtorrent/bdecode.hpp"
 #include "libtorrent/hasher.hpp"
 #include "libtorrent/aux_/merkle.hpp"
 #include "setup_transfer.hpp"
@@ -1451,9 +1452,11 @@ TORRENT_TEST(sanitize_flags_pinned_through_save_resume_data)
 	// free write_resume_data_buf() function directly on a hand-built
 	// add_torrent_params, which bypasses the torrent entirely.
 
-	lt::add_torrent_params p = generate_torrent();
+	lt::load_torrent_limits cfg;
+	cfg.sanitize_flags = lt::path_sanitize_flags_t{};
+	lt::add_torrent_params p =
+		lt::load_torrent_buffer(lt::write_torrent_file_buf(generate_torrent(), {}), cfg);
 	p.save_path = ".";
-	p.sanitize_flags = lt::path_sanitize_flags_t{};
 	TEST_CHECK(p.sanitize_flags != lt::path_sanitize_flags::default_flags);
 
 	lt::session ses(settings());
@@ -1470,6 +1473,50 @@ TORRENT_TEST(sanitize_flags_pinned_through_save_resume_data)
 
 	TEST_CHECK(a->params.sanitize_flags == lt::path_sanitize_flags_t{});
 }
+
+#if TORRENT_ABI_VERSION < 4
+namespace {
+lt::path_sanitize_flags_t saved_sanitize_flags(lt::add_torrent_params p, char const* name)
+{
+	p.save_path = ".";
+	lt::session ses(settings());
+	lt::torrent_handle const h = ses.add_torrent(p);
+	h.save_resume_data();
+	auto const* a = alert_cast<save_resume_data_alert>(
+		wait_for_alert(ses, save_resume_data_alert::alert_type, name));
+	TEST_CHECK(a);
+	return a ? a->params.sanitize_flags : lt::path_sanitize_flags::all;
+}
+}
+
+TORRENT_TEST(sanitize_flags_taken_from_torrent_info)
+{
+	// ti's file layout reflects the ruleset it was parsed with, so that's
+	// what must be pinned, regardless of add_torrent_params::sanitize_flags
+	lt::path_sanitize_flags_t const flags = lt::path_sanitize_flags::libtorrent_2_0;
+	std::vector<char> const buf = lt::write_torrent_file_buf(generate_torrent(), {});
+	lt::bdecode_node const e = lt::bdecode(buf);
+	lt::error_code ec;
+	lt::add_torrent_params p;
+	p.ti = std::make_shared<lt::torrent_info>(e.dict_find_dict("info"),
+		ec,
+		lt::load_torrent_limits{.sanitize_flags = flags},
+		lt::from_info_section);
+	TEST_CHECK(!ec);
+	TEST_CHECK(p.sanitize_flags != flags);
+	TEST_CHECK(
+		saved_sanitize_flags(std::move(p), "sanitize_flags_taken_from_torrent_info") == flags);
+}
+
+TORRENT_TEST(sanitize_flags_deprecated_torrent_info_ctor)
+{
+	std::vector<char> const buf = lt::write_torrent_file_buf(generate_torrent(), {});
+	lt::add_torrent_params p;
+	p.ti = std::make_shared<lt::torrent_info>(buf, lt::from_span);
+	TEST_CHECK(saved_sanitize_flags(std::move(p), "sanitize_flags_deprecated_torrent_info_ctor")
+		== lt::path_sanitize_flags::deprecated_default);
+}
+#endif
 
 TORRENT_TEST(zero_file_prio)
 {
