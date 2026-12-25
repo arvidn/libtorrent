@@ -228,7 +228,7 @@ namespace {
 		SET(proxy_hostnames, true, &session_impl::update_websocket_trackers),
 		SET(proxy_peer_connections, true, &session_impl::update_proxy),
 		SET(auto_sequential, true, &session_impl::update_auto_sequential),
-		SET(proxy_tracker_connections, true, &session_impl::update_websocket_trackers),
+		SET(proxy_tracker_connections, true, &session_impl::update_proxy),
 		SET(enable_ip_notifier, true, &session_impl::update_ip_notifier),
 		SET(dht_prefer_verified_node_ids, true, nullptr),
 		SET(dht_restrict_routing_ips, true, nullptr),
