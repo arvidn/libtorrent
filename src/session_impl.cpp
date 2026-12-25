@@ -2538,7 +2538,7 @@ retry:
 					&& s->ssl != transport::ssl
 					&& !(s->flags & listen_socket_t::local_network))
 				{
-					m_dht->new_socket(m_listen_sockets.back());
+					m_dht->new_socket(m_listen_sockets.back(), m_dht_router_nodes);
 				}
 #endif
 
@@ -6473,13 +6473,8 @@ retry:
 			if (s->ssl != transport::ssl
 				&& !(s->flags & listen_socket_t::local_network))
 			{
-				m_dht->new_socket(s);
+				m_dht->new_socket(s, m_dht_router_nodes);
 			}
-		}
-
-		for (auto const& n : m_dht_router_nodes)
-		{
-			m_dht->add_router_node(n);
 		}
 
 		for (auto const& n : m_dht_nodes)
