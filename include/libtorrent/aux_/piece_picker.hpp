@@ -570,7 +570,8 @@ namespace libtorrent::aux {
 
 		std::int64_t num_pad_bytes() const { return m_num_pad_bytes; }
 
-		span<block_info> mutable_blocks_for_piece(downloading_piece const& dp);
+		// only defined in piece_picker.cpp, the only translation unit using it
+		TORRENT_FORCE_INLINE span<block_info> mutable_blocks_for_piece(downloading_piece const& dp);
 
 		// true if no payload block of the piece is requested, writing,
 		// finished or hashing. Pad blocks are always finished.
@@ -579,11 +580,7 @@ namespace libtorrent::aux {
 		// the out-of-line part of pad_bytes_in_piece(), for pieces with pad
 		// bytes. Inlining it makes the callers of pad_bytes_in_piece() too big
 		// to be inlined into the picker's hot paths
-#if defined __GNUC__
-		__attribute__((noinline))
-#endif
-		int
-		lookup_pad_bytes(piece_index_t index) const;
+		TORRENT_NOINLINE int lookup_pad_bytes(piece_index_t index) const;
 
 		std::tuple<bool, bool, int, int> requested_from(piece_picker::downloading_piece const& p,
 			int payload_blocks,
@@ -752,7 +749,7 @@ namespace libtorrent::aux {
 			// the manually set priority takes precedence over the availability
 			// by multiplying availability by priority.
 
-			int priority(piece_picker const* picker) const
+			TORRENT_FORCE_INLINE int priority(piece_picker const* picker) const
 			{
 				// filtered pieces (prio = 0), pieces we have or pieces with
 				// availability = 0 should not be present in the piece list
