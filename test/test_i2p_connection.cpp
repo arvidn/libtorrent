@@ -29,6 +29,7 @@ see LICENSE file.
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 using namespace lt;
 using namespace std::chrono_literals;
@@ -628,6 +629,175 @@ TORRENT_TEST(accept_after_sam_bridge_restart)
 	tcp::socket accept2(ios);
 	serve_sam_session(ios, sam, ctrl2);
 	TEST_CHECK(serve_sam_accept(ios, sam, accept2));
+}
+
+namespace {
+
+// a SAM bridge that answers each line it receives with the next reply in a
+// script, and records the lines
+struct scripted_sam
+{
+	explicit scripted_sam(io_context& ios)
+		: m_acceptor(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false)
+		, m_socket(ios)
+	{}
+
+	int port() const { return m_acceptor.local_endpoint().port(); }
+
+	// serves one connection
+	void serve(std::vector<std::string> replies)
+	{
+		error_code ignore;
+		m_socket.close(ignore);
+		m_replies = std::move(replies);
+		m_next_reply = 0;
+		m_acceptor.async_accept(m_socket, [this](error_code const& ec) {
+			if (!ec)
+				read();
+		});
+	}
+
+	void close()
+	{
+		error_code ignore;
+		m_socket.close(ignore);
+		m_acceptor.close(ignore);
+	}
+
+	std::vector<std::string> lines;
+
+private:
+	void read()
+	{
+		m_socket.async_read_some(
+			boost::asio::buffer(m_buf), [this](error_code const& ec, std::size_t const len) {
+				if (ec)
+					return;
+				m_pending.clear();
+				for (char const c : span<char const>(m_buf.data(), int(len)))
+				{
+					if (c != '\n')
+					{
+						m_line += c;
+						continue;
+					}
+					lines.push_back(std::move(m_line));
+					m_line.clear();
+					if (m_next_reply < m_replies.size())
+						m_pending += m_replies[m_next_reply++];
+				}
+				if (m_pending.empty())
+					return read();
+				boost::asio::async_write(m_socket,
+					boost::asio::buffer(m_pending),
+					[this](error_code const& e, std::size_t) {
+						if (!e)
+							read();
+					});
+			});
+	}
+
+	tcp::acceptor m_acceptor;
+	tcp::socket m_socket;
+	std::array<char, 1024> m_buf;
+	std::vector<std::string> m_replies;
+	std::size_t m_next_reply = 0;
+	std::string m_line;
+	std::string m_pending;
+};
+
+bool starts_with(std::string const& s, std::string const& prefix)
+{
+	return starts_with(s, prefix.c_str());
+}
+
+std::string const naming_reply_me = "NAMING REPLY RESULT=OK NAME=ME VALUE=" + local_dest + "\n";
+
+}
+
+// a SAM bridge supporting SAM 3.3 gets a MASTER session with a STREAM
+// subsession, which is the one to use for streams
+TORRENT_TEST(sam33_creates_master_session)
+{
+	io_context ios;
+	scripted_sam sam(ios);
+	sam.serve({"HELLO REPLY RESULT=OK VERSION=3.3\n",
+		"SESSION STATUS RESULT=OK DESTINATION=foo\n",
+		"SESSION STATUS RESULT=OK DESTINATION=foo\n",
+		naming_reply_me});
+
+	i2p_connection conn(ios);
+	bool done = false;
+	error_code open_ec;
+	conn.open("127.0.0.1", sam.port(), i2p_session_options{}, [&](error_code const& ec) {
+		open_ec = ec;
+		done = true;
+	});
+	run_until(ios, done);
+
+	TEST_CHECK(!open_ec);
+	TEST_CHECK(conn.is_open());
+	TEST_CHECK(conn.is_master_session());
+	TEST_EQUAL(conn.local_endpoint(), local_dest);
+
+	TEST_EQUAL(sam.lines.size(), 4);
+	if (sam.lines.size() == 4)
+	{
+		TEST_EQUAL(sam.lines[0], "HELLO VERSION MIN=3.1 MAX=3.3");
+		TEST_CHECK(starts_with(sam.lines[1], "SESSION CREATE STYLE=MASTER ID="));
+		TEST_EQUAL(sam.lines[2], std::string("SESSION ADD STYLE=STREAM ID=") + conn.session_id());
+		TEST_EQUAL(sam.lines[3], "NAMING LOOKUP NAME=ME");
+
+		// the MASTER session and its subsession must have different IDs
+		std::string const stream_id = conn.session_id();
+		TEST_CHECK(!starts_with(sam.lines[1], "SESSION CREATE STYLE=MASTER ID=" + stream_id + " "));
+	}
+
+	error_code ignore;
+	conn.close(ignore);
+	TEST_CHECK(!conn.is_master_session());
+	sam.close();
+	run_to_completion(ios);
+}
+
+// a SAM bridge that doesn't support SAM 3.3 gets a plain STREAM session
+TORRENT_TEST(sam31_creates_stream_session)
+{
+	for (char const* const hello : {"HELLO REPLY RESULT=OK VERSION=3.1\n",
+			 "HELLO REPLY RESULT=OK VERSION=3.2\n",
+			 "HELLO REPLY RESULT=OK\n",
+			 "HELLO REPLY RESULT=OK VERSION=bogus\n"})
+	{
+		io_context ios;
+		scripted_sam sam(ios);
+		sam.serve({hello, "SESSION STATUS RESULT=OK DESTINATION=foo\n", naming_reply_me});
+
+		i2p_connection conn(ios);
+		bool done = false;
+		error_code open_ec;
+		conn.open("127.0.0.1", sam.port(), i2p_session_options{}, [&](error_code const& ec) {
+			open_ec = ec;
+			done = true;
+		});
+		run_until(ios, done);
+
+		TEST_CHECK(!open_ec);
+		TEST_CHECK(conn.is_open());
+		TEST_CHECK(!conn.is_master_session());
+
+		TEST_EQUAL(sam.lines.size(), 3);
+		if (sam.lines.size() == 3)
+		{
+			TEST_CHECK(starts_with(sam.lines[1],
+				std::string("SESSION CREATE STYLE=STREAM ID=") + conn.session_id() + " "));
+			TEST_EQUAL(sam.lines[2], "NAMING LOOKUP NAME=ME");
+		}
+
+		error_code ignore;
+		conn.close(ignore);
+		sam.close();
+		run_to_completion(ios);
+	}
 }
 #else
 TORRENT_TEST(dummy) {}

@@ -159,6 +159,9 @@ TORRENT_TEST(i2p) { run_i2p_test({}); }
 
 TORRENT_TEST(i2p_v2_only) { run_i2p_test(tx::v2_only); }
 
+// a SAM bridge without support for MASTER sessions
+TORRENT_TEST(i2p_sam31) { run_i2p_test(tx::i2p_sam31); }
+
 TORRENT_TEST(i2p_v1_only) { run_i2p_test(tx::v1_only); }
 
 TORRENT_TEST(i2p_magnet) { run_i2p_test(tx::magnet_download); }

@@ -116,7 +116,7 @@ void run_test(
 	socks5.bind_start_port(3000);
 #if TORRENT_USE_I2P
 	sim::asio::io_context sam_ios{sim, sam_bridge};
-	sim::sam_server sam(sam_ios, 7656);
+	sim::sam_server sam(sam_ios, 7656, (flags & tx::i2p_sam31) ? 1 : 3);
 #endif
 
 	lt::session_params params;
