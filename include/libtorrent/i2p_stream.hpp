@@ -566,6 +566,65 @@ private:
 	bool m_closed = false;
 };
 
+namespace aux {
+
+// The name lookups of a SAM session. The bridge handles one at a time, that's
+// the active one. The others wait in line, trackers before peers and first in,
+// first out within each kind. There is only one lookup of a name at a time, all
+// requests for it share its result.
+class TORRENT_EXTRA_EXPORT sam_lookup_queue
+{
+public:
+	enum class lookup_kind
+	{
+		peer,
+		tracker
+	};
+
+	using handler = std::function<void(error_code const&, char const*)>;
+
+	sam_lookup_queue() = default;
+	// m_first_peer refers to m_pending
+	sam_lookup_queue(sam_lookup_queue const&) = delete;
+	sam_lookup_queue& operator=(sam_lookup_queue const&) = delete;
+
+	void add(string_view name, handler h, lookup_kind kind);
+
+	// true if no lookup is waiting. There may still be an active one
+	bool empty() const { return m_pending.empty(); }
+
+	// make the first lookup in line the active one, and return its name
+	std::string const& start();
+
+	// end the active lookup, if there is one, and return its handlers
+	std::vector<handler> finish();
+
+	// remove all lookups and return their handlers
+	std::vector<handler> clear();
+
+private:
+	struct lookup
+	{
+		std::string name;
+		std::vector<handler> handlers;
+		lookup_kind kind;
+	};
+
+	using container = boost::multi_index_container<lookup,
+		boost::multi_index::indexed_by<boost::multi_index::sequenced<>,
+			boost::multi_index::ordered_unique<
+				boost::multi_index::member<lookup, std::string, &lookup::name>,
+				std::less<>>>>;
+
+	// not in m_pending
+	std::optional<lookup> m_active;
+	container m_pending;
+	// lookups for trackers are inserted here
+	container::iterator m_first_peer = m_pending.end();
+};
+
+}
+
 class TORRENT_EXTRA_EXPORT i2p_connection
 {
 public:
@@ -602,7 +661,7 @@ public:
 		{
 			error_code ignore;
 			m_sam_socket->close(ignore);
-			abort_active_lookup(boost::asio::error::operation_aborted);
+			fail_lookups(m_lookups.finish(), boost::asio::error::operation_aborted);
 		}
 
 		m_state = sam_connecting;
@@ -632,11 +691,7 @@ public:
 	std::string const& local_endpoint() const { return m_i2p_local_endpoint; }
 	sha256_hash const& local_destination_hash() const { return m_local_dest_hash; }
 
-	enum class lookup_kind
-	{
-		peer,
-		tracker
-	};
+	using lookup_kind = aux::sam_lookup_queue::lookup_kind;
 
 	template <typename Handler>
 	void async_name_lookup(
@@ -660,7 +715,9 @@ public:
 			});
 			return;
 		}
-		queue_lookup(n, std::move(handler), kind);
+		m_lookups.add(n, std::move(handler), kind);
+		if (m_state == sam_idle && is_open())
+			next_lookup();
 	}
 
 private:
@@ -693,13 +750,10 @@ private:
 			}, std::move(h)));
 	}
 
-	using name_lookup_handler = std::function<void(error_code const&, char const*)>;
-
 	// returns false if dest is not a valid base64 destination
 	bool set_local_destination(string_view dest);
 
-	void abort_active_lookup(error_code const& ec);
-	void abort_name_lookups(error_code const& ec);
+	void fail_lookups(std::vector<aux::sam_lookup_queue::handler> handlers, error_code const& ec);
 	void drop_session(error_code const& ec);
 
 	template <typename Handler>
@@ -780,27 +834,9 @@ private:
 	sha256_hash m_local_dest_hash;
 	std::string m_session_id;
 
-	struct lookup
-	{
-		std::string name;
-		std::vector<name_lookup_handler> handlers;
-		lookup_kind kind;
-	};
-
-	void queue_lookup(string_view name, name_lookup_handler handler, lookup_kind kind);
 	void next_lookup();
 
-	using lookup_queue = boost::multi_index_container<lookup,
-		boost::multi_index::indexed_by<boost::multi_index::sequenced<>,
-			boost::multi_index::ordered_unique<
-				boost::multi_index::member<lookup, std::string, &lookup::name>,
-				std::less<>>>>;
-
-	// the lookup the SAM bridge is working on, it's not in m_pending
-	std::optional<lookup> m_active;
-	lookup_queue m_pending;
-	// Trackers precede peers in the sequence, FIFO within each group.
-	lookup_queue::iterator m_first_peer = m_pending.end();
+	aux::sam_lookup_queue m_lookups;
 
 	enum state_t
 	{
