@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* fix i2p peers connecting to each other at the same time losing both connections
 	* ignore UPnP devices whose control URL holds un-encoded control characters
 	* look up i2p peer destinations when connecting, rather than when learning about them
 	* fix data race adding a session plugin while another thread pops alerts
