@@ -410,6 +410,8 @@ void node::add_router_node(udp::endpoint const& router)
 
 void node::add_node(udp::endpoint const& node)
 {
+	// TODO: 2 pass in the address of whoever told us about this node, when
+	// there is one, and apply aux::valid_referral() to it
 	if (!native_address(node)) return;
 
 	if (m_observer != nullptr && m_settings.get_bool(settings_pack::apply_filter_to_dht))
@@ -637,8 +639,13 @@ struct ping_observer : observer
 #endif
 			return;
 		}
-		look_for_nodes(algorithm()->get_node().protocol_nodes_key(), algorithm()->get_node().protocol(), r,
-			[this](node_endpoint const& nep) { algorithm()->get_node().m_table.heard_about(nep.id, nep.ep); });
+		look_for_nodes(algorithm()->get_node().protocol_nodes_key(),
+			algorithm()->get_node().protocol(),
+			m.addr.address(),
+			r,
+			[this](node_endpoint const& nep) {
+				algorithm()->get_node().m_table.heard_about(nep.id, nep.ep);
+			});
 	}
 };
 
@@ -866,7 +873,7 @@ void node::incoming_request(msg const& m, entry& e)
 		m_counters.inc_stats_counter(counters::dht_get_peers_in);
 
 		// always return nodes as well as peers
-		write_nodes_entries(info_hash, msg_keys[3], reply);
+		write_nodes_entries(info_hash, msg_keys[3], m.addr.address(), reply);
 
 		bool const noseed = msg_keys[1] && msg_keys[1].int_value() != 0;
 		bool const scrape = msg_keys[2] && msg_keys[2].int_value() != 0;
@@ -902,7 +909,7 @@ void node::incoming_request(msg const& m, entry& e)
 		m_counters.inc_stats_counter(counters::dht_find_node_in);
 		sha1_hash const target(msg_keys[0].string_ptr());
 
-		write_nodes_entries(target, msg_keys[1], reply);
+		write_nodes_entries(target, msg_keys[1], m.addr.address(), reply);
 	}
 	else if (query == "announce_peer")
 	{
@@ -1150,7 +1157,7 @@ void node::incoming_request(msg const& m, entry& e)
 		reply["token"] = generate_token(m.addr, target);
 
 		// always return nodes as well as peers
-		write_nodes_entries(target, msg_keys[2], reply);
+		write_nodes_entries(target, msg_keys[2], m.addr.address(), reply);
 
 		// if the get has a sequence number it must be for a mutable item
 		// so don't bother searching the immutable table
@@ -1191,7 +1198,7 @@ void node::incoming_request(msg const& m, entry& e)
 		// to write_nodes_entries when implemented
 		m_storage.get_infohashes_sample(reply);
 
-		write_nodes_entries(target, msg_keys[1], reply);
+		write_nodes_entries(target, msg_keys[1], m.addr.address(), reply);
 	}
 	else
 	{
@@ -1211,19 +1218,19 @@ void node::incoming_request(msg const& m, entry& e)
 
 		sha1_hash const target(target_ent.string_ptr());
 		// always return nodes as well as peers
-		write_nodes_entries(target, arg_ent.dict_find_list("want"), reply);
+		write_nodes_entries(target, arg_ent.dict_find_list("want"), m.addr.address(), reply);
 	}
 }
 
 // TODO: limit number of entries in the result
-void node::write_nodes_entries(sha1_hash const& info_hash
-	, bdecode_node const& want, entry& r)
+void node::write_nodes_entries(
+	sha1_hash const& info_hash, bdecode_node const& want, address const& requester, entry& r)
 {
 	// if no wants entry was specified, include a nodes
 	// entry based on the protocol the request came in with
 	if (want.type() != bdecode_node::list_t)
 	{
-		std::vector<node_entry> const n = m_table.find_node(info_hash, {});
+		std::vector<node_entry> const n = m_table.find_node(info_hash, {}, 0, requester);
 		r[protocol_nodes_key()] = write_nodes_entry(n);
 		return;
 	}
@@ -1239,7 +1246,8 @@ void node::write_nodes_entries(sha1_hash const& info_hash
 			continue;
 		node* wanted_node = m_get_foreign_node(info_hash, wanted.string_value());
 		if (!wanted_node) continue;
-		std::vector<node_entry> const n = wanted_node->m_table.find_node(info_hash, {});
+		std::vector<node_entry> const n =
+			wanted_node->m_table.find_node(info_hash, {}, 0, requester);
 		r[wanted_node->protocol_nodes_key()] = write_nodes_entry(n);
 	}
 }

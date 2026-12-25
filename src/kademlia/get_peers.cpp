@@ -17,7 +17,7 @@ see LICENSE file.
 #include <libtorrent/kademlia/dht_observer.hpp>
 #include <libtorrent/aux_/socket_io.hpp>
 #include <libtorrent/performance_counters.hpp>
-#include <libtorrent/aux_/ip_helpers.hpp> // for is_v4
+#include <libtorrent/aux_/ip_helpers.hpp> // for is_v4, valid_referral
 
 #ifndef TORRENT_DISABLE_LOGGING
 #include <libtorrent/hex.hpp> // to_hex
@@ -64,6 +64,9 @@ void get_peers_observer::reply(msg const& m)
 			log_peers(m, r, n.list_size());
 #endif
 		}
+		std::erase_if(peer_list, [&](tcp::endpoint const& ep) {
+			return !aux::valid_referral(m.addr.address(), ep.address());
+		});
 		static_cast<get_peers*>(algorithm())->got_peers(peer_list);
 	}
 

@@ -21,6 +21,7 @@ see LICENSE file.
 #include <cstdint>
 #include <tuple>
 #include <array>
+#include <optional>
 
 #include <libtorrent/fwd.hpp>
 #include <libtorrent/kademlia/node_id.hpp>
@@ -191,9 +192,12 @@ public:
 	static inline constexpr find_nodes_flags_t include_failed = 0_bit;
 
 	// fills the vector with the count nodes from our buckets that
-	// are nearest to the given id.
-	std::vector<node_entry> find_node(node_id const& target
-		, find_nodes_flags_t options, int count = 0);
+	// are nearest to the given id. If ``requester`` is set, only nodes it
+	// may be referred to are included (see aux::valid_referral())
+	std::vector<node_entry> find_node(node_id const& target,
+		find_nodes_flags_t options,
+		int count = 0,
+		std::optional<address> const& requester = std::nullopt);
 	void remove_node(node_entry* n, bucket_t* b);
 
 	int bucket_size(int bucket) const

@@ -20,6 +20,7 @@ see LICENSE file.
 #include "libtorrent/session.hpp"
 #include "libtorrent/kademlia/msg.hpp" // for verify_message
 #include "libtorrent/kademlia/node.hpp"
+#include "libtorrent/kademlia/io.hpp" // for read_node_endpoint
 #include "libtorrent/bencode.hpp"
 #include "libtorrent/bdecode.hpp"
 #include "libtorrent/aux_/socket_io.hpp" // for hash_address
@@ -2275,6 +2276,176 @@ TORRENT_TEST(get_peers_v6)
 {
 	if (supports_ipv6())
 		test_get_peers(rand_v6);
+}
+
+namespace {
+
+bool in_routing_table(dht::node const& n, udp::endpoint const& ep)
+{
+	bool found = false;
+	n.m_table.for_each_node([&](node_entry const& e) { found |= e.ep() == ep; });
+	return found;
+}
+
+void test_referrals(udp::endpoint const& source, bool const accept_local)
+{
+	udp::endpoint const local_node(make_address("192.168.7.7"), 2235);
+	udp::endpoint const multicast_node(make_address("224.0.0.1"), 2236);
+	udp::endpoint const global_node(rand_v4(), 2237);
+	tcp::endpoint const local_peer(make_address("127.0.0.1"), 4111);
+	tcp::endpoint const multicast_peer(make_address("239.255.255.250"), 4112);
+	tcp::endpoint const global_peer(rand_v4(), 4113);
+	std::vector<node_entry> const nodes{node_entry{rand_hash(), local_node},
+		node_entry{rand_hash(), multicast_node},
+		node_entry{rand_hash(), global_node}};
+	bdecode_node response;
+
+	// routing table refresh
+	{
+		dht_test_setup t(udp::endpoint(rand_v4(), 20));
+		g_sent_packets.clear();
+		t.dht_node.add_node(source);
+
+		TEST_EQUAL(g_sent_packets.size(), 1);
+		if (g_sent_packets.empty())
+			return;
+		node_from_entry(g_sent_packets.front().second, response);
+		send_dht_response(t.dht_node, response, source, msg_args().nodes(nodes));
+
+		TEST_CHECK(in_routing_table(t.dht_node, source));
+		TEST_CHECK(in_routing_table(t.dht_node, global_node));
+		TEST_CHECK(!in_routing_table(t.dht_node, multicast_node));
+		TEST_EQUAL(in_routing_table(t.dht_node, local_node), accept_local);
+	}
+
+	// lookup
+	{
+		dht_test_setup t(udp::endpoint(rand_v4(), 20));
+		g_sent_packets.clear();
+		g_got_peers.clear();
+		t.dht_node.m_table.add_node(node_entry{rand_hash(), source, 10, true});
+		t.dht_node.announce(rand_hash(), 1234, {}, get_peers_cb);
+
+		TEST_EQUAL(g_sent_packets.size(), 1);
+		if (g_sent_packets.empty())
+			return;
+		node_from_entry(g_sent_packets.front().second, response);
+		g_sent_packets.clear();
+		send_dht_response(t.dht_node,
+			response,
+			source,
+			msg_args().nodes(nodes).token("10").port(1234).peers(
+				{local_peer, multicast_peer, global_peer}));
+
+		TEST_CHECK(find_packet(multicast_node) == g_sent_packets.end());
+		TEST_EQUAL(find_packet(local_node) != g_sent_packets.end(), accept_local);
+		TEST_CHECK(!in_routing_table(t.dht_node, multicast_node));
+		TEST_EQUAL(in_routing_table(t.dht_node, local_node), accept_local);
+
+		auto const got = [](tcp::endpoint const& ep) {
+			return std::find(g_got_peers.begin(), g_got_peers.end(), ep) != g_got_peers.end();
+		};
+		TEST_CHECK(got(global_peer));
+		TEST_CHECK(!got(multicast_peer));
+		TEST_EQUAL(got(local_peer), accept_local);
+		g_got_peers.clear();
+	}
+
+	// sample_infohashes
+	{
+		dht_test_setup t(udp::endpoint(rand_v4(), 20));
+		g_sent_packets.clear();
+		std::vector<udp::endpoint> got_nodes;
+		t.dht_node.sample_infohashes(source,
+			rand_hash(),
+			[&](sha1_hash,
+				time_duration,
+				int,
+				std::vector<sha1_hash>,
+				std::vector<std::pair<sha1_hash, udp::endpoint>> const n) {
+				for (auto const& e : n)
+					got_nodes.push_back(e.second);
+			});
+
+		TEST_EQUAL(g_sent_packets.size(), 1);
+		if (g_sent_packets.empty())
+			return;
+		node_from_entry(g_sent_packets.front().second, response);
+		send_dht_response(t.dht_node,
+			response,
+			source,
+			msg_args().interval(seconds(10)).num(1).samples({rand_hash()}).nodes(nodes));
+
+		auto const got = [&](udp::endpoint const& ep) {
+			return std::find(got_nodes.begin(), got_nodes.end(), ep) != got_nodes.end();
+		};
+		TEST_CHECK(got(global_node));
+		TEST_CHECK(!got(multicast_node));
+		TEST_EQUAL(got(local_node), accept_local);
+	}
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(referrals_from_global_node) { test_referrals(udp::endpoint(rand_v4(), 1234), false); }
+
+TORRENT_TEST(referrals_from_local_node)
+{
+	test_referrals(udp::endpoint(make_address("10.0.0.5"), 1234), true);
+}
+
+namespace {
+
+std::vector<udp::endpoint> nodes_in_response(bdecode_node const& response)
+{
+	std::vector<udp::endpoint> ret;
+	bdecode_node const r = response.dict_find_dict("r");
+	TEST_CHECK(r);
+	if (!r)
+	{
+		std::printf("invalid response: %s\n", print_entry(response).c_str());
+		return ret;
+	}
+	bdecode_node const n = r.dict_find_string("nodes");
+	if (!n)
+		return ret;
+	char const* ptr = n.string_ptr();
+	char const* const end = ptr + n.string_length();
+	while (end - ptr >= 26)
+		ret.push_back(dht::read_node_endpoint(udp::v4(), ptr).ep);
+	return ret;
+}
+
+void test_write_local_nodes(udp::endpoint const& requester, bool const expect_local)
+{
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+	udp::endpoint const local_node(make_address("192.168.7.7"), 2235);
+	udp::endpoint const global_node(rand_v4(), 2236);
+	t.dht_node.m_table.add_node(node_entry{rand_hash(), local_node, 10, true});
+	t.dht_node.m_table.add_node(node_entry{rand_hash(), global_node, 10, true});
+
+	bdecode_node response;
+	g_sent_packets.clear();
+	send_dht_request(t.dht_node, "find_node", requester, &response, msg_args().target(rand_hash()));
+
+	std::vector<udp::endpoint> const nodes = nodes_in_response(response);
+	auto const has = [&](udp::endpoint const& ep) {
+		return std::find(nodes.begin(), nodes.end(), ep) != nodes.end();
+	};
+	TEST_CHECK(has(global_node));
+	TEST_EQUAL(has(local_node), expect_local);
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(write_nodes_to_global_node)
+{
+	test_write_local_nodes(udp::endpoint(rand_v4(), 1234), false);
+}
+
+TORRENT_TEST(write_nodes_to_local_node)
+{
+	test_write_local_nodes(udp::endpoint(make_address("10.0.0.5"), 1234), true);
 }
 
 namespace {

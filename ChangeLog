@@ -1,6 +1,8 @@
 2.2.0 not released
 
 	* share pending I2P name lookups across torrents and resolve trackers before peers
+	* ignore local and multicast addresses in DHT responses from non-local nodes
+	* don't return local DHT nodes or peers to non-local requesters
 	* add BEP 42 verified node counts to dht_routing_bucket and dht_lookup
 	* with dht_prefer_verified_node_ids, unverified DHT nodes never evict responsive verified ones
 	* add ca_cert_alert for root CA certificates loaded from the operating system

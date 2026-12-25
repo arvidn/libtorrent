@@ -15,7 +15,7 @@ see LICENSE file.
 
 #include <vector>
 #include <iterator> // std::distance(), std::next
-#include <algorithm> // std::copy, std::remove_copy_if
+#include <algorithm> // std::copy_if
 #include <functional>
 #include <numeric>
 #include <cstdio> // for snprintf
@@ -33,6 +33,7 @@ see LICENSE file.
 #include "libtorrent/aux_/time.hpp"
 #include "libtorrent/alert_types.hpp" // for dht_routing_bucket
 #include "libtorrent/aux_/socket_io.hpp" // for print_endpoint
+#include "libtorrent/aux_/ip_helpers.hpp" // for valid_referral
 #include "libtorrent/aux_/invariant_check.hpp"
 #include "libtorrent/address.hpp"
 #include "libtorrent/aux_/array.hpp"
@@ -1118,9 +1119,17 @@ bool routing_table::node_seen(node_id const& id, udp::endpoint const& ep, int co
 
 // fills the vector with the k nodes from our buckets that
 // are nearest to the given id.
-std::vector<node_entry> routing_table::find_node(node_id const& target
-	, find_nodes_flags_t const options, int count)
+std::vector<node_entry> routing_table::find_node(node_id const& target,
+	find_nodes_flags_t const options,
+	int count,
+	std::optional<address> const& requester)
 {
+	auto const include = [&](node_entry const& ne) {
+		if (!(options & include_failed) && !ne.confirmed())
+			return false;
+		return !requester || aux::valid_referral(*requester, ne.addr());
+	};
+
 	std::vector<node_entry> l;
 	if (count == 0) count = m_bucket_size;
 
@@ -1136,15 +1145,7 @@ std::vector<node_entry> routing_table::find_node(node_id const& target
 	for (; j != m_buckets.end() && int(l.size()) < count; ++j)
 	{
 		bucket_t const& b = j->live_nodes;
-		if (options & include_failed)
-		{
-			std::copy(b.begin(), b.end(), std::back_inserter(l));
-		}
-		else
-		{
-			std::remove_copy_if(b.begin(), b.end(), std::back_inserter(l)
-				, [](node_entry const& ne) { return !ne.confirmed(); });
-		}
+		std::copy_if(b.begin(), b.end(), std::back_inserter(l), include);
 
 		if (int(l.size()) == count) return l;
 
@@ -1175,15 +1176,7 @@ std::vector<node_entry> routing_table::find_node(node_id const& target
 		--j;
 		bucket_t const& b = j->live_nodes;
 
-		if (options & include_failed)
-		{
-			std::copy(b.begin(), b.end(), std::back_inserter(l));
-		}
-		else
-		{
-			std::remove_copy_if(b.begin(), b.end(), std::back_inserter(l)
-				, [](node_entry const& ne) { return !ne.confirmed(); });
-		}
+		std::copy_if(b.begin(), b.end(), std::back_inserter(l), include);
 
 		if (int(l.size()) == count) return l;
 

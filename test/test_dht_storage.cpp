@@ -133,6 +133,43 @@ TORRENT_TEST(dual_stack)
 	TEST_EQUAL(peers6["values"].list().size(), 2);
 }
 
+TORRENT_TEST(local_peers)
+{
+	auto const sett = test_settings();
+	std::unique_ptr<dht_storage_interface> s(create_default_dht_storage(sett));
+	std::unique_ptr<dht_storage_interface> global_only(create_default_dht_storage(sett));
+
+	tcp::endpoint const global_peer = ep("124.31.75.21", 1);
+	tcp::endpoint const local_peer = ep("192.168.7.7", 1);
+	s->announce_peer(n1, global_peer, "torrent_name", false);
+	s->announce_peer(n1, local_peer, "torrent_name", false);
+	global_only->announce_peer(n1, global_peer, "torrent_name", false);
+
+	address const global_requester = make_address("124.31.75.30");
+	address const local_requester = make_address("10.0.0.5");
+
+	entry peers;
+	s->get_peers(n1, false, false, global_requester, peers);
+	TEST_EQUAL(peers["values"].list().size(), 1);
+	TEST_EQUAL(peers["values"].list().front().string(),
+		aux::endpoint_to_bytes(udp::endpoint(global_peer.address(), global_peer.port())));
+
+	peers = entry();
+	s->get_peers(n1, false, false, local_requester, peers);
+	TEST_EQUAL(peers["values"].list().size(), 2);
+
+	// the scrape bloom filters must not reveal local peers either
+	entry scrape;
+	s->get_peers(n1, false, true, global_requester, scrape);
+	entry expected;
+	global_only->get_peers(n1, false, true, global_requester, expected);
+	TEST_EQUAL(scrape["BFpe"].string(), expected["BFpe"].string());
+
+	scrape = entry();
+	s->get_peers(n1, false, true, local_requester, scrape);
+	TEST_CHECK(scrape["BFpe"].string() != expected["BFpe"].string());
+}
+
 TORRENT_TEST(put_items)
 {
 	auto const sett = test_settings();
