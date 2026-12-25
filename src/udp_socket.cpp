@@ -769,7 +769,8 @@ void socks5::handshake2(error_code const& e)
 	}
 	else if (method == 2)
 	{
-		if (m_proxy_settings.username.empty())
+		// keep in sync with the methods offered in on_connected()
+		if (m_proxy_settings.username.empty() || m_proxy_settings.type == settings_pack::socks5)
 		{
 			if (m_alerts.should_post<socks5_alert>())
 				m_alerts.emplace_alert<socks5_alert>(m_proxy_addr, operation_t::handshake

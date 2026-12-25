@@ -83,6 +83,18 @@ TORRENT_TEST(session)
 	// the session object
 }
 
+// when using a proxy, there is no TCP listen socket
+TORRENT_TEST(socket_buffer_size_proxy)
+{
+	settings_pack p = settings();
+	p.set_int(settings_pack::proxy_type, settings_pack::socks5);
+	lt::session ses(p);
+
+	p.set_int(settings_pack::recv_socket_buffer_size, 16384);
+	ses.apply_settings(p);
+	TEST_EQUAL(ses.get_settings().get_int(settings_pack::recv_socket_buffer_size), 16384);
+}
+
 #if TORRENT_ABI_VERSION < 3
 TORRENT_TEST(async_add_torrent_deprecated_magnet)
 {
@@ -187,15 +199,14 @@ TORRENT_TEST(async_add_torrent_duplicate_back_to_back)
 	atp.flags &= ~torrent_flags::duplicate_is_error;
 	ses.async_add_torrent(atp);
 
-	auto* a = alert_cast<add_torrent_alert>(wait_for_alert(ses
-			, add_torrent_alert::alert_type, "ses", pop_alerts::cache_alerts));
+	auto* a =
+		alert_cast<add_torrent_alert>(wait_for_alert(ses, add_torrent_alert::alert_type, "ses"));
 	TEST_CHECK(a);
 	if (a == nullptr) return;
 	torrent_handle h = a->handle;
 	TEST_CHECK(!a->error);
 
-	a = alert_cast<add_torrent_alert>(wait_for_alert(ses
-		, add_torrent_alert::alert_type, "ses", pop_alerts::cache_alerts));
+	a = alert_cast<add_torrent_alert>(wait_for_alert(ses, add_torrent_alert::alert_type, "ses"));
 	TEST_CHECK(a);
 	if (a == nullptr) return;
 	TEST_CHECK(a->handle == h);

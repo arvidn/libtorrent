@@ -120,6 +120,20 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 	void set_destination(string_view d) { m_dest = d; }
 	std::string const& destination() const { return m_dest; }
 
+	void close(error_code& ec)
+	{
+		m_closed = true;
+		proxy_base::close(ec);
+	}
+
+#ifndef BOOST_NO_EXCEPTIONS
+	void close()
+	{
+		m_closed = true;
+		proxy_base::close();
+	}
+#endif
+
 	template <class Handler>
 	void async_connect(endpoint_type const&, Handler h)
 	{
@@ -131,6 +145,7 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 		// 2. connect to SAM bridge
 		// 4 send command message (CONNECT/ACCEPT)
 
+		m_closed = false;
 		m_resolver.async_resolve(m_hostname, aux::to_string(m_port).data(), aux::wrap_allocator(
 			[this](error_code const& ec, tcp::resolver::results_type ips, Handler hn) {
 				do_connect(ec, std::move(ips), std::move(hn));
@@ -147,7 +162,8 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 		m_state = read_name_lookup_response;
 		if (!format_command("NAMING LOOKUP NAME=%s\n", m_name_lookup.c_str()))
 		{
-			handle_error(boost::asio::error::message_size, h);
+			post(get_executor(),
+				std::bind<void>(std::move(h), error_code(boost::asio::error::message_size)));
 			return;
 		}
 		ADD_OUTSTANDING_ASYNC("i2p_stream::start_read_line");
@@ -195,9 +211,18 @@ private:
 		TORRENT_ASSERT(m_magic == 0x1337);
 		if (e || ips.empty())
 		{
-			h(e);
+			// the handler may destroy this stream
 			error_code ec;
 			close(ec);
+			std::move(h)(e);
+			return;
+		}
+
+		// the resolve may have completed before close() could cancel it,
+		// connecting would open the socket again
+		if (m_closed)
+		{
+			std::move(h)(boost::asio::error::operation_aborted);
 			return;
 		}
 
@@ -277,7 +302,7 @@ private:
 			m_dest = &m_buffer[0];
 			// the handler may issue the next command into m_buffer
 			std::vector<char>().swap(m_buffer);
-			h(e);
+			std::move(h)(e);
 			return;
 		}
 
@@ -379,7 +404,7 @@ private:
 		error_code ec(result, i2p_category());
 		if (ec)
 		{
-			std::forward<Handler>(h)(ec);
+			std::move(h)(ec);
 			return;
 		}
 
@@ -409,14 +434,14 @@ private:
 				case cmd_name_lookup:
 				case cmd_incoming:
 					std::vector<char>().swap(m_buffer);
-					std::forward<Handler>(h)(ec);
+					std::move(h)(ec);
 			}
 			break;
 		case read_connect_response:
 		case read_session_create_response:
 		case read_name_lookup_response:
 			std::vector<char>().swap(m_buffer);
-			std::forward<Handler>(h)(ec);
+			std::move(h)(ec);
 			break;
 		case read_accept_response:
 			// the SAM bridge is waiting for an incoming
@@ -530,6 +555,7 @@ private:
 
 	command_t m_command;
 	state_t m_state;
+	bool m_closed = false;
 };
 
 class TORRENT_EXTRA_EXPORT i2p_connection
@@ -632,7 +658,7 @@ private:
 		// this SAM session was closed or replaced
 		if (s != m_sam_socket)
 		{
-			h(error_code(boost::asio::error::operation_aborted));
+			std::move(h)(error_code(boost::asio::error::operation_aborted));
 			return;
 		}
 
@@ -643,7 +669,7 @@ private:
 			// a SAM error reply leaves the socket open, the session must not be
 			// reused for lookups or prevent open() from reconnecting
 			drop_session(ec);
-			h(ec);
+			std::move(h)(ec);
 			return;
 		}
 
@@ -676,7 +702,7 @@ private:
 		// this SAM session was closed or replaced
 		if (s != m_sam_socket)
 		{
-			handler(error_code(boost::asio::error::operation_aborted), nullptr);
+			std::move(handler)(error_code(boost::asio::error::operation_aborted), nullptr);
 			return;
 		}
 
@@ -690,9 +716,9 @@ private:
 			drop_session(ec);
 
 		if (ec)
-			handler(ec, nullptr);
+			std::move(handler)(ec, nullptr);
 		else
-			handler(ec, name.c_str());
+			std::move(handler)(ec, name.c_str());
 
 		// the handler may have dropped the session, failing the queued lookups
 		// with its error, or started a lookup of its own
@@ -713,7 +739,7 @@ private:
 		// the endpoint and queue belong to the session that replaced this one
 		if (ec == boost::asio::error::operation_aborted)
 		{
-			h(ec);
+			std::move(h)(ec);
 			return;
 		}
 
@@ -729,7 +755,7 @@ private:
 		else
 			m_i2p_local_endpoint = dest;
 
-		h(e);
+		std::move(h)(e);
 	}
 
 	// to talk to i2p SAM bridge

@@ -60,6 +60,7 @@ duplInheritedMember:include/libtorrent/bitfield.hpp
 // signature to chain the operation through the derived type
 duplInheritedMember:include/libtorrent/aux_/http_stream.hpp
 duplInheritedMember:include/libtorrent/socks5_stream.hpp
+duplInheritedMember:include/libtorrent/i2p_stream.hpp
 
 // intentional: covariant return type on shared_from_this() / native_handle()
 // in tracker connection and peer connection handle subclasses

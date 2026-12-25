@@ -376,6 +376,52 @@ TORRENT_TEST(i2p_destination)
 	TEST_CHECK(!is_valid_i2p_destination(make_dest(3072 - 387 + 1)));
 	TEST_CHECK(!is_valid_i2p_destination(make_dest(0xffff)));
 }
+
+TORRENT_TEST(parse_b32_i2p)
+{
+	sha256_hash h;
+	for (int i = 0; i < int(h.size()); ++i)
+		h[i] = std::uint8_t(i * 7 + 1);
+	std::string const label = base32encode_i2p(h);
+	TEST_EQUAL(label.size(), 52);
+
+	TEST_CHECK(parse_b32_i2p(label + ".b32.i2p") == h);
+
+	std::string upper = label + ".B32.I2P";
+	for (char& c : upper)
+		if (c >= 'a' && c <= 'z')
+			c = char(c - 'a' + 'A');
+	TEST_CHECK(parse_b32_i2p(upper) == h);
+
+	TEST_CHECK(!parse_b32_i2p(label));
+	TEST_CHECK(!parse_b32_i2p(label + ".i2p"));
+	TEST_CHECK(!parse_b32_i2p(label + ".b32.i2p.com"));
+	TEST_CHECK(!parse_b32_i2p(label.substr(1) + ".b32.i2p"));
+	TEST_CHECK(!parse_b32_i2p(label + "a.b32.i2p"));
+	TEST_CHECK(!parse_b32_i2p("example.i2p"));
+	TEST_CHECK(!parse_b32_i2p(".b32.i2p"));
+	TEST_CHECK(!parse_b32_i2p(""));
+	// encrypted leaseset addresses are longer and don't encode the hash
+	TEST_CHECK(!parse_b32_i2p(std::string(56, 'a') + ".b32.i2p"));
+
+	std::string bad = label + ".b32.i2p";
+	bad[10] = '0';
+	TEST_CHECK(!parse_b32_i2p(bad));
+
+	// alternative spellings decode to the same hash
+	std::string alias = label + ".b32.i2p";
+	alias[0] = 'i';
+	auto const expected = parse_b32_i2p(alias);
+	TEST_CHECK(expected);
+	alias[0] = '1';
+	TEST_CHECK(parse_b32_i2p(alias) == expected);
+
+	// the last character carries 4 padding bits
+	std::string trailing = base32encode_i2p(sha256_hash()) + ".b32.i2p";
+	TEST_EQUAL(trailing[51], 'a');
+	trailing[51] = 'b';
+	TEST_CHECK(parse_b32_i2p(trailing) == sha256_hash());
+}
 #endif
 
 TORRENT_TEST(base32)

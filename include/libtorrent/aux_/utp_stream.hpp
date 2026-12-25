@@ -24,6 +24,7 @@ see LICENSE file.
 #include "libtorrent/address.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
 
+#include <algorithm>
 #include <functional>
 
 #ifndef BOOST_NO_EXCEPTIONS
@@ -688,6 +689,11 @@ struct utp_socket_impl
 	bool null_buffers() const { return m_null_buffers; }
 
 private:
+	// the max number of packets each of the reorder buffer and the receive
+	// buffer may hold. Pool packets are allocated in fixed slab sizes
+	// regardless of payload, so tiny payloads are bounded by packet count
+	// rather than bytes. Full-sized packets hit the byte limit first
+	int max_buffered_packets() const { return std::max(16, m_receive_buffer_capacity / 1100); }
 
 	// it's important that these match the enums in performance_counters for
 	// num_utp_idle etc.

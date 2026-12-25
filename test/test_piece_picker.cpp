@@ -1979,6 +1979,167 @@ TORRENT_TEST(parole_mode)
 		TEST_CHECK(picked[std::size_t(i)] == piece_block(4_piece, i));
 }
 
+TORRENT_TEST(parole_mode_pad_blocks)
+{
+	// pad blocks are not downloaded from anyone. They must not prevent a peer
+	// on parole from picking the rest of a piece it's the only downloader of
+	auto const p = setup_picker("1111111", "       ", "", "");
+	p->set_pad_bytes(2_piece, default_block_size);
+	p->mark_as_downloading({2_piece, 0}, &peer_struct);
+
+	auto picked = pick_pieces(p,
+		"  *    ",
+		1,
+		0,
+		&peer_struct,
+		options | piece_picker::on_parole | piece_picker::prioritize_partials,
+		empty_vector);
+	TEST_CHECK(picked == std::vector<piece_block>{piece_block(2_piece, 1)});
+
+	// another peer on parole is still not allowed to join the piece
+	picked = pick_pieces(p,
+		"  *    ",
+		1,
+		0,
+		tmp_peer,
+		options | piece_picker::on_parole | piece_picker::prioritize_partials,
+		empty_vector);
+	TEST_EQUAL(int(picked.size()), 0);
+}
+
+namespace {
+
+std::shared_ptr<piece_picker> setup_padded_picker()
+{
+	auto p = setup_picker("1111111", "       ", "", "");
+	p->set_pad_bytes(2_piece, default_block_size);
+	return p;
+}
+
+}
+
+TORRENT_TEST(abort_download_pad_blocks)
+{
+	auto const p = setup_padded_picker();
+	p->mark_as_downloading({2_piece, 0}, tmp_peer);
+	p->abort_download({2_piece, 0}, tmp_peer);
+	TEST_CHECK(p->get_download_queue().empty());
+
+	// a peer on parole is handed the whole piece, since it's no longer partial
+	auto const picked = pick_pieces(p,
+		"  *    ",
+		blocks_per_piece,
+		0,
+		&peer_struct,
+		options | piece_picker::on_parole | piece_picker::prioritize_partials,
+		empty_vector);
+	TEST_CHECK((picked
+		== std::vector<piece_block>{
+			piece_block(2_piece, 0), piece_block(2_piece, 1), piece_block(2_piece, 2)}));
+}
+
+TORRENT_TEST(write_failed_pad_blocks)
+{
+	auto const p = setup_padded_picker();
+	p->mark_as_downloading({2_piece, 0}, tmp_peer);
+	p->mark_as_writing({2_piece, 0}, tmp_peer);
+	p->write_failed({2_piece, 0});
+
+	// the piece stays locked until restore_piece(), even though no payload
+	// block is in flight
+	TEST_EQUAL(int(p->get_download_queue().size()), 1);
+	auto picked = pick_pieces(p, "  *    ", blocks_per_piece, 0, nullptr);
+	TEST_EQUAL(int(picked.size()), 0);
+
+	p->restore_piece(2_piece);
+	TEST_CHECK(p->get_download_queue().empty());
+	picked = pick_pieces(p, "  *    ", blocks_per_piece, 0, nullptr);
+	TEST_CHECK((picked
+		== std::vector<piece_block>{
+			piece_block(2_piece, 0), piece_block(2_piece, 1), piece_block(2_piece, 2)}));
+}
+
+TORRENT_TEST(write_failed_pad_blocks_hashing_priority)
+{
+	auto const p = setup_padded_picker();
+	p->mark_as_downloading({2_piece, 0}, tmp_peer);
+	p->mark_as_writing({2_piece, 0}, tmp_peer);
+	p->started_hash_job(2_piece);
+	p->set_piece_priority(2_piece, dont_download);
+	p->write_failed({2_piece, 0});
+	p->completed_hash_job(2_piece);
+
+	// the piece must move out of the zero-priority bucket, or the invariant
+	// check fails
+	p->set_piece_priority(2_piece, default_priority);
+	auto const picked = pick_pieces(p, "  *    ", blocks_per_piece, 0, nullptr);
+	TEST_EQUAL(int(picked.size()), 0);
+
+	p->restore_piece(2_piece);
+	TEST_CHECK(p->get_download_queue().empty());
+}
+
+TORRENT_TEST(mark_as_canceled_pad_blocks_hashing_priority)
+{
+	auto const p = setup_padded_picker();
+	p->mark_as_downloading({2_piece, 0}, tmp_peer);
+	p->mark_as_writing({2_piece, 0}, tmp_peer);
+	p->started_hash_job(2_piece);
+	p->set_piece_priority(2_piece, dont_download);
+	p->mark_as_canceled({2_piece, 0}, nullptr);
+	TEST_EQUAL(int(p->get_download_queue().size()), 1);
+
+	p->completed_hash_job(2_piece);
+	TEST_CHECK(p->get_download_queue().empty());
+
+	p->set_piece_priority(2_piece, default_priority);
+	auto const picked = pick_pieces(p, "  *    ", blocks_per_piece, 0, nullptr);
+	TEST_CHECK((picked
+		== std::vector<piece_block>{
+			piece_block(2_piece, 0), piece_block(2_piece, 1), piece_block(2_piece, 2)}));
+}
+
+TORRENT_TEST(mark_as_canceled_hashing)
+{
+	auto const p = setup_picker("1111111", "       ", "", "");
+	p->mark_as_downloading({1_piece, 0}, tmp_peer);
+	p->mark_as_writing({1_piece, 0}, tmp_peer);
+	p->started_hash_job(1_piece);
+	p->mark_as_canceled({1_piece, 0}, nullptr);
+	TEST_EQUAL(p->piece_stats(1_piece).downloading, 1);
+
+	p->completed_hash_job(1_piece);
+	TEST_EQUAL(p->piece_stats(1_piece).downloading, 0);
+}
+
+TORRENT_TEST(mark_as_canceled_pad_blocks)
+{
+	auto const p = setup_padded_picker();
+	p->mark_as_downloading({2_piece, 0}, tmp_peer);
+	p->mark_as_writing({2_piece, 0}, tmp_peer);
+	p->mark_as_canceled({2_piece, 0}, nullptr);
+	TEST_CHECK(p->get_download_queue().empty());
+}
+
+TORRENT_TEST(restore_piece_blocks_pad_blocks)
+{
+	auto const p = setup_padded_picker();
+	p->mark_as_finished({2_piece, 0}, nullptr);
+	p->mark_as_finished({2_piece, 1}, nullptr);
+	p->mark_as_finished({2_piece, 2}, nullptr);
+	TEST_EQUAL(int(p->get_download_queue().size()), 1);
+
+	p->restore_piece(2_piece, std::vector<int>{0, 1, 2});
+	TEST_CHECK(p->get_download_queue().empty());
+}
+
+TORRENT_TEST(mark_as_finished_pad_block)
+{
+	auto const p = setup_padded_picker();
+	p->mark_as_finished({2_piece, 3}, nullptr);
+	TEST_CHECK(p->get_download_queue().empty());
+}
+
 TORRENT_TEST(suggested_pieces)
 {
 	// test suggested pieces
@@ -2305,6 +2466,46 @@ TORRENT_TEST(set_piece_priority_passed_hash_check_bulk_filter)
 	TEST_EQUAL(p->have_want().num_pieces, 0);
 }
 
+// num_want_left() is the number of pieces we want and don't have. Strict
+// end-game mode compares it against the number of partial pieces. Pieces we
+// have must not be counted, whether they are filtered or not.
+TORRENT_TEST(num_want_left_have_filtered)
+{
+	auto p = setup_picker("1111111", "***    ", "", "");
+	TEST_EQUAL(p->num_want_left(), 4);
+
+	// filtering pieces we have does not affect the number of pieces left
+	p->set_piece_priority(0_piece, dont_download);
+	p->set_piece_priority(1_piece, dont_download);
+	TEST_EQUAL(p->num_want_left(), 4);
+	TEST_EQUAL(p->want().num_pieces - p->have_want().num_pieces, 4);
+
+	// filtering a piece we don't have does
+	p->set_piece_priority(6_piece, dont_download);
+	TEST_EQUAL(p->num_want_left(), 3);
+
+	// completing a filtered piece doesn't change anything
+	p->piece_flushed(6_piece);
+	TEST_EQUAL(p->num_want_left(), 3);
+
+	// completing a piece we want does
+	p->piece_flushed(3_piece);
+	TEST_EQUAL(p->num_want_left(), 2);
+	TEST_EQUAL(p->want().num_pieces - p->have_want().num_pieces, 2);
+
+	// un-filtering a piece we have
+	p->set_piece_priority(0_piece, default_priority);
+	TEST_EQUAL(p->num_want_left(), 2);
+
+	// losing a filtered piece, and then wanting it again
+	p->we_dont_have(1_piece);
+	TEST_EQUAL(p->num_want_left(), 2);
+	p->set_piece_priority(1_piece, default_priority);
+	TEST_EQUAL(p->num_want_left(), 3);
+	TEST_EQUAL(p->want().num_pieces - p->have_want().num_pieces, 3);
+	TEST_CHECK(!p->is_finished());
+}
+
 TORRENT_TEST(piece_passed_causing_we_have)
 {
 	auto p = setup_picker("1111111", "*      ", "", "0700000");
@@ -2526,6 +2727,8 @@ TORRENT_TEST(write_failed_clear_piece)
 	// download of the same piece against that cleanup.
 	stat = p->piece_stats(1_piece);
 	TEST_EQUAL(stat.downloading, 1);
+	auto const picked = pick_pieces(p, " *     ", 1, blocks_per_piece, nullptr);
+	TEST_EQUAL(int(picked.size()), 0);
 
 	p->restore_piece(1_piece);
 
@@ -3158,20 +3361,8 @@ TORRENT_TEST(mark_as_pad_downloading)
 
 	bool const ret = p->mark_as_downloading({2_piece, 3}, tmp_peer);
 	TEST_EQUAL(ret, false);
-
-	auto const dl = p->get_download_queue();
-
-	TEST_EQUAL(dl.size(), 1);
-	TEST_EQUAL(dl[0].finished, 1);
-	TEST_EQUAL(dl[0].writing, 0);
-	TEST_EQUAL(dl[0].requested, 0);
-	TEST_EQUAL(dl[0].index, 2_piece);
-
-	auto const blocks = p->blocks_for_piece(dl[0]);
-	TEST_EQUAL(blocks[0].state, piece_picker::block_info::state_none);
-	TEST_EQUAL(blocks[1].state, piece_picker::block_info::state_none);
-	TEST_EQUAL(blocks[2].state, piece_picker::block_info::state_none);
-	TEST_EQUAL(blocks[3].state, piece_picker::block_info::state_finished);
+	TEST_CHECK(p->get_download_queue().empty());
+	TEST_CHECK(!p->is_downloading(2_piece));
 }
 
 TORRENT_TEST(mark_as_pad_seeding)
@@ -3541,6 +3732,36 @@ TORRENT_TEST(piece_block_exported)
 	TEST_EQUAL(piece_block::invalid.piece_index, std::numeric_limits<piece_index_t>::max());
 	TEST_EQUAL(piece_block::invalid.block_index, std::numeric_limits<int>::max());
 }
+
+// opening this many pieces is quadratic with the expensive invariant checks,
+// and with libstdc++ debug iterators, where lower_bound() verifies the range
+// is partitioned
+#if !defined TORRENT_EXPENSIVE_INVARIANT_CHECKS && !defined _GLIBCXX_DEBUG
+TORRENT_TEST(max_downloading_pieces)
+{
+	int constexpr limit = piece_picker::max_downloading_pieces;
+	piece_picker p(std::int64_t(limit + 2) * default_block_size, default_block_size);
+	p.inc_refcount_all(nullptr);
+
+	for (piece_index_t i{0}; i < piece_index_t{limit}; ++i)
+		TEST_CHECK(p.mark_as_downloading(piece_block(i, 0), nullptr));
+	TEST_EQUAL(p.get_download_queue_size(), limit);
+
+	piece_index_t const last{limit};
+	TEST_CHECK(p.has_download_slot(piece_index_t{0}));
+	TEST_CHECK(!p.has_download_slot(last));
+	TEST_CHECK(!p.mark_as_downloading(piece_block(last, 0), nullptr));
+	TEST_CHECK(!p.mark_as_writing(piece_block(last, 0), nullptr));
+	p.mark_as_finished(piece_block(last, 0), nullptr);
+	TEST_CHECK(!p.is_downloading(last));
+	TEST_EQUAL(p.get_download_queue_size(), limit);
+
+	// a slot is freed once a downloading piece is gone
+	p.abort_download(piece_block(piece_index_t{0}, 0), nullptr);
+	TEST_CHECK(p.has_download_slot(last));
+	TEST_CHECK(p.mark_as_downloading(piece_block(last, 0), nullptr));
+}
+#endif
 
 //TODO: 2 test picking with partial pieces and other peers present so that both
 // backup_pieces and backup_pieces2 are used

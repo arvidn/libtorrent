@@ -23,6 +23,7 @@ see LICENSE file.
 #include "libtorrent/aux_/numeric_cast.hpp" // for clamp
 #include "libtorrent/aux_/merkle.hpp" // for merkle_
 #include "libtorrent/aux_/ip_helpers.hpp" // for is_v6
+#include "libtorrent/aux_/ceil_div.hpp"
 
 namespace libtorrent {
 namespace {
@@ -177,7 +178,8 @@ namespace {
 
 				// the unfinished piece's index
 				piece_struct["piece"] = static_cast<int>(p.first);
-				piece_struct["bitmask"] = std::string(p.second.data(), std::size_t(p.second.size() + 7) / 8);
+				piece_struct["bitmask"] =
+					std::string(p.second.data(), std::size_t(aux::ceil_div(p.second.size(), 8)));
 				// push the struct onto the unfinished-piece list
 				up.push_back(std::move(piece_struct));
 			}
@@ -330,8 +332,13 @@ namespace {
 					t.load_tree(tree, verified);
 				}
 
+				// a partially known tree yields all-zero hashes for the pieces it
+				// doesn't know
 				auto const piece_layer = t.get_piece_layer();
-				if (int(piece_layer.size()) != fs.file_num_pieces(f))
+				if (int(piece_layer.size()) != fs.file_num_pieces(f)
+					|| std::any_of(piece_layer.begin(),
+						piece_layer.end(),
+						[](sha256_hash const& h) { return h.is_all_zeros(); }))
 				{
 					if (!(flags & write_flags::allow_missing_piece_layer))
 						aux::throw_ex<system_error>(errors::torrent_invalid_piece_layer);

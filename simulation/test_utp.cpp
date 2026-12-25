@@ -191,18 +191,18 @@ TORRENT_TEST(utp_straw)
 
 	std::vector<std::int64_t> cnt = utp_test(cfg);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packet_loss"), 64);
-	TEST_EQUAL(metric(cnt, "utp.utp_timeout"), 32);
-	TEST_EQUAL(metric(cnt, "utp.utp_fast_retransmit"), 67);
-	TEST_EQUAL(metric(cnt, "utp.utp_packet_resend"), 130);
+	TEST_EQUAL(metric(cnt, "utp.utp_packet_loss"), 37);
+	TEST_EQUAL(metric(cnt, "utp.utp_timeout"), 15);
+	TEST_EQUAL(metric(cnt, "utp.utp_fast_retransmit"), 51);
+	TEST_EQUAL(metric(cnt, "utp.utp_packet_resend"), 100);
 
 	TEST_EQUAL(metric(cnt, "utp.utp_samples_above_target"), 0);
-	TEST_EQUAL(metric(cnt, "utp.utp_samples_below_target"), 269);
+	TEST_EQUAL(metric(cnt, "utp.utp_samples_below_target"), 188);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 394);
-	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 53);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 205);
+	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 24);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 531);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 309);
 
 	// we don't expect any invalid packets, since we're talking to ourself
 	TEST_EQUAL(metric(cnt, "utp.utp_invalid_pkts_in"), 0);

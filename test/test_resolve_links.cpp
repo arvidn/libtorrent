@@ -119,10 +119,10 @@ TORRENT_TEST(resolve_links)
 			for (file_index_t idx{0}; idx != links.end_index(); ++idx)
 			{
 				TORRENT_ASSERT(idx < file_index_t{fs.num_files()});
-				std::printf("%*s --> %s\n"
-					, int(fs.file_name(idx).size())
-					, fs.file_name(idx).data()
-					, links[idx].c_str());
+				std::printf("%.*s --> %s\n",
+					int(fs.file_name(idx).size()),
+					fs.file_name(idx).data(),
+					links[idx].c_str());
 			}
 		}
 
@@ -478,8 +478,7 @@ void test_pick_up_existing_file_pad_path(lt::disk_io_constructor_type const disk
 	// the seed's torrent_checked_alert may still be queued
 	for (;;)
 	{
-		alert const* a = wait_for_alert(
-			ses, torrent_checked_alert::alert_type, "add-test-2", pop_alerts::cache_alerts);
+		alert const* a = wait_for_alert(ses, torrent_checked_alert::alert_type, "add-test-2");
 		TEST_CHECK(a);
 		if (a == nullptr)
 			return;

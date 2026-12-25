@@ -162,26 +162,26 @@ void upnp::start()
 
 	error_code ec;
 	open_multicast_socket(m_multicast, ec);
-#ifndef TORRENT_DISABLE_LOGGING
-	if (ec && should_log())
+	if (ec)
 	{
-		log("failed to open multicast socket: \"%s\""
-			, ec.message().c_str());
-		m_disabled = true;
+#ifndef TORRENT_DISABLE_LOGGING
+		if (should_log())
+			log("failed to open multicast socket: \"%s\"", ec.message().c_str());
+#endif
+		disable(ec);
 		return;
 	}
-#endif
 
 	open_unicast_socket(m_unicast, ec);
-#ifndef TORRENT_DISABLE_LOGGING
-	if (ec && should_log())
+	if (ec)
 	{
-		log("failed to open unicast socket: \"%s\""
-			, ec.message().c_str());
-		m_disabled = true;
+#ifndef TORRENT_DISABLE_LOGGING
+		if (should_log())
+			log("failed to open unicast socket: \"%s\"", ec.message().c_str());
+#endif
+		disable(ec);
 		return;
 	}
-#endif
 
 	m_mappings.reserve(2);
 
@@ -519,7 +519,9 @@ void upnp::on_reply(aux::socket_package& s, error_code const& ec, std::size_t co
 	COMPLETE_ASYNC("upnp::on_reply");
 
 	if (ec == boost::asio::error::operation_aborted) return;
-	if (m_closing) return;
+	// disable() closes the sockets
+	if (m_closing || m_disabled)
+		return;
 
 	std::shared_ptr<upnp> me(self());
 	udp::endpoint const from = s.remote;
@@ -1175,6 +1177,22 @@ void upnp::on_upnp_xml(error_code const& e
 			log("ignoring control URL '%s' with invalid address: %s",
 				d.control_url.c_str(),
 				d.hostname.c_str());
+		}
+#endif
+		d.disabled = true;
+		return;
+	}
+
+	// the path of the control URL is written verbatim into the request line of
+	// every SOAP request we send to this device, so an un-encoded CR or LF in it
+	// injects headers into, or splits, that request. Don't log the URL itself,
+	// it is what holds the control characters.
+	if (aux::url_has_unencoded_chars(d.control_url))
+	{
+#ifndef TORRENT_DISABLE_LOGGING
+		if (should_log())
+		{
+			log("ignoring control URL with un-encoded characters, from: %s", d.url.c_str());
 		}
 #endif
 		d.disabled = true;

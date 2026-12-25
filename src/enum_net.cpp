@@ -139,18 +139,23 @@ namespace libtorrent::aux {
 
 namespace {
 
-#if !defined TORRENT_WINDOWS && !defined TORRENT_BUILD_SIMULATOR
-	struct socket_closer
-	{
-		socket_closer(int s) : m_socket(s) {}
-		socket_closer(socket_closer const&) = delete;
-		socket_closer(socket_closer &&) = delete;
-		socket_closer& operator=(socket_closer const&) = delete;
-		socket_closer& operator=(socket_closer &&) = delete;
-		~socket_closer() { ::close(m_socket); }
-	private:
-		int m_socket;
-	};
+#if !defined TORRENT_WINDOWS && !defined TORRENT_BUILD_SIMULATOR \
+	&& (TORRENT_USE_NETLINK || TORRENT_USE_SYSCTL || TORRENT_USE_GRTTABLE \
+		|| (TORRENT_USE_IFCONF && !TORRENT_USE_IFADDRS))
+struct socket_closer
+{
+	socket_closer(int s)
+		: m_socket(s)
+	{}
+	socket_closer(socket_closer const&) = delete;
+	socket_closer(socket_closer&&) = delete;
+	socket_closer& operator=(socket_closer const&) = delete;
+	socket_closer& operator=(socket_closer&&) = delete;
+	~socket_closer() { ::close(m_socket); }
+
+private:
+	int m_socket;
+};
 #endif
 
 #if !defined TORRENT_BUILD_SIMULATOR
@@ -749,14 +754,6 @@ bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 			return ret;
 		}
 #elif TORRENT_USE_IFADDRS
-		int const s = ::socket(AF_INET, SOCK_DGRAM | flags, 0);
-		if (s < 0)
-		{
-			ec = error_code(errno, system_category());
-			return ret;
-		}
-		socket_closer c1(s);
-
 		ifaddrs *ifaddr;
 		if (getifaddrs(&ifaddr) == -1)
 		{

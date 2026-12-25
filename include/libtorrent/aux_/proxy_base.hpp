@@ -322,9 +322,17 @@ struct wrap_allocator_t
 	wrap_allocator_t(wrap_allocator_t&&) = default;
 
 	template <class... A>
-	void operator()(A&&... a)
+	void operator()(A&&... a) &&
 	{
 		m_handler(std::forward<A>(a)..., std::move(m_underlying_handler));
+	}
+
+	// std::function and std::bind invoke as lvalues, and may invoke more than
+	// once
+	template <class... A>
+	void operator()(A&&... a) &
+	{
+		m_handler(std::forward<A>(a)..., m_underlying_handler);
 	}
 
 	using allocator_type = typename boost::asio::associated_allocator<UnderlyingHandler>::type;

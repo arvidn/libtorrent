@@ -2208,8 +2208,7 @@ TORRENT_TEST(rename_file)
 
 	for (int i = 0; i < info->num_pieces(); ++i)
 	{
-		alert const* pf = wait_for_alert(ses, piece_finished_alert::alert_type
-			, "ses", pop_alerts::cache_alerts);
+		alert const* pf = wait_for_alert(ses, piece_finished_alert::alert_type, "ses");
 		TEST_CHECK(pf);
 	}
 
@@ -2223,8 +2222,7 @@ TORRENT_TEST(rename_file)
 	// wait for the files to have been renamed
 	for (int i = 0; i < info->num_files(); ++i)
 	{
-		alert const* fra = wait_for_alert(ses, file_renamed_alert::alert_type
-			, "ses", pop_alerts::cache_alerts);
+		alert const* fra = wait_for_alert(ses, file_renamed_alert::alert_type, "ses");
 		TEST_CHECK(fra);
 	}
 

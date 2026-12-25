@@ -91,6 +91,13 @@ namespace {
 	{
 		return pb.send_buffer_offset != pending_block::not_in_buffer;
 	}
+
+	// an offset that doesn't fit only makes the request timer start early
+	std::uint32_t send_buffer_offset(int const send_buffer_size)
+	{
+		TORRENT_ASSERT(send_buffer_size >= 0);
+		return std::min(std::uint32_t(send_buffer_size), pending_block::not_in_buffer - 1);
+	}
 }
 
 #if TORRENT_USE_ASSERTS
@@ -146,11 +153,15 @@ namespace {
 			+ static_cast<std::uint8_t>(socket_type_idx(m_socket)));
 		auto t = m_torrent.lock();
 
+		// an outgoing connection tries the protocol the peer list suggests,
+		// an incoming one learns it from the peer's handshake
+		if (m_peer_info)
+			m_protocol_v2 = m_peer_info->protocol_v2;
+
 		// the protocol_v2 flag can be set speculatively before metadata is
 		// valid; once metadata is valid it must agree with whether the
 		// torrent actually has a v2 info hash
-		TORRENT_ASSERT(
-			!t || !t->valid_metadata() || t->info_hash().has_v2() || !m_peer_info->protocol_v2);
+		TORRENT_ASSERT(!t || !t->valid_metadata() || t->info_hash().has_v2() || !m_protocol_v2);
 
 		if (m_connected)
 			m_counters.inc_stats_counter(counters::num_peers_connected);
@@ -317,7 +328,11 @@ namespace {
 				disconnect(ec, operation_t::getname);
 				return;
 			}
-			if (m_settings.get_int(settings_pack::peer_dscp) != 0)
+			if (m_settings.get_int(settings_pack::peer_dscp) != 0
+#if TORRENT_USE_I2P
+				&& !is_i2p(m_socket)
+#endif
+			)
 			{
 				int const value = m_settings.get_int(settings_pack::peer_dscp);
 				aux::set_traffic_class(m_socket, value, ec);
@@ -395,7 +410,11 @@ namespace {
 			return;
 		}
 
-		if (m_settings.get_int(settings_pack::peer_dscp) != 0)
+		if (m_settings.get_int(settings_pack::peer_dscp) != 0
+#if TORRENT_USE_I2P
+			&& !is_i2p(m_socket)
+#endif
+		)
 		{
 			int const value = m_settings.get_int(settings_pack::peer_dscp);
 			error_code err;
@@ -412,22 +431,29 @@ namespace {
 #endif
 		}
 
-		tcp::endpoint const bound_ip = m_ses.bind_outgoing_socket(m_socket
-			, m_remote.address(), ec);
-#ifndef TORRENT_DISABLE_LOGGING
-		if (should_log(peer_log_alert::outgoing))
-		{
-			peer_log(peer_log_alert::outgoing, peer_log_alert::bind, "dst: %s ec: %s"
-				, print_endpoint(bound_ip).c_str()
-				, ec.message().c_str());
-		}
-#else
-		TORRENT_UNUSED(bound_ip);
+#if TORRENT_USE_I2P
+		if (!is_i2p(m_socket))
 #endif
-		if (ec)
 		{
-			disconnect(ec, operation_t::sock_bind);
-			return;
+			tcp::endpoint const bound_ip =
+				m_ses.bind_outgoing_socket(m_socket, m_remote.address(), ec);
+#ifndef TORRENT_DISABLE_LOGGING
+			if (should_log(peer_log_alert::outgoing))
+			{
+				peer_log(peer_log_alert::outgoing,
+					peer_log_alert::bind,
+					"dst: %s ec: %s",
+					print_endpoint(bound_ip).c_str(),
+					ec.message().c_str());
+			}
+#else
+			TORRENT_UNUSED(bound_ip);
+#endif
+			if (ec)
+			{
+				disconnect(ec, operation_t::sock_bind);
+				return;
+			}
 		}
 
 		{
@@ -1133,9 +1159,15 @@ namespace {
 		// is not yet valid (see torrent::set_metadata()), but once metadata
 		// is valid it must agree with whether the torrent actually has a v2
 		// info hash
-		TORRENT_ASSERT(!t->valid_metadata() || ih.has_v2() || !peer_info_struct()->protocol_v2);
-		return ih.get((ih.has_v2() && peer_info_struct()->protocol_v2)
-			? protocol_version::V2 : protocol_version::V1);
+		TORRENT_ASSERT(!t->valid_metadata() || ih.has_v2() || !m_protocol_v2);
+		return ih.get((ih.has_v2() && m_protocol_v2) ? protocol_version::V2 : protocol_version::V1);
+	}
+
+	void peer_connection::set_protocol_v2(bool const v2)
+	{
+		m_protocol_v2 = v2;
+		if (m_peer_info)
+			m_peer_info->protocol_v2 = v2;
 	}
 
 	void peer_connection::received_bytes(int const bytes_payload, int const bytes_protocol)
@@ -1171,6 +1203,10 @@ namespace {
 	void peer_connection::trancieve_ip_packet(int const bytes, bool const ipv6)
 	{
 		TORRENT_ASSERT(is_single_thread());
+#if TORRENT_USE_I2P
+		if (is_i2p(m_socket))
+			return;
+#endif
 		m_statistics.trancieve_ip_packet(bytes, ipv6);
 		if (m_ignore_stats) return;
 		auto t = m_torrent.lock();
@@ -1181,6 +1217,10 @@ namespace {
 	void peer_connection::sent_syn(bool const ipv6)
 	{
 		TORRENT_ASSERT(is_single_thread());
+#if TORRENT_USE_I2P
+		if (is_i2p(m_socket))
+			return;
+#endif
 		m_statistics.sent_syn(ipv6);
 		if (m_ignore_stats) return;
 		auto t = m_torrent.lock();
@@ -1191,6 +1231,10 @@ namespace {
 	void peer_connection::received_synack(bool const ipv6)
 	{
 		TORRENT_ASSERT(is_single_thread());
+#if TORRENT_USE_I2P
+		if (is_i2p(m_socket))
+			return;
+#endif
 		m_statistics.received_synack(ipv6);
 		if (m_ignore_stats) return;
 		auto t = m_torrent.lock();
@@ -1275,7 +1319,9 @@ namespace {
 		auto t = m_torrent.lock();
 		TORRENT_ASSERT(t);
 
-		TORRENT_ASSERT(t->valid_metadata());
+		// a peer may send a PIECE message before we have the metadata
+		if (!t->valid_metadata())
+			return false;
 		torrent_info const& ti = t->torrent_file();
 
 		if (p.piece < piece_index_t(0) || p.piece >= ti.end_piece() || p.start < 0) return false;
@@ -1337,8 +1383,7 @@ namespace {
 		}
 
 		// if this peer supports v2 and metadata is valid, this better be a v2 torrent
-		TORRENT_ASSERT(!t->valid_metadata() || t->info_hash().has_v2()
-			|| !(peer_info_struct() && peer_info_struct()->protocol_v2));
+		TORRENT_ASSERT(!t->valid_metadata() || t->info_hash().has_v2() || !m_protocol_v2);
 
 #if TORRENT_USE_I2P
 		bool const i2p = aux::is_i2p(m_socket);
@@ -1400,7 +1445,7 @@ namespace {
 		if (t->info_hash().has_v2() && (t->info_hash().get(protocol_version::V2) == ih.v1
 			|| t->info_hash().v2 == ih.v2))
 		{
-			peer_info_struct()->protocol_v2 = true;
+			set_protocol_v2(true);
 			TORRENT_ASSERT(t->info_hash().has_v2());
 		}
 
@@ -2757,8 +2802,27 @@ namespace {
 #endif
 				TORRENT_ASSERT(m_download_queue.front().block == b);
 				m_download_queue.front().not_wanted = true;
+				m_download_queue.front().unsolicited = true;
 			}
 			m_outstanding_bytes += r.length;
+
+			// without the FAST extension, write_cancel() has to assume the
+			// cancel was honored and drop the request, since the peer may
+			// silently never send it. A block cancelled while already in
+			// flight is then indistinguishable from an unsolicited one, so
+			// it's still discarded, but not held against the peer
+			if (!in_req_queue && supports_fast())
+			{
+				// honest peers never send these, but tolerate a few before
+				// disconnecting
+				if (torrent_peer* const tp = peer_info_struct())
+				{
+					int const trust_points = std::max(int(tp->trust_points) - 1, -8);
+					tp->trust_points = trust_points;
+					if (trust_points <= -8)
+						disconnect(errors::invalid_piece, operation_t::bittorrent, peer_error);
+				}
+			}
 		}
 	}
 
@@ -2874,6 +2938,12 @@ namespace {
 			return;
 		}
 
+		piece_block const block_finished(p.piece, p.start / t->block_size());
+		TORRENT_ASSERT(validate_piece_request(p));
+
+		auto const b = std::find_if(
+			m_download_queue.begin(), m_download_queue.end(), aux::has_block(block_finished));
+
 		// if we're already seeding, don't bother,
 		// just ignore it
 		if (t->is_seed())
@@ -2882,13 +2952,14 @@ namespace {
 			TORRENT_ASSERT(m_received_in_piece == p.length);
 			m_received_in_piece = 0;
 #endif
-			if (!m_download_queue.empty())
+			if (b != m_download_queue.end())
 			{
-				m_download_queue.erase(m_download_queue.begin());
+				m_download_queue.erase(b);
 				if (m_download_queue.empty())
 					m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
 			}
 			t->add_redundant_bytes(p.length, aux::waste_reason::piece_seed);
+			check_graceful_pause();
 			return;
 		}
 
@@ -2904,30 +2975,46 @@ namespace {
 			return;
 		}
 
+		// only requested blocks are written. The entry isn't necessarily at
+		// the front, since a plugin's on_piece() may have consumed an earlier
+		// unsolicited block, leaving its entry behind
+		if (b != m_download_queue.end() && b->unsolicited)
+		{
+#if TORRENT_USE_ASSERTS
+			TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
+			m_received_in_piece = 0;
+#endif
+			TORRENT_ASSERT(b->not_wanted);
+			m_download_queue.erase(b);
+			if (m_download_queue.empty())
+				m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
+			t->add_redundant_bytes(p.length, aux::waste_reason::piece_unknown);
+			check_graceful_pause();
+			return;
+		}
+
 		// the check may be hashing this piece, and writing to it would break
 		// the async_hash() contract of disk_interface. Nothing is requested
 		// while checking, so this is a block requested before the metadata
-		// was received, or an unsolicited one
+		// was received
 		if (!t->are_files_checked())
 		{
 #if TORRENT_USE_ASSERTS
 			TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
 			m_received_in_piece = 0;
 #endif
-			piece_block const blk(p.piece, p.start / t->block_size());
-			auto const it =
-				std::find_if(m_download_queue.begin(), m_download_queue.end(), aux::has_block(blk));
-			if (it != m_download_queue.end())
+			if (b != m_download_queue.end())
 			{
 				// a requested block would also be in the piece picker
-				TORRENT_ASSERT(it->not_wanted);
-				if (!it->not_wanted && t->has_picker())
-					t->picker().abort_download(blk, peer_info_struct());
-				m_download_queue.erase(it);
+				TORRENT_ASSERT(b->not_wanted);
+				if (!b->not_wanted && t->has_picker())
+					t->picker().abort_download(block_finished, peer_info_struct());
+				m_download_queue.erase(b);
 				if (m_download_queue.empty())
 					m_counters.inc_stats_counter(counters::num_peers_down_requests, -1);
 			}
 			t->add_redundant_bytes(p.length, aux::waste_reason::piece_unknown);
+			check_graceful_pause();
 			return;
 		}
 
@@ -2936,12 +3023,6 @@ namespace {
 		t->need_picker();
 
 		piece_picker& picker = t->picker();
-
-		piece_block block_finished(p.piece, p.start / t->block_size());
-		TORRENT_ASSERT(validate_piece_request(p));
-
-		auto const b = std::find_if(m_download_queue.begin()
-			, m_download_queue.end(), aux::has_block(block_finished));
 
 		if (b == m_download_queue.end())
 		{
@@ -2978,14 +3059,16 @@ namespace {
 		TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
 		m_received_in_piece = 0;
 #endif
-		// if the block we got is already finished, then ignore it
-		if (picker.is_downloaded(block_finished))
+		// if the block we got is already finished, then ignore it. The block
+		// is also dropped if the picker can't track its piece, it would be
+		// written without the picker knowing
+		if (picker.is_downloaded(block_finished)
+			|| !picker.has_download_slot(block_finished.piece_index))
 		{
-			aux::waste_reason const reason
-				= (b->timed_out) ? aux::waste_reason::piece_timed_out
-				: (b->not_wanted) ? aux::waste_reason::piece_cancelled
-				: (b->busy) ? aux::waste_reason::piece_end_game
-				: aux::waste_reason::piece_unknown;
+			aux::waste_reason const reason = (b->timed_out) ? aux::waste_reason::piece_timed_out
+				: (b->busy)									? aux::waste_reason::piece_end_game
+				: (b->not_wanted)							? aux::waste_reason::piece_cancelled
+															: aux::waste_reason::piece_unknown;
 
 			t->add_redundant_bytes(p.length, reason);
 
@@ -3833,10 +3916,8 @@ namespace {
 		TORRENT_ASSERT(block.block_index < t->torrent_file().piece_size(block.piece_index));
 		TORRENT_ASSERT(t->has_picker());
 
-		// if all the peers that requested this block has been
-		// cancelled, then just ignore the cancel.
-		if (!t->picker().is_requested(block)) return;
-
+		// the block may already be marked as writing, so the picker can't tell
+		// whether this peer still has it requested
 		auto const it = std::find_if(m_download_queue.begin(), m_download_queue.end()
 			, aux::has_block(block));
 		if (it == m_download_queue.end())
@@ -3859,9 +3940,19 @@ namespace {
 			return;
 		}
 
+		// this request is already cancelled
+		if (it->not_wanted && !force)
+			return;
+
 		it->not_wanted = true;
 
 		if (force) t->picker().abort_download(block, peer_info_struct());
+
+		// the block is partially received already. For peers without the fast
+		// extension, write_cancel() synthesizes a reject, which would remove
+		// it from the download queue mid-receive
+		if (m_receiving_block == block)
+			return;
 
 		peer_request const r = t->to_req(block);
 
@@ -4157,7 +4248,7 @@ namespace {
 				m_counters.inc_stats_counter(counters::num_peers_down_requests);
 
 			TORRENT_ASSERT(validate_piece_request(r));
-			block.send_buffer_offset = aux::numeric_cast<std::uint32_t>(m_send_buffer.size());
+			block.send_buffer_offset = send_buffer_offset(m_send_buffer.size());
 			m_download_queue.push_back(block);
 			m_outstanding_bytes += r.length;
 #if TORRENT_USE_INVARIANT_CHECKS
@@ -4193,7 +4284,7 @@ namespace {
 					TORRENT_ASSERT(
 						validate_piece_request(t->to_req(block.block, merger.piece_size())));
 
-					block.send_buffer_offset = aux::numeric_cast<std::uint32_t>(m_send_buffer.size());
+					block.send_buffer_offset = send_buffer_offset(m_send_buffer.size());
 					m_download_queue.push_back(block);
 					if (m_queued_time_critical) --m_queued_time_critical;
 
@@ -6495,7 +6586,11 @@ namespace {
 
 		// if there are outgoing interfaces specified, verify this
 		// peer is correctly bound to one of them
-		if (!m_settings.get_str(settings_pack::outgoing_interfaces).empty())
+		if (!m_settings.get_str(settings_pack::outgoing_interfaces).empty()
+#if TORRENT_USE_I2P
+			&& !is_i2p(m_socket)
+#endif
+		)
 		{
 			if (!m_ses.verify_bound_address(m_local.address(), is_utp(m_socket)))
 			{
@@ -6821,7 +6916,7 @@ namespace {
 
 		auto const& ih = t->info_hash();
 		// see the comment in associated_info_hash()
-		if (t->valid_metadata() && peer_info_struct() && peer_info_struct()->protocol_v2)
+		if (t->valid_metadata() && m_protocol_v2)
 			TORRENT_ASSERT(ih.has_v2());
 
 		if (t->ready_for_connections() && m_initialized)
