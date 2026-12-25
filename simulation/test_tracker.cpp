@@ -37,6 +37,7 @@ see LICENSE file.
 #include <boost/optional.hpp>
 #include <fstream>
 #include <algorithm>
+#include <functional>
 #include <iostream>
 #include <iterator>
 
@@ -2989,6 +2990,154 @@ TORRENT_TEST(ssrf_query_string)
 	TEST_CHECK(test_ssrf("/announce", false, "http://tracker.com:8080/announce?iNfo_HaSh=abc"));
 	TEST_CHECK(test_ssrf("/announce", false, "http://tracker.com:8080/announce?event=abc"));
 }
+
+#if TORRENT_USE_SSL
+namespace {
+struct tls_origination_result
+{
+	// the targets of the plain text requests sent to the proxy
+	std::vector<std::string> originated;
+	// the number of CONNECT requests sent to the proxy
+	int tunneled = 0;
+	std::vector<lt::error_code> errors;
+};
+
+lt::add_torrent_params tls_origination_torrent(char const id, char const* path)
+{
+	lt::add_torrent_params p;
+	p.info_hashes.v1.assign(std::string(20, id).c_str());
+	p.name = "test-torrent";
+	p.save_path = ".";
+	p.flags &= ~lt::torrent_flags::auto_managed;
+	p.flags &= ~lt::torrent_flags::paused;
+	p.trackers.push_back(std::string("https://tracker.com:8443") + path);
+	return p;
+}
+
+// returns the requests received by the proxy, not including stop announces
+tls_origination_result test_tls_origination(char const* proxy_ip,
+	std::vector<lt::add_torrent_params> torrents,
+	std::function<void(lt::torrent_handle)> const& on_torrent)
+{
+	sim_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context ios0{sim, make_address_v4("10.0.0.1")};
+	sim::asio::io_context proxy_ios{sim, make_address_v4(proxy_ip)};
+	sim::http_server proxy(proxy_ios, 4445);
+
+	tls_origination_result current;
+	for (char const* path :
+		{"/announce", "/scrape", "/key1/announce", "/key1/scrape", "/key2/announce"})
+	{
+		// the simulator's HTTP server prefixes absolute URLs with a slash
+		proxy.register_handler(std::string("/https://tracker.com:8443") + path,
+			[&](std::string, std::string req, std::map<std::string, std::string>&) {
+				current.originated.push_back(req);
+				std::string const body = "d8:intervali1800e5:peers0:e";
+				return sim::send_response(200, "OK", int(body.size())) + body;
+			});
+	}
+	proxy.register_handler(
+		"tracker.com:8443", [&](std::string, std::string, std::map<std::string, std::string>&) {
+			++current.tunneled;
+			return sim::send_response(403, "Forbidden", 0);
+		});
+
+	lt::settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "10.0.0.1:6881,10.0.0.1:6882s");
+	pack.set_int(settings_pack::proxy_type, settings_pack::http);
+	pack.set_str(settings_pack::proxy_hostname, proxy_ip);
+	pack.set_int(settings_pack::proxy_port, 4445);
+	pack.set_bool(settings_pack::proxy_peer_connections, false);
+	pack.set_bool(settings_pack::proxy_trusted_tls_origination, true);
+
+	auto ses = std::make_shared<lt::session>(pack, ios0);
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		if (auto const* te = alert_cast<tracker_error_alert>(a))
+			current.errors.push_back(te->error);
+	});
+
+	for (auto& p : torrents)
+		ses->async_add_torrent(std::move(p));
+
+	sim::timer t1(sim, lt::seconds(1), [&](boost::system::error_code const&) {
+		for (auto const& h : ses->get_torrents())
+			on_torrent(h);
+	});
+
+	tls_origination_result ret;
+	lt::session_proxy zombie;
+	sim::timer t2(sim, lt::seconds(5), [&](boost::system::error_code const&) {
+		ret = current;
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+	return ret;
+}
+
+bool requested(tls_origination_result const& r, std::string const& url)
+{
+	return std::any_of(r.originated.begin(), r.originated.end(), [&](std::string const& req) {
+		return req.substr(0, req.find('?')) == url;
+	});
+}
+} // anonymous namespace
+
+// the SSRF mitigation must not reject requests to a trusted loopback proxy
+TORRENT_TEST(tls_origination_loopback_proxy)
+{
+	std::vector<lt::add_torrent_params> torrents;
+	torrents.push_back(tls_origination_torrent('a', "/key1/announce"));
+	torrents.push_back(tls_origination_torrent('b', "/key2/announce"));
+	auto const r = test_tls_origination("127.0.0.1", std::move(torrents), [](lt::torrent_handle h) {
+		if (h.info_hashes().v1 == lt::sha1_hash(std::string(20, 'a').c_str()))
+			h.scrape_tracker();
+	});
+
+	TEST_EQUAL(r.originated.size(), 3);
+	TEST_CHECK(requested(r, "https://tracker.com:8443/key1/announce"));
+	TEST_CHECK(requested(r, "https://tracker.com:8443/key2/announce"));
+	TEST_CHECK(requested(r, "https://tracker.com:8443/key1/scrape"));
+	TEST_EQUAL(r.tunneled, 0);
+	TEST_CHECK(r.errors.empty());
+}
+
+// by default, only a proxy on loopback is trusted
+TORRENT_TEST(tls_origination_untrusted_proxy)
+{
+	std::vector<lt::add_torrent_params> torrents;
+	torrents.push_back(tls_origination_torrent('a', "/announce"));
+	auto const r = test_tls_origination("10.0.0.2", std::move(torrents), [](lt::torrent_handle) {});
+
+	TEST_CHECK(r.originated.empty());
+	TEST_EQUAL(r.tunneled, 0);
+	TEST_CHECK(!r.errors.empty());
+	for (auto const& ec : r.errors)
+		TEST_CHECK(ec == boost::system::errc::permission_denied);
+}
+
+#ifdef TORRENT_SSL_PEERS
+// SSL torrents must never send plain text tracker requests to the proxy
+TORRENT_TEST(tls_origination_ssl_torrent)
+{
+	std::vector<lt::add_torrent_params> torrents;
+	torrents.push_back(tls_origination_torrent('a', "/announce"));
+	torrents.back().root_certificate = "invalid certificate";
+	auto const r = test_tls_origination("127.0.0.1", std::move(torrents), [](lt::torrent_handle h) {
+		// the torrent is paused because of the invalid certificate
+		h.clear_error();
+		h.resume();
+		h.scrape_tracker();
+	});
+
+	TEST_CHECK(r.originated.empty());
+	// the announce and the scrape
+	TEST_EQUAL(r.tunneled, 2);
+}
+#endif // TORRENT_SSL_PEERS
+#endif // TORRENT_USE_SSL
 
 TORRENT_TEST(ssrf_dot_segments)
 {

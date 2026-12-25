@@ -5,6 +5,7 @@
 	* add ca_cert_alert for root CA certificates loaded from the operating system
 	* deprecate ip_ban_alert
 	* fix empty failure message from UDP tracker error responses
+	* add proxy_trusted_tls_origination setting to let a trusted HTTP proxy originate TLS for tracker requests
 	* tracker URLs have their scheme and hostname lower-cased when added to a torrent
 	* prefer_udp_trackers moves all udp trackers to the front of their tier
 	* add path_sanitize_flags::ignore_symlinks to load symlinks as empty files
