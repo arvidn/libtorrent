@@ -211,6 +211,49 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 				continue;
 			}
 
+#if TORRENT_HAS_SYMLINK
+			// rename() keeps a link's relative target text, which resolves
+			// differently if create_directories() followed a symlink in the
+			// destination. create_symlink() validates the directory the link ends
+			// up in. A link the torrent doesn't declare isn't ours to move
+			bool const declared_symlink = bool(f.file_flags(i) & file_storage::flag_symlink);
+			file_status old_stat;
+			error_code stat_ec;
+			stat_file(old_path, &old_stat, stat_ec, dont_follow_links);
+			if (stat_ec == boost::system::errc::no_such_file_or_directory)
+			{
+				skipped_files[i] = true;
+				continue;
+			}
+			bool const actual_symlink = bool(old_stat.mode & file_status::symlink);
+			if (stat_ec)
+			{
+				ec.ec = stat_ec;
+				ec.operation = operation_t::file_stat;
+			}
+			else if (declared_symlink != actual_symlink)
+			{
+				ec.ec = errors::mismatching_file_type;
+				ec.operation = operation_t::file_stat;
+			}
+			else if (declared_symlink)
+			{
+				create_symlink(
+					lexically_relative(parent_path(f.file_path(i)), f.symlink(i)), new_path, ec);
+				if (!ec)
+				{
+					copied_files[i] = true;
+					continue;
+				}
+			}
+			if (ec)
+			{
+				ec.file(i);
+				file_index = i;
+				break;
+			}
+#endif
+
 			// TODO: ideally, if we end up copying files because of a move across
 			// volumes, the source should not be deleted until they've all been
 			// copied. That would let us rollback with higher confidence.
@@ -231,32 +274,7 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 				// on OSX, the error when trying to rename a file across different
 				// volumes is EXDEV, which will make it fall back to copying.
 				ec.ec.clear();
-#if TORRENT_HAS_SYMLINK
-				bool const declared_symlink = bool(f.file_flags(i) & file_storage::flag_symlink);
-				file_status old_stat;
-				error_code stat_ec;
-				stat_file(old_path, &old_stat, stat_ec, dont_follow_links);
-				bool const actual_symlink = !stat_ec && bool(old_stat.mode & file_status::symlink);
-				if (declared_symlink != actual_symlink)
-				{
-					// what's on disk does not match what the torrent expects;
-					// it's not safe to assume ownership of this file
-					ec.ec = errors::mismatching_file_type;
-					ec.operation = operation_t::file_stat;
-				}
-				else if (declared_symlink)
-				{
-					// copy_file() would follow the symlink and copy whatever
-					// it points to, instead of moving the link itself
-					std::string const target =
-						lexically_relative(parent_path(f.file_path(i)), f.symlink(i));
-					create_symlink(target, new_path, ec);
-				}
-				else
-#endif
-				{
-					copy_file(old_path, new_path, ec, copy_buf);
-				}
+				copy_file(old_path, new_path, ec, copy_buf);
 				if (!ec) copied_files[i] = true;
 			}
 
@@ -437,8 +455,7 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 		std::string const old_name = renamed.file_path(fs, index, save_path);
 
 		// this also tells us whether old_name is itself a symlink, which
-		// is needed later in case the cross-filesystem fallback has to
-		// recreate it instead of copying its content
+		// must match what the torrent declares
 		file_status old_stat;
 		stat_file(old_name, &old_stat, ec.ec, dont_follow_links);
 		if (ec.ec == boost::system::errc::no_such_file_or_directory
@@ -465,6 +482,15 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 #if TORRENT_HAS_SYMLINK
 		bool const old_is_symlink = bool(old_stat.mode & file_status::symlink);
 		bool const declared_symlink = bool(fs.file_flags(index) & file_storage::flag_symlink);
+		if (old_is_symlink != declared_symlink)
+		{
+			// what's on disk does not match what the torrent expects;
+			// it's not safe to assume ownership of this file
+			ec.ec = errors::mismatching_file_type;
+			ec.file(index);
+			ec.operation = operation_t::file_stat;
+			return;
+		}
 #endif
 
 		std::string const new_path =
@@ -480,6 +506,27 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 			ec.operation = operation_t::file_rename;
 			return;
 		}
+
+#if TORRENT_HAS_SYMLINK
+		if (old_is_symlink)
+		{
+			// a renamed link keeps its relative target text, which resolves
+			// differently at another depth. new_filename may be absolute, so the
+			// target is anchored to save_path
+			std::string const target =
+				lexically_relative(new_dir, combine_path(save_path, fs.symlink(index)));
+			create_symlink(target, new_path, ec);
+			if (ec)
+			{
+				ec.file(index);
+				return;
+			}
+			error_code ignore;
+			remove(old_name, ignore);
+			renamed.rename_file(fs, index, new_filename);
+			return;
+		}
+#endif
 
 		create_directories(new_dir, ec.ec);
 		if (ec.ec)
@@ -509,29 +556,8 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 			// which are unlikely to be fixed by copying instead (e.g.
 			// EXDEV, when old_name and new_path are on different volumes)
 			ec.ec.clear();
-#if TORRENT_HAS_SYMLINK
-			if (old_is_symlink != declared_symlink)
-			{
-				// what's on disk does not match what the torrent expects;
-				// it's not safe to assume ownership of this file
-				ec.ec = errors::mismatching_file_type;
-				ec.operation = operation_t::file_stat;
-			}
-			else if (old_is_symlink)
-			{
-				// copy_file() would dereference the link; new_filename may
-				// sit at an unrelated depth or be absolute, so the target
-				// is anchored to save_path, not to new_dir directly
-				std::string const target =
-					lexically_relative(new_dir, combine_path(save_path, fs.symlink(index)));
-				create_symlink(target, new_path, ec);
-			}
-			else
-#endif
-			{
-				copy_file_buffer buf;
-				copy_file(old_name, new_path, ec, buf);
-			}
+			copy_file_buffer buf;
+			copy_file(old_name, new_path, ec, buf);
 			if (!ec)
 			{
 				error_code ignore;
