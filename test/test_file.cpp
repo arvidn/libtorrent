@@ -781,3 +781,88 @@ TORRENT_TEST(to_file_open_mode)
 		aux::to_file_open_mode(aux::open_mode::write | aux::open_mode::sequential_access, false)
 		== file_open_mode::read_write);
 }
+
+TORRENT_TEST(same_file_entry)
+{
+	error_code ec;
+	std::string const dir1 = "same_file_entry_dir1";
+	std::string const dir2 = "same_file_entry_dir2";
+	std::string const dir1_upper = "SAME_FILE_ENTRY_DIR1";
+	std::string const file1 = combine_path(dir1, "alpha.txt");
+	std::string const file1_upper = combine_path(dir1, "ALPHA.TXT");
+	std::string const file1_dir_upper = combine_path(dir1_upper, "alpha.txt");
+	std::string const file2 = combine_path(dir1, "beta.txt");
+	std::string const link_same_dir = combine_path(dir1, "hard_same.txt");
+	std::string const link_other_dir = combine_path(dir2, "hard_other.txt");
+#if TORRENT_HAS_SYMLINK
+	std::string const sym_to_file1 = combine_path(dir1, "sym_alpha.txt");
+	std::string const sym_dangling = combine_path(dir1, "sym_dangling.txt");
+#endif
+
+	auto const cleanup = aux::scope_end([&] {
+		error_code ignore;
+		remove(file1, ignore);
+		remove(file1_upper, ignore);
+		remove(file2, ignore);
+		remove(link_same_dir, ignore);
+		remove(link_other_dir, ignore);
+#if TORRENT_HAS_SYMLINK
+		remove(sym_to_file1, ignore);
+		remove(sym_dangling, ignore);
+#endif
+		remove(dir1, ignore);
+		remove(dir2, ignore);
+	});
+
+	create_directories(dir1, ec);
+	TEST_CHECK(!ec);
+	create_directories(dir2, ec);
+	TEST_CHECK(!ec);
+
+	// non-existent paths never match
+	TEST_CHECK(!same_file_entry(file1, file1));
+
+	touch_file(file1, 10);
+	touch_file(file2, 10);
+
+	TEST_CHECK(same_file_entry(file1, file1));
+	TEST_CHECK(!same_file_entry(file1, file2));
+	TEST_CHECK(!same_file_entry(file1, dir1));
+
+	// distinct hard links to the same inode must not be treated as the same entry
+	hard_link(file1, link_same_dir, ec);
+	TEST_EQUAL(ec, error_code());
+	hard_link(file1, link_other_dir, ec);
+	TEST_EQUAL(ec, error_code());
+	TEST_CHECK(!same_file_entry(file1, link_same_dir));
+	TEST_CHECK(!same_file_entry(file1, link_other_dir));
+
+	// remove the in-directory hard link so dir1 holds a single entry for file1
+	// while file1 still has nlink > 1 via link_other_dir
+	remove(link_same_dir, ec);
+	TEST_EQUAL(ec, error_code());
+
+	if (exists(file1_upper))
+	{
+		// case-insensitive filesystem: case-only differences resolve to the same entry,
+		// including when the file has another hard link in a different directory
+		TEST_CHECK(same_file_entry(file1, file1_upper));
+		TEST_CHECK(same_file_entry(file1, file1_dir_upper));
+		TEST_CHECK(!same_file_entry(file1_upper, link_other_dir));
+	}
+	else
+	{
+		// case-sensitive filesystem: distinct files differing only in case must not match
+		touch_file(file1_upper, 10);
+		TEST_CHECK(!same_file_entry(file1, file1_upper));
+	}
+
+#if TORRENT_HAS_SYMLINK
+	TEST_EQUAL(::symlink("alpha.txt", sym_to_file1.c_str()), 0);
+	TEST_EQUAL(::symlink("does_not_exist", sym_dangling.c_str()), 0);
+	TEST_CHECK(!same_file_entry(file1, sym_to_file1));
+	TEST_CHECK(!same_file_entry(sym_to_file1, file1));
+	TEST_CHECK(same_file_entry(sym_to_file1, sym_to_file1));
+	TEST_CHECK(same_file_entry(sym_dangling, sym_dangling));
+#endif
+}

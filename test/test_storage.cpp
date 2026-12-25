@@ -629,6 +629,254 @@ void test_rename_to_existing(
 	TEST_EQUAL(std::string(content.begin(), content.end()), destination_content);
 }
 
+void test_rename_to_same_name(
+	std::string const& test_path, lt::disk_io_constructor_type const& disk_constructor)
+{
+	delete_dirs("temp_storage");
+
+	std::vector<char> buf;
+	auto info = setup_torrent_info(buf);
+	file_storage const& fs = info->layout();
+	boost::asio::io_context ios;
+	aux::session_settings settings;
+	counters cnt;
+	auto disk_io = disk_constructor(ios, settings, cnt);
+	auto const abort_guard = lt::aux::scope_end([&] { disk_io->abort(true); });
+	aux::vector<download_priority_t, file_index_t> priorities;
+	renamed_files renamed;
+	storage_params params{fs,
+		renamed,
+		test_path,
+		{},
+		storage_mode_allocate,
+		priorities,
+		sha1_hash{},
+		info->v1(),
+		info->v2()};
+	auto const storage = disk_io->new_torrent(std::move(params), {});
+
+	std::string const same_filename = fs.file_path(0_file);
+	std::string const source_path = fs.file_path(0_file, test_path);
+	std::string const source_content = "source content";
+
+	error_code ec;
+	create_directories(parent_path(source_path), ec);
+	TEST_CHECK(!ec);
+	std::ofstream(source_path, std::ios::binary)
+		.write(source_content.data(), static_cast<std::streamsize>(source_content.size()));
+
+	storage_error se;
+	bool done = false;
+	std::string renamed_to;
+	file_index_t renamed_index{-1};
+	disk_io->async_rename_file(storage,
+		0_file,
+		same_filename,
+		[&](std::string const& name, file_index_t const index, storage_error const& error) {
+			renamed_to = name;
+			renamed_index = index;
+			se = error;
+			done = true;
+		});
+	disk_io->submit_jobs();
+	run_until(ios, done);
+
+	TEST_CHECK(!se);
+	TEST_EQUAL(renamed_to, same_filename);
+	TEST_EQUAL(renamed_index, 0_file);
+
+	std::vector<char> content;
+	TEST_EQUAL(load_file(source_path, content, ec), 0);
+	TEST_CHECK(!ec);
+	TEST_EQUAL(std::string(content.begin(), content.end()), source_content);
+}
+
+void test_rename_case_only(
+	std::string const& test_path, lt::disk_io_constructor_type const& disk_constructor)
+{
+	delete_dirs("temp_storage");
+	delete_dirs("TEMP_STORAGE");
+	auto const cleanup = lt::aux::scope_end([] {
+		delete_dirs("temp_storage");
+		delete_dirs("TEMP_STORAGE");
+	});
+
+	std::vector<char> buf;
+	auto info = setup_torrent_info(buf);
+	file_storage const& fs = info->layout();
+	boost::asio::io_context ios;
+	aux::session_settings settings;
+	counters cnt;
+	auto disk_io = disk_constructor(ios, settings, cnt);
+	auto const abort_guard = lt::aux::scope_end([&] { disk_io->abort(true); });
+	aux::vector<download_priority_t, file_index_t> priorities;
+	renamed_files renamed;
+	storage_params params{fs,
+		renamed,
+		test_path,
+		{},
+		storage_mode_allocate,
+		priorities,
+		sha1_hash{},
+		info->v1(),
+		info->v2()};
+	auto const storage = disk_io->new_torrent(std::move(params), {});
+
+	std::string const source_path = fs.file_path(0_file, test_path);
+	std::string const upper_file = combine_path("temp_storage", "TEST1.TMP");
+	std::string const upper_dir_file = combine_path("TEMP_STORAGE", "TEST1.TMP");
+	std::string const source_content = "source content";
+
+	error_code ec;
+	create_directories(parent_path(source_path), ec);
+	TEST_CHECK(!ec);
+	std::ofstream(source_path, std::ios::binary)
+		.write(source_content.data(), static_cast<std::streamsize>(source_content.size()));
+
+	// case-only filename rename
+	storage_error se;
+	bool done = false;
+	disk_io->async_rename_file(storage,
+		0_file,
+		upper_file,
+		[&](std::string const&, file_index_t, storage_error const& error) {
+			se = error;
+			done = true;
+		});
+	disk_io->submit_jobs();
+	run_until(ios, done);
+	TEST_CHECK(!se);
+
+	std::vector<char> content;
+	TEST_EQUAL(load_file(combine_path(test_path, upper_file), content, ec), 0);
+	TEST_CHECK(!ec);
+	TEST_EQUAL(std::string(content.begin(), content.end()), source_content);
+
+	// case-only parent directory rename
+	se = {};
+	done = false;
+	disk_io->async_rename_file(storage,
+		0_file,
+		upper_dir_file,
+		[&](std::string const&, file_index_t, storage_error const& error) {
+			se = error;
+			done = true;
+		});
+	disk_io->submit_jobs();
+	ios.restart();
+	run_until(ios, done);
+	TEST_CHECK(!se);
+
+	content.clear();
+	TEST_EQUAL(load_file(combine_path(test_path, upper_dir_file), content, ec), 0);
+	TEST_CHECK(!ec);
+	TEST_EQUAL(std::string(content.begin(), content.end()), source_content);
+
+	// on case-sensitive filesystems, renaming onto a separate existing file
+	// that differs only in case must still fail with file_exists
+	std::string const colliding_file = combine_path("TEMP_STORAGE", "test1.tmp");
+	std::string const colliding_path = combine_path(test_path, colliding_file);
+	if (!exists(colliding_path))
+	{
+		std::string const other_content = "other content";
+		std::ofstream(colliding_path, std::ios::binary)
+			.write(other_content.data(), static_cast<std::streamsize>(other_content.size()));
+
+		se = {};
+		done = false;
+		disk_io->async_rename_file(storage,
+			0_file,
+			colliding_file,
+			[&](std::string const&, file_index_t, storage_error const& error) {
+				se = error;
+				done = true;
+			});
+		disk_io->submit_jobs();
+		ios.restart();
+		run_until(ios, done);
+
+		TEST_CHECK(se.ec == boost::system::errc::file_exists);
+		TEST_CHECK(se.operation == operation_t::file_rename);
+		TEST_EQUAL(static_cast<int>(se.file()), 0);
+
+		content.clear();
+		TEST_EQUAL(load_file(combine_path(test_path, upper_dir_file), content, ec), 0);
+		TEST_CHECK(!ec);
+		TEST_EQUAL(std::string(content.begin(), content.end()), source_content);
+
+		content.clear();
+		TEST_EQUAL(load_file(colliding_path, content, ec), 0);
+		TEST_CHECK(!ec);
+		TEST_EQUAL(std::string(content.begin(), content.end()), other_content);
+	}
+}
+
+void test_rename_to_hardlink(
+	std::string const& test_path, lt::disk_io_constructor_type const& disk_constructor)
+{
+	delete_dirs("temp_storage");
+
+	std::vector<char> buf;
+	auto info = setup_torrent_info(buf);
+	file_storage const& fs = info->layout();
+	boost::asio::io_context ios;
+	aux::session_settings settings;
+	counters cnt;
+	auto disk_io = disk_constructor(ios, settings, cnt);
+	auto const abort_guard = lt::aux::scope_end([&] { disk_io->abort(true); });
+	aux::vector<download_priority_t, file_index_t> priorities;
+	renamed_files renamed;
+	storage_params params{fs,
+		renamed,
+		test_path,
+		{},
+		storage_mode_allocate,
+		priorities,
+		sha1_hash{},
+		info->v1(),
+		info->v2()};
+	auto const storage = disk_io->new_torrent(std::move(params), {});
+
+	std::string const source_path = fs.file_path(0_file, test_path);
+	std::string const new_filename = combine_path("temp_storage", "hardlink.tmp");
+	std::string const destination_path = combine_path(test_path, new_filename);
+	std::string const source_content = "source content";
+
+	error_code ec;
+	create_directories(parent_path(source_path), ec);
+	TEST_CHECK(!ec);
+	std::ofstream(source_path, std::ios::binary)
+		.write(source_content.data(), static_cast<std::streamsize>(source_content.size()));
+	hard_link(source_path, destination_path, ec);
+	TEST_CHECK(!ec);
+
+	storage_error se;
+	bool done = false;
+	disk_io->async_rename_file(storage,
+		0_file,
+		new_filename,
+		[&](std::string const&, file_index_t, storage_error const& error) {
+			se = error;
+			done = true;
+		});
+	disk_io->submit_jobs();
+	run_until(ios, done);
+
+	TEST_CHECK(se.ec == boost::system::errc::file_exists);
+	TEST_CHECK(se.operation == operation_t::file_rename);
+	TEST_EQUAL(static_cast<int>(se.file()), 0);
+
+	std::vector<char> content;
+	TEST_EQUAL(load_file(source_path, content, ec), 0);
+	TEST_CHECK(!ec);
+	TEST_EQUAL(std::string(content.begin(), content.end()), source_content);
+
+	content.clear();
+	TEST_EQUAL(load_file(destination_path, content, ec), 0);
+	TEST_CHECK(!ec);
+	TEST_EQUAL(std::string(content.begin(), content.end()), source_content);
+}
+
 namespace {
 std::int64_t file_size_on_disk(std::string const& path)
 {
@@ -1346,6 +1594,21 @@ TORRENT_TEST(rename_pread_disk_io) { test_rename<pread_storage>(current_working_
 TORRENT_TEST_DISK_IO(rename_to_existing)
 {
 	test_rename_to_existing(current_working_directory(), disk_io);
+}
+
+TORRENT_TEST_DISK_IO(rename_to_same_name)
+{
+	test_rename_to_same_name(current_working_directory(), disk_io);
+}
+
+TORRENT_TEST_DISK_IO(rename_case_only)
+{
+	test_rename_case_only(current_working_directory(), disk_io);
+}
+
+TORRENT_TEST_DISK_IO(rename_to_hardlink)
+{
+	test_rename_to_hardlink(current_working_directory(), disk_io);
 }
 
 TORRENT_TEST(remove_pread_disk_io)
