@@ -140,7 +140,8 @@ namespace libtorrent::aux {
 		bool triggered_manually = false;
 
 #if TORRENT_USE_SSL
-		ssl::context* ssl_ctx = nullptr;
+		// shared, since event=stopped requests outlive their torrent
+		std::shared_ptr<ssl::context> ssl_ctx;
 #endif
 #if TORRENT_USE_I2P
 		i2p_connection* i2pconn = nullptr;

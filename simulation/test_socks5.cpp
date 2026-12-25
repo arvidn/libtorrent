@@ -31,6 +31,11 @@ using namespace lt;
 using socks_flags_t = lt::flags::bitfield_flag<std::uint64_t, struct socks_test_type_tag>;
 
 constexpr socks_flags_t proxy_hostname = 0_bit;
+// start the session with proxy_tracker_connections disabled, and enable it
+// once the listen sockets are open
+constexpr socks_flags_t enable_proxy_trackers = 1_bit;
+// use an HTTP proxy, which cannot carry UDP traffic
+constexpr socks_flags_t http_proxy = 2_bit;
 
 namespace {
 struct sim_config : sim::default_config
@@ -166,14 +171,17 @@ void test_udp_tracker(std::uint32_t const flags, socks_flags_t const sflags)
 	bool connected = false;
 	bool announced = false;
 	run_test(
-		[sflags](lt::session& ses)
-		{
-			set_proxy(ses, settings_pack::socks5);
+		[sflags](lt::session& ses) {
+			set_proxy(ses,
+				(sflags & http_proxy) ? settings_pack::http : settings_pack::socks5,
+				tx::proxy_peers,
+				!(sflags & enable_proxy_trackers));
 
 			// The socks server in libsimulator does not support forwarding UDP
 			// packets to hostnames (just IPv4 destinations)
 			settings_pack p;
 			p.set_bool(settings_pack::proxy_hostnames, bool(sflags & proxy_hostname));
+			p.set_bool(settings_pack::proxy_tracker_connections, true);
 			ses.apply_settings(p);
 
 			lt::add_torrent_params params;
@@ -189,9 +197,7 @@ void test_udp_tracker(std::uint32_t const flags, socks_flags_t const sflags)
 			if (lt::alert_cast<lt::tracker_announce_alert>(alert))
 				tracker_alert = true;
 		},
-		[&](sim::simulation& sim, lt::session&
-			, std::shared_ptr<lt::torrent_info const> ti)
-		{
+		[&](sim::simulation& sim, lt::session&, std::shared_ptr<lt::torrent_info const> ti) {
 			// listen on port 8080
 			udp_server tracker(sim, "2.2.2.2", 8080,
 			[&](char const* msg, int size)
@@ -241,13 +247,13 @@ void test_udp_tracker(std::uint32_t const flags, socks_flags_t const sflags)
 			});
 
 			sim.run();
-		}
-		, flags
-	);
+		},
+		flags);
 
 	TEST_CHECK(tracker_alert);
-	TEST_CHECK(connected);
-	TEST_CHECK(announced);
+	// if the proxy cannot carry UDP, the tracker must not be contacted at all
+	TEST_EQUAL(connected, !(sflags & http_proxy));
+	TEST_EQUAL(announced, !(sflags & http_proxy));
 }
 
 TORRENT_TEST(udp_tracker)
@@ -263,6 +269,16 @@ TORRENT_TEST(udp_tracker_empty_domainname)
 TORRENT_TEST(udp_tracker_hostname)
 {
 	test_udp_tracker(0, proxy_hostname);
+}
+
+// enabling proxy_tracker_connections in a running session must take effect on
+// the UDP sockets that are already open. If the announce would bypass the
+// proxy, the response would be dropped for not coming from the SOCKS5 relay
+TORRENT_TEST(udp_tracker_enable_proxy_trackers) { test_udp_tracker(0, enable_proxy_trackers); }
+
+TORRENT_TEST(udp_tracker_enable_proxy_trackers_http_proxy)
+{
+	test_udp_tracker(0, enable_proxy_trackers | http_proxy);
 }
 
 TORRENT_TEST(socks5_udp_retry)

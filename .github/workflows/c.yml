@@ -85,10 +85,10 @@ jobs:
         set PATH=%BOOST_ROOT%;%PATH%
 
         cd bindings\c
-        b2 address-model=64 release openssl-include="C:\Program Files\OpenSSL\include" openssl-lib="C:\Program Files\OpenSSL\lib"
+        b2 address-model=64 release warnings-as-errors=on openssl-include="C:\Program Files\OpenSSL\include" openssl-lib="C:\Program Files\OpenSSL\lib"
 
     - name: build
       if: runner.os != 'Windows'
       run: |
         cd bindings/c
-        b2
+        b2 warnings-as-errors=on

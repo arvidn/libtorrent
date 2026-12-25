@@ -29,6 +29,7 @@ see LICENSE file.
 #include "libtorrent/write_resume_data.hpp" // for write_torrent_file
 #include "libtorrent/add_torrent_params.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <fstream>
@@ -1463,4 +1464,43 @@ TORRENT_TEST(canonalize_tree_no_tail_padding)
 	TEST_EQUAL(new_files[5_file].filename, "test" SEPARATOR ".pad" SEPARATOR "1");
 	TEST_EQUAL(new_files[6_file].filename, "test/2/2-small");
 	TEST_EQUAL(total, 0x10000 - 1);
+}
+
+TORRENT_TEST(tracker_tiers)
+{
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("foobar", 12345);
+	lt::create_torrent t(std::move(files), 0x10000);
+	for (lt::piece_index_t i : t.piece_range())
+		t.set_hash(i, lt::sha1_hash::max());
+
+	t.add_tracker("http://c.com/announce"s, 1);
+	t.add_tracker("http://b.com/announce"s, 0);
+	t.add_tracker("http://e.com/announce"s, 1);
+	t.add_tracker("http://a.com/announce"s, 0);
+	t.add_tracker("http://d.com/announce"s, 1);
+	// duplicates are ignored, even if they specify a different tier
+	t.add_tracker("http://c.com/announce"s, 0);
+	t.add_tracker("http://b.com/announce"s, 0);
+	t.add_tracker(""s, 0);
+
+	lt::entry const e = t.generate();
+	TEST_EQUAL(e["announce"].string(), "http://b.com/announce"s);
+
+	// torrent_info shuffles each tier, so inspect the generated entry
+	std::vector<std::vector<std::string>> const expected = {
+		{"http://b.com/announce"s, "http://a.com/announce"s},
+		{"http://c.com/announce"s, "http://e.com/announce"s, "http://d.com/announce"s},
+	};
+	auto const& tiers = e["announce-list"].list();
+	TEST_EQUAL(tiers.size(), expected.size());
+	for (std::size_t i = 0; i < std::min(tiers.size(), expected.size()); ++i)
+	{
+		std::vector<std::string> urls;
+		for (auto const& u : tiers[i].list())
+			urls.push_back(u.string());
+		TEST_CHECK(urls == expected[i]);
+	}
+
+	TEST_CHECK(lt::bencode(e) == t.generate_buf());
 }

@@ -16,6 +16,8 @@ see LICENSE file.
 
 #include <string>
 #include <memory>
+#include <limits>
+#include <cstdint>
 
 #include "libtorrent/fwd.hpp"
 #include "libtorrent/units.hpp"
@@ -237,12 +239,40 @@ namespace file_open_mode {
 		// The contents of the `v2` span on entry are not read by the
 		// implementation; it is treated as output only. Callers may safely
 		// reuse the same buffer across pieces without clearing it.
+		//
+		// The hash returned must reflect the data of every ``async_write()``
+		// to the piece that was issued before the ``async_hash()`` call.
+		//
+		// libtorrent issues ``async_hash()`` at most once per piece between
+		// two fence operations on the storage. The fence operations are
+		// async_clear_piece(), async_check_files(), async_move_storage(),
+		// async_release_files(), async_stop_torrent(), async_rename_file(),
+		// async_delete_files() and async_set_file_priority(). Within that
+		// span, the calls for a piece are zero or more ``async_write()`` calls
+		// for its blocks, followed by one ``async_hash()``. No further
+		// ``async_write()`` or ``async_hash()`` is issued for that piece until
+		// the next fence, typically async_clear_piece() after the piece
+		// failed its hash check.
+		//
+		// The one exception is a piece hashed with no ``async_write()`` to it
+		// since the last fence, as when checking files that are already on
+		// disk. Once the handler of such an ``async_hash()`` has been called,
+		// the piece may be written and hashed again without an intervening
+		// fence. While it is outstanding, no other call is issued for the
+		// piece.
+		//
+		// A disk I/O implementation may rely on this.
 		virtual void async_hash(storage_index_t storage, piece_index_t piece, span<sha256_hash> v2
 			, disk_job_flags_t flags
 			, std::function<void(piece_index_t, sha1_hash const&, storage_error const&)> handler) = 0;
 
 		// computes the v2 hash (SHA-256) of a single block. The block at
 		// ``offset`` in piece ``piece``.
+		//
+		// .. note::
+		//   This function is deprecated. libtorrent never calls it, and
+		//   implementations do not need to support it. It is not covered by
+		//   the ``async_hash()`` contract above.
 		virtual void async_hash2(storage_index_t storage, piece_index_t piece, int offset, disk_job_flags_t flags
 			, std::function<void(piece_index_t, sha256_hash const&, storage_error const&)> handler) = 0;
 
@@ -410,11 +440,13 @@ namespace file_open_mode {
 
 		// release ownership of the storage, removing the torrent from
 		// the disk subsystem. After this call the holder is empty and
-		// ``operator bool()`` returns false.
+		// ``operator bool()`` returns false. The index it converts to no
+		// longer refers to any storage.
 		void reset()
 		{
 			if (m_disk_io) m_disk_io->remove_torrent(m_idx);
 			m_disk_io = nullptr;
+			m_idx = invalid_idx;
 		}
 
 		storage_holder(storage_holder const&) = delete;
@@ -425,6 +457,7 @@ namespace file_open_mode {
 			, m_idx(rhs.m_idx)
 		{
 			rhs.m_disk_io = nullptr;
+			rhs.m_idx = invalid_idx;
 		}
 
 		storage_holder& operator=(storage_holder&& rhs) noexcept
@@ -434,11 +467,15 @@ namespace file_open_mode {
 			m_disk_io = rhs.m_disk_io;
 			m_idx = rhs.m_idx;
 			rhs.m_disk_io = nullptr;
+			rhs.m_idx = invalid_idx;
 			return *this;
 		}
+
 	private:
+		static constexpr storage_index_t invalid_idx{std::numeric_limits<std::uint32_t>::max()};
+
 		disk_interface* m_disk_io = nullptr;
-		storage_index_t m_idx{0};
+		storage_index_t m_idx = invalid_idx;
 	};
 
 } // namespace libtorrent

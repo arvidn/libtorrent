@@ -240,6 +240,16 @@ exit:
 			&& std::get<2>(oa) == std::get<2>(ob);
 	}
 
+	bool url_has_unencoded_chars(string_view const url)
+	{
+		// RFC 3986 requires control characters and space to be percent-encoded;
+		// control chars also enable header/CRLF injection
+		return std::any_of(url.begin(), url.end(), [](char const c) {
+			auto const uc = static_cast<unsigned char>(c);
+			return uc <= 0x20 || uc == 0x7f;
+		});
+	}
+
 	bool is_valid_tracker_url(string_view const url)
 	{
 		if (url.empty())
@@ -247,13 +257,8 @@ exit:
 			return false;
 		}
 
-		// reject control characters and space. RFC 3986 requires both to be
-		// percent-encoded; control chars also enable header/CRLF injection
-		for (char const c : url)
-		{
-			auto const uc = static_cast<unsigned char>(c);
-			if (uc <= 0x20 || uc == 0x7f) return false;
-		}
+		if (url_has_unencoded_chars(url))
+			return false;
 
 		if (!string_begins_no_case("http://", url) && !string_begins_no_case("https://", url)
 #if TORRENT_USE_RTC

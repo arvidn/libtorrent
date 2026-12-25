@@ -124,7 +124,7 @@ namespace {
 		SET(proxy_username, "", &session_impl::update_proxy),
 		SET(proxy_password, "", &session_impl::update_proxy),
 		SET(i2p_hostname, "", &session_impl::update_i2p_bridge),
-		SET(peer_fingerprint, "-LT2120-", nullptr),
+		SET(peer_fingerprint, "-LT2130-", nullptr),
 		SET(dht_bootstrap_nodes, "dht.libtorrent.org:25401", &session_impl::update_dht_bootstrap_nodes),
 		SET(natpmp_gateway, "", nullptr),
 		SET(webtorrent_stun_server, "stun.l.google.com:19302", nullptr)
@@ -198,9 +198,9 @@ namespace {
 		SET(enable_dht, true, &session_impl::update_dht),
 		SET(prefer_rc4, false, nullptr),
 		SET(proxy_hostnames, true, nullptr),
-		SET(proxy_peer_connections, true, nullptr),
+		SET(proxy_peer_connections, true, &session_impl::update_proxy),
 		SET(auto_sequential, true, &session_impl::update_auto_sequential),
-		SET(proxy_tracker_connections, true, nullptr),
+		SET(proxy_tracker_connections, true, &session_impl::update_proxy),
 		SET(enable_ip_notifier, true, &session_impl::update_ip_notifier),
 		SET(dht_prefer_verified_node_ids, true, nullptr),
 		SET(dht_restrict_routing_ips, true, nullptr),
@@ -216,7 +216,7 @@ namespace {
 		SET(ssrf_mitigation, true, nullptr),
 		SET(allow_idna, false, nullptr),
 		SET(enable_set_file_valid_data, false, nullptr),
-		SET(socks5_udp_send_local_ep, false, nullptr),
+		SET(socks5_udp_send_local_ep, false, &session_impl::update_proxy),
 		SET(proxy_send_host_in_connect, false, nullptr),
 		SET(disk_disable_copy_on_write, false, nullptr),
 		SET(allow_multiple_connections_per_pid, false, nullptr),
@@ -226,7 +226,7 @@ namespace {
 	CONSTEXPR_SETTINGS
 	aux::array<int_setting_entry_t, settings_pack::num_int_settings> const int_settings
 	({{
-		SET(tracker_completion_timeout, 30, nullptr),
+		SET(tracker_completion_timeout, 10, nullptr),
 		SET(tracker_receive_timeout, 10, nullptr),
 		SET(stop_tracker_timeout, 5, nullptr),
 		SET(tracker_maximum_response_length, 1024*1024, nullptr),

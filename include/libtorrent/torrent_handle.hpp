@@ -260,21 +260,20 @@ namespace aux {
 		using reannounce_flags_t = libtorrent::reannounce_flags_t;
 #endif
 
-		// instruct libtorrent to overwrite any data that may already have been
-		// downloaded with the data of the new piece being added. Using this
-		// flag when adding a piece that is actively being downloaded from other
-		// peers may have some unexpected consequences, as blocks currently
-		// being downloaded from peers may not be replaced.
+		// This flag has no effect. Blocks that have already been downloaded,
+		// or are being written or hash checked, are never overwritten, since
+		// that would require synchronizing with the disk subsystem. Only the
+		// missing blocks of a piece are written. To replace data that failed
+		// the hash check, add the piece again once hash_failed_alert has been
+		// posted for it.
 		static inline constexpr add_piece_flags_t overwrite_existing = 0_bit;
 
 		// This function will write ``data`` to the storage as piece ``piece``,
 		// as if it had been downloaded from a peer.
 		//
-		// By default, data that's already been downloaded is not overwritten by
-		// this buffer. If you trust this data to be correct (and pass the piece
-		// hash check) you may pass the overwrite_existing flag. This will
-		// instruct libtorrent to overwrite any data that may already have been
-		// downloaded with this data.
+		// Only the blocks of the piece that have not been downloaded yet are
+		// written. Pieces we already have, and blocks already downloaded, are
+		// not written to.
 		//
 		// Since the data is written asynchronously, you may know that is passed
 		// or failed the hash check by waiting for piece_finished_alert or
@@ -601,7 +600,9 @@ namespace aux {
 		// a ``metadata_received_alert`` is generated. The function returns true
 		// if the metadata is successfully set on the torrent, and false
 		// otherwise. If the torrent already has metadata, this function will not
-		// affect the torrent, and false will be returned.
+		// affect the torrent, and false will be returned. If the buffer matches
+		// the info-hash but isn't valid metadata for the torrent, the torrent is
+		// put in an error state and paused.
 		bool set_metadata(span<char const> metadata) const;
 
 #if TORRENT_ABI_VERSION == 1
@@ -674,6 +675,10 @@ namespace aux {
 		// The `seed_mode` flag is special, it can only be cleared once the
 		// torrent has been added, and it can only be set as part of the
 		// add_torrent_params flags, when adding the torrent.
+		//
+		// The `disable_v1_hashes`, `allow_i2p_peers` and `allow_clearnet_peers`
+		// flags can only be set in add_torrent_params when adding the
+		// torrent. ``set_flags()`` and ``unset_flags()`` leave them unchanged.
 		torrent_flags_t flags() const;
 		void set_flags(torrent_flags_t flags, torrent_flags_t mask) const;
 		void set_flags(torrent_flags_t flags) const;

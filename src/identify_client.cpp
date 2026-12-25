@@ -147,7 +147,7 @@ namespace {
 
 	// only support BitTorrentSpecification
 	// must be ordered alphabetically
-	std::array<map_entry, 102> const name_map = {{{"7T", "aTorrent for android"},
+	std::array<map_entry, 103> const name_map = {{{"7T", "aTorrent for android"},
 		{"A", "ABC"},
 		{"AB", "AnyEvent BitTorrent"},
 		{"AG", "Ares"},
@@ -248,6 +248,7 @@ namespace {
 		{"lt", "rTorrent"},
 		{"pX", "pHoeniX"},
 		{"qB", "qBittorrent"},
+		{"sP", "spill"},
 		{"st", "SharkTorrent"}}};
 
 	struct generic_map_entry

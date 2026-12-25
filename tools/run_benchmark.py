@@ -1096,7 +1096,8 @@ def run_test(
                     "ERROR: 'perf' is not installed.\n"
                     "  Debian/Ubuntu: sudo apt install"
                     " linux-tools-$(uname -r) linux-tools-generic\n"
-                    "  Fedora/RHEL:   sudo dnf install perf"
+                    "  Fedora/RHEL:   sudo dnf install perf\n"
+                    "  SLES/openSUSE: sudo zypper install perf"
                 )
             # if perf can't open the events (typically due to
             # kernel.perf_event_paranoid or ptrace_scope) it exits within a

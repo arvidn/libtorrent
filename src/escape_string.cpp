@@ -348,6 +348,11 @@ namespace {
 
 	bool is_valid_i2p_destination(string_view const dest)
 	{
+		// the certificate length allows destinations of almost 64 kiB, but we
+		// couldn't connect to one larger than this
+		if (dest.size() > aux::max_i2p_destination_len)
+			return false;
+
 		try
 		{
 			return valid_i2p_destination(base64decode_i2p(dest));
@@ -417,6 +422,21 @@ namespace {
 			// i2p does not use padding
 		}
 		return ret;
+	}
+
+	std::optional<sha256_hash> parse_b32_i2p(string_view const hostname)
+	{
+		string_view const suffix = ".b32.i2p"_sv;
+		// 256 bits encode to 52 base32 characters. Longer names under .b32.i2p
+		// are encrypted leasesets, which don't encode the destination hash
+		if (hostname.size() != 52 + suffix.size())
+			return std::nullopt;
+		if (!aux::string_equal_no_case(hostname.substr(52), suffix))
+			return std::nullopt;
+		std::string const decoded = base32decode(hostname.substr(0, 52));
+		if (decoded.size() != std::size_t(sha256_hash::size()))
+			return std::nullopt;
+		return sha256_hash(decoded);
 	}
 #endif // TORRENT_USE_I2P
 

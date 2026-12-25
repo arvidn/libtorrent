@@ -20,16 +20,24 @@ see LICENSE file.
 #include "simulator/simulator.hpp"
 #include "simulator/utils.hpp"
 #include "libtorrent/load_torrent.hpp"
+#include "libtorrent/alert_types.hpp"
+#include "libtorrent/read_resume_data.hpp"
+#include "libtorrent/write_resume_data.hpp"
 
 #include "test.hpp"
 #include "settings.hpp"
 #include "setup_transfer.hpp" // for create_random_files
 #include "create_torrent.hpp"
+#include "disk_io.hpp"
 #include "utils.hpp"
 #include "test_utils.hpp"
 
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <memory>
+#include <set>
+#include <vector>
 
 template <typename Setup, typename Test>
 void run_test(Setup const& setup, Test const& test)
@@ -272,3 +280,216 @@ TORRENT_TEST(checking)
 		});
 }
 
+
+namespace {
+
+using check_step = std::function<void(lt::torrent_handle const&)>;
+
+// the session is shut down after the last step
+void run_check_test(test_disk const& disk,
+	std::vector<std::pair<lt::time_duration, check_step>> const& steps,
+	std::function<void(lt::torrent_handle const&, lt::alert const*)> const& on_alert = {})
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context ios{sim, lt::make_address_v4("50.0.0.1")};
+	lt::session_proxy zombie;
+
+	lt::session_params params;
+	params.settings = settings();
+	params.disk_io_constructor = disk;
+	auto ses = std::make_shared<lt::session>(params, ios);
+
+	lt::add_torrent_params atp =
+		::create_test_torrent(lt::default_block_size, 40, lt::create_torrent::v1_only);
+	atp.save_path = ".";
+	atp.flags &= ~lt::torrent_flags::paused;
+	atp.flags &= ~lt::torrent_flags::auto_managed;
+
+	lt::torrent_handle h;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		if (auto const* ta = lt::alert_cast<lt::add_torrent_alert>(a))
+			h = ta->handle;
+		if (on_alert)
+			on_alert(h, a);
+	});
+
+	ses->async_add_torrent(atp);
+
+	std::vector<std::unique_ptr<sim::timer>> timers;
+	for (auto const& s : steps)
+	{
+		bool const last = &s == &steps.back();
+		timers.push_back(
+			std::make_unique<sim::timer>(sim, s.first, [&, last](boost::system::error_code const&) {
+				s.second(h);
+				if (!last)
+					return;
+				zombie = ses->abort();
+				ses.reset();
+			}));
+	}
+
+	sim.run();
+}
+
+} // anonymous namespace
+
+// a fatal disk error abandons the check while hash jobs are still in flight.
+// Resuming the torrent must not start a new check until those complete, since
+// their completions could be taken for the new check's
+TORRENT_TEST(fatal_error_restart_waits_for_hash_jobs)
+{
+	using namespace std::chrono_literals;
+	run_check_test(test_disk()
+					   .set_seed()
+					   .set_hash_error(lt::piece_index_t{5})
+					   .set_slow_hash(lt::piece_index_t{7}, 5s),
+		{
+			{1s,
+				[](lt::torrent_handle const& h) {
+					lt::torrent_status const st = h.status();
+					TEST_CHECK(st.errc);
+					TEST_EQUAL(st.state, lt::torrent_status::checking_files);
+					h.clear_error();
+					h.resume();
+				}},
+			{2s,
+				[](lt::torrent_handle const& h) {
+					// waiting for the hash job of piece 7
+					lt::torrent_status const st = h.status();
+					TEST_CHECK(!st.errc);
+					TEST_EQUAL(st.state, lt::torrent_status::checking_files);
+					TEST_EQUAL(st.progress_ppm, 0);
+				}},
+			// piece 7 is slow in the new check too
+			{20s,
+				[](lt::torrent_handle const& h) {
+					lt::torrent_status const st = h.status();
+					TEST_CHECK(!st.errc);
+					TEST_CHECK(st.is_seeding);
+					TEST_EQUAL(st.num_pieces, h.torrent_file()->num_pieces());
+				}},
+		});
+}
+
+namespace {
+
+// checks a seeded torrent, saving resume data when the check starts and every
+// time a piece passes. Returns each one as it reads back after being written
+std::vector<lt::add_torrent_params> checkpoints_while_checking(test_disk const& disk)
+{
+	using namespace std::chrono_literals;
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context ios{sim, lt::make_address_v4("50.0.0.1")};
+	lt::session_proxy zombie;
+
+	lt::session_params params;
+	params.settings = settings();
+	params.disk_io_constructor = disk;
+	auto ses = std::make_shared<lt::session>(params, ios);
+
+	lt::add_torrent_params atp =
+		::create_test_torrent(lt::default_block_size, 40, lt::create_torrent::v1_only);
+	atp.save_path = ".";
+	atp.flags &= ~lt::torrent_flags::paused;
+	atp.flags &= ~lt::torrent_flags::auto_managed;
+
+	std::vector<lt::add_torrent_params> checkpoints;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		if (auto const* rd = lt::alert_cast<lt::save_resume_data_alert>(a))
+			checkpoints.push_back(lt::read_resume_data(lt::write_resume_data_buf(rd->params)));
+
+		auto const* sc = lt::alert_cast<lt::state_changed_alert>(a);
+		if (!lt::alert_cast<lt::piece_finished_alert>(a)
+			&& (sc == nullptr || sc->state != lt::torrent_status::checking_files))
+			return;
+		static_cast<lt::torrent_alert const*>(a)->handle.save_resume_data(
+			lt::torrent_handle::save_info_dict);
+	});
+
+	ses->async_add_torrent(atp);
+
+	sim::timer t(sim, 10s, [&](boost::system::error_code const&) {
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+	return checkpoints;
+}
+
+// adds the torrent from resume data and lets the check complete
+lt::torrent_status resume_check(test_disk const& disk, lt::add_torrent_params atp)
+{
+	using namespace std::chrono_literals;
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context ios{sim, lt::make_address_v4("50.0.0.1")};
+	lt::session_proxy zombie;
+
+	lt::session_params params;
+	params.settings = settings();
+	params.disk_io_constructor = disk;
+	auto ses = std::make_shared<lt::session>(params, ios);
+
+	atp.save_path = ".";
+	atp.flags &= ~lt::torrent_flags::paused;
+	atp.flags &= ~lt::torrent_flags::auto_managed;
+
+	lt::torrent_handle h;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		if (auto const* ta = lt::alert_cast<lt::add_torrent_alert>(a))
+			h = ta->handle;
+	});
+
+	ses->async_add_torrent(std::move(atp));
+
+	lt::torrent_status st;
+	sim::timer t(sim, 10s, [&](boost::system::error_code const&) {
+		st = h.status();
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+	return st;
+}
+
+} // anonymous namespace
+
+// resume data saved at every point of a check, when the torrent is added back
+// from it, must complete the check without skipping or redoing any piece. Piece
+// 10 is hashed last, so the saved check can't get past it
+TORRENT_TEST(resume_check)
+{
+	using namespace std::chrono_literals;
+	test_disk const disk = test_disk().set_seed().set_slow_hash(lt::piece_index_t{10}, 5s);
+	std::set<int> sizes;
+	int num_empty = 0;
+	for (auto& atp : checkpoints_while_checking(disk))
+	{
+		int const num_pieces = atp.ti->num_pieces();
+		// a complete bitfield reads back padded to whole bytes
+		int const saved = std::min(atp.have_pieces.size(), num_pieces);
+		std::printf("resuming from %d pieces\n", saved);
+		sizes.insert(saved);
+		if (saved == 0)
+			++num_empty;
+		// a seed has every piece the saved check got to, so an unset bit means
+		// the bitfield claims a piece that wasn't checked
+		TEST_EQUAL(atp.have_pieces.count(), saved);
+
+		auto const hash_jobs = std::make_shared<int>(0);
+		lt::torrent_status const st = resume_check(disk.count_hash_jobs(hash_jobs), std::move(atp));
+		TEST_CHECK(st.is_seeding);
+		TEST_EQUAL(st.num_pieces, num_pieces);
+		// the check resumes where the saved one left off
+		TEST_EQUAL(*hash_jobs, num_pieces - saved);
+	}
+	TEST_CHECK((sizes == std::set<int>{0, 8, 41}));
+	// saved as the check starts and after each of the first 7 pieces, none of
+	// which fill a byte of the bitfield
+	TEST_CHECK(num_empty >= 8);
+}

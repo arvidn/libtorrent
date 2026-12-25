@@ -16,6 +16,8 @@ see LICENSE file.
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 
+#include <cstdlib> // for abort
+
 #ifdef TORRENT_PRODUCTION_ASSERTS
 #include <atomic>
 #endif
@@ -31,7 +33,6 @@ see LICENSE file.
 
 #include <string>
 #include <cstring>
-#include <cstdlib>
 #include <cstdarg>
 #include <cstdio> // for snprintf
 #include <cinttypes> // for PRId64 et.al.
@@ -167,6 +168,12 @@ TORRENT_EXPORT void print_backtrace(char* out, int len, int max_depth, void*)
 
 namespace libtorrent {
 
+// GCC treats RtlCaptureContext() like setjmp(), but nothing ever resumes this
+// frame through the captured context
+#if defined __GNUC__ && !defined __clang__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wclobbered"
+#endif
 TORRENT_EXPORT void print_backtrace(char* out, int len, int max_depth
 	, void* ctx)
 {
@@ -301,6 +308,9 @@ TORRENT_EXPORT void print_backtrace(char* out, int len, int max_depth
 		if (i == max_depth && max_depth > 0) break;
 	}
 }
+#if defined __GNUC__ && !defined __clang__
+#pragma GCC diagnostic pop
+#endif
 }
 
 #else
@@ -431,11 +441,14 @@ TORRENT_EXPORT void assert_fail(char const* expr, int line
 
 // these are just here to make it possible for a client that built with debug
 // enable to be able to link against a release build (just possible, not
-// necessarily supported)
+// necessarily supported). Such a client may have declared assert_fail()
+// [[noreturn]], so it must not return.
 TORRENT_FORMAT(1,2)
 TORRENT_EXPORT void assert_print(char const*, ...) {}
-TORRENT_EXPORT void assert_fail(char const*, int, char const*
-	, char const*, char const*, int) {}
+TORRENT_EXPORT void assert_fail(char const*, int, char const*, char const*, char const*, int)
+{
+	std::abort();
+}
 
 #endif
 

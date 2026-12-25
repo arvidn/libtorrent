@@ -25,6 +25,8 @@ see LICENSE file.
 #include "libtorrent/aux_/file.hpp"
 #include "libtorrent/alert_types.hpp"
 #include "libtorrent/load_torrent.hpp"
+#include "libtorrent/hasher.hpp"
+#include "libtorrent/aux_/merkle.hpp"
 #include "setup_transfer.hpp"
 #include "test_utils.hpp"
 
@@ -1151,6 +1153,73 @@ TORRENT_TEST(merkle_trees)
 	}
 }
 
+// resume data written by older versions may contain the full block layer
+// of the merkle trees. It should be loaded, but not written back
+TORRENT_TEST(merkle_trees_block_layer_truncated)
+{
+	lt::add_torrent_params p = generate_torrent(true, true);
+	p.save_path = ".";
+	auto const& fs = p.ti->layout();
+
+	// the test files are all zeros
+	std::vector<char> const zeros(default_block_size);
+	sha256_hash const block_hash = hasher256(zeros).final();
+
+	p.merkle_trees.clear();
+	p.merkle_tree_mask.clear();
+	p.verified_leaf_hashes.clear();
+	for (file_index_t const f : fs.file_range())
+	{
+		int const num_blocks = fs.file_num_blocks(f);
+		int const num_leafs = merkle_num_leafs(num_blocks);
+		int const first_leaf = merkle_first_leaf(num_leafs);
+		bitfield mask(merkle_num_nodes(num_leafs));
+		for (int i = first_leaf; i < first_leaf + num_blocks; ++i)
+			mask.set_bit(i);
+		p.merkle_trees.emplace_back(std::size_t(num_blocks), block_hash);
+		p.merkle_tree_mask.push_back(std::move(mask));
+		p.verified_leaf_hashes.emplace_back(num_blocks, true);
+	}
+	p.have_pieces.resize(p.ti->num_pieces(), true);
+
+	lt::session ses(settings());
+	auto const h = ses.add_torrent(p);
+	wait_for_alert(ses, torrent_checked_alert::alert_type, "merkle_trees_block_layer_truncated");
+	TEST_CHECK(h.status().is_seeding);
+
+	auto const check_resume = [&] {
+		h.save_resume_data();
+		auto const* a = alert_cast<save_resume_data_alert>(wait_for_alert(
+			ses, save_resume_data_alert::alert_type, "merkle_trees_block_layer_truncated"));
+		TEST_CHECK(a);
+		if (a == nullptr)
+			return;
+
+		auto const pl = h.piece_layers();
+		TEST_EQUAL(a->params.verified_leaf_hashes.end_index(), fs.end_file());
+		for (file_index_t const f : fs.file_range())
+		{
+			TEST_CHECK(a->params.verified_leaf_hashes[f].empty());
+			auto const& m = a->params.merkle_tree_mask[f];
+			int const first_leaf = merkle_first_leaf(merkle_num_leafs(fs.file_num_blocks(f)));
+			TEST_CHECK(std::none_of(
+				m.begin() + std::min(first_leaf, m.size()), m.end(), [](bool b) { return b; }));
+
+			lt::aux::merkle_tree tree(fs.file_num_blocks(f), fs.blocks_per_piece(), fs.root_ptr(f));
+			tree.load_sparse_tree(a->params.merkle_trees[f], m, a->params.verified_leaf_hashes[f]);
+			TEST_CHECK(tree.get_piece_layer() == pl[std::size_t(int(f))]);
+		}
+	};
+	check_resume();
+
+	// the blocks are verified against the piece layer on a re-check
+	h.force_recheck();
+	wait_for_alert(ses, torrent_checked_alert::alert_type, "merkle_trees_block_layer_truncated");
+	TEST_CHECK(h.status().is_seeding);
+	TEST_EQUAL(h.status().num_pieces, p.ti->num_pieces());
+	check_resume();
+}
+
 TORRENT_TEST(resume_info_dict)
 {
 	// make sure the "info" dictionary is picked up correctly from the
@@ -1827,6 +1896,59 @@ TORRENT_TEST(unfinished_pieces_all_finished)
 	});
 }
 
+TORRENT_TEST(unfinished_pieces_resume_check)
+{
+	// resume data saved in the middle of a check, with complete unfinished
+	// pieces past the point the check got to. The resumed check hashes those
+	// pieces, so they must not also be verified individually, which would
+	// issue two hash jobs for the same piece
+	test_unfinished_pieces([](torrent_info const& ti, add_torrent_params& atp) {
+		atp.have_pieces.resize(1);
+		int const blocks_per_piece = ti.piece_length() / 0x4000;
+		for (piece_index_t p = 1_piece; p < ti.end_piece(); ++p)
+			atp.unfinished_pieces[p].resize(blocks_per_piece, true);
+	});
+}
+
+TORRENT_TEST(unfinished_pieces_resume_check_partial)
+{
+	// resume data saved in the middle of a check, with a partial unfinished
+	// piece past the point the check got to. The check fails that piece, but
+	// its finished blocks must survive
+	add_torrent_params p = generate_torrent(true, false);
+	p.save_path = ".";
+	p.flags &= ~torrent_flags::paused;
+	p.flags &= ~torrent_flags::auto_managed;
+	p.have_pieces.resize(1, false);
+	int const blocks_per_piece = p.ti->piece_length() / 0x4000;
+	TEST_CHECK(blocks_per_piece > 3);
+	bitfield partial(blocks_per_piece, false);
+	partial.set_bit(0);
+	partial.set_bit(2);
+	p.unfinished_pieces[2_piece] = partial;
+
+	lt::session ses(settings());
+	torrent_handle h = ses.add_torrent(p);
+	TEST_CHECK(wait_for_alert(ses, torrent_checked_alert::alert_type, "ses"));
+
+	h.save_resume_data();
+	auto const* rs = alert_cast<save_resume_data_alert>(
+		wait_for_alert(ses, save_resume_data_alert::alert_type, "ses"));
+	TEST_CHECK(rs != nullptr);
+	if (rs == nullptr)
+		return;
+
+	auto const& up = rs->params.unfinished_pieces;
+	TEST_EQUAL(up.size(), 1);
+	auto const it = up.find(2_piece);
+	TEST_CHECK(it != up.end());
+	if (it == up.end())
+		return;
+	TEST_EQUAL(it->second.count(), 2);
+	TEST_CHECK(it->second.get_bit(0));
+	TEST_CHECK(it->second.get_bit(2));
+}
+
 #if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
 // this test relies on (and tests) the disk I/O being asynchronous. Since the
 // posix_disk_io isn't, this test won't pass
@@ -1896,3 +2018,67 @@ TORRENT_TEST(removed)
 	alert const* a = wait_for_alert(ses, save_resume_data_failed_alert::alert_type);
 	TEST_CHECK(a != nullptr);
 }
+
+#if TORRENT_ABI_VERSION == 1
+namespace {
+// adds a torrent through the deprecated add_torrent_params::resume_data
+// field, with resume data saved from a torrent with resume_flags
+torrent_flags_t legacy_resume_flags(
+	torrent_flags_t const resume_flags, torrent_flags_t const atp_flags)
+{
+	lt::session ses(settings());
+	add_torrent_params saved = generate_torrent();
+	saved.info_hashes = saved.ti->info_hashes();
+	saved.save_path = ".";
+	saved.flags = resume_flags;
+
+	add_torrent_params p;
+	p.ti = saved.ti;
+	p.save_path = ".";
+	p.flags = atp_flags;
+	p.resume_data = write_resume_data_buf(saved);
+	return ses.add_torrent(std::move(p)).flags();
+}
+
+torrent_flags_t const network_flags =
+	torrent_flags::allow_i2p_peers | torrent_flags::allow_clearnet_peers;
+} // anonymous namespace
+
+TORRENT_TEST(legacy_resume_network_flags)
+{
+	// resume data wins
+	TEST_CHECK((legacy_resume_flags(torrent_flags::allow_i2p_peers, {}) & network_flags)
+		== torrent_flags::allow_i2p_peers);
+	TEST_CHECK(
+		(legacy_resume_flags(torrent_flags::allow_i2p_peers, torrent_flags::allow_clearnet_peers)
+			& network_flags)
+		== torrent_flags::allow_i2p_peers);
+	TEST_CHECK((legacy_resume_flags(network_flags, {}) & network_flags) == network_flags);
+}
+
+TORRENT_TEST(legacy_resume_network_flags_automatic)
+{
+	// resume data in automatic mode keeps the caller's policy
+	TEST_CHECK((legacy_resume_flags({}, torrent_flags::allow_i2p_peers) & network_flags)
+		== torrent_flags::allow_i2p_peers);
+	TEST_CHECK((legacy_resume_flags({}, {}) & network_flags) == torrent_flags_t{});
+}
+
+TORRENT_TEST(legacy_resume_network_flags_override)
+{
+	TEST_CHECK((legacy_resume_flags(torrent_flags::allow_clearnet_peers,
+					torrent_flags::allow_i2p_peers | add_torrent_params::flag_override_resume_data)
+				   & network_flags)
+		== torrent_flags::allow_i2p_peers);
+}
+
+#if TORRENT_USE_I2P
+TORRENT_TEST(legacy_resume_i2p_torrent)
+{
+	TEST_CHECK(legacy_resume_flags(torrent_flags::i2p_torrent, {}) & torrent_flags::i2p_torrent);
+	TEST_CHECK(legacy_resume_flags(
+				   torrent_flags::i2p_torrent, add_torrent_params::flag_override_resume_data)
+		& torrent_flags::i2p_torrent);
+}
+#endif
+#endif

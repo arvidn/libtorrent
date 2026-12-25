@@ -25,6 +25,7 @@ see LICENSE file.
 #include "libtorrent/error_code.hpp"
 #include "libtorrent/aux_/disk_job.hpp"
 #include "libtorrent/aux_/disk_io_thread_pool.hpp"
+#include "libtorrent/string_view.hpp"
 
 namespace libtorrent::aux {
 
@@ -79,31 +80,46 @@ namespace libtorrent::aux {
 		, storage_error& ec);
 
 	// given the save_path, stat all files on file_storage until one exists. If a
-	// file exists, return true, otherwise return false.
-	TORRENT_EXTRA_EXPORT bool has_any_file(
-		filenames const& fs
-		, std::string const& save_path
-		, stat_cache& cache
-		, storage_error& ec);
+	// file or the part file (part_file_path) exists, return true, otherwise
+	// return false. Pad files are ignored. A file that can't be stat'ed does not
+	// end the search. The first such error is reported in ec, if no file was
+	// found.
+	TORRENT_EXTRA_EXPORT bool has_any_file(filenames const& fs,
+		std::string const& save_path,
+		std::string const& part_file_path,
+		stat_cache& cache,
+		storage_error& ec);
 
 	TORRENT_EXTRA_EXPORT int read_zeroes(span<char> bufs);
 
 	TORRENT_EXTRA_EXPORT int hash_zeroes(hasher& ph, std::int64_t size);
 
-	TORRENT_EXTRA_EXPORT void initialize_storage(
-		filenames const& fs
-		, std::string const& save_path
-		, stat_cache& sc
-		, aux::vector<download_priority_t, file_index_t> const& file_priority
-		, std::function<void(file_index_t, storage_error&)> create_file
-		, std::function<void(std::string const&, std::string const&, storage_error&)> create_link
-		, std::function<void(file_index_t, std::int64_t)> oversized_file
-		, storage_error& ec);
+	TORRENT_EXTRA_EXPORT void initialize_storage(filenames const& fs,
+		std::string const& save_path,
+		stat_cache& sc,
+		aux::vector<download_priority_t, file_index_t> const& file_priority,
+		std::function<void(file_index_t, storage_error&)> create_empty,
+		std::function<void(file_index_t, std::int64_t)> oversized_file,
+		storage_error& ec);
+
+	// creates the symlink or empty file for a zero-sized entry, unless
+	// something already exists at its path
+	TORRENT_EXTRA_EXPORT void create_empty_entry(filenames const& fs,
+		file_index_t file_index,
+		std::string const& save_path,
+		storage_error& ec);
 
 	TORRENT_EXTRA_EXPORT void create_symlink(
 		std::string const& target
 		, std::string const& link
 		, storage_error& ec);
+
+#if TORRENT_HAS_SYMLINK
+	// each leading ".." of target steps out of one directory of the link's
+	// path. The target only resolves as intended if none of those directories
+	// is a symlink on disk
+	TORRENT_EXTRA_EXPORT bool target_traverses_symlink(string_view target, string_view link);
+#endif
 
 	TORRENT_EXTRA_EXPORT void move_file(
 		std::string const& f, std::string const& newf, storage_error& se);

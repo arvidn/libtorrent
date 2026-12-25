@@ -87,7 +87,18 @@ posix_storage::~posix_storage()
 			download_priority_t new_prio = prio[i];
 			if (old_prio == dont_download && new_prio != dont_download)
 			{
-				if (m_part_file && use_partfile(i))
+				if (fs.file_size(i) == 0)
+				{
+					// initialize_storage() skipped this file while it had
+					// priority 0
+					aux::create_empty_entry(fs, i, m_save_path, ec);
+					if (ec)
+					{
+						prio = m_file_priority;
+						return;
+					}
+				}
+				else if (m_part_file && use_partfile(i))
 				{
 					m_part_file->export_file([this, i, &ec](std::int64_t file_offset, span<char> buf)
 					{
@@ -272,32 +283,13 @@ posix_storage::~posix_storage()
 	bool posix_storage::has_any_file(storage_error& error)
 	{
 		m_stat_cache.reserve(files().num_files());
-
-		if (aux::has_any_file(names(), m_save_path, m_stat_cache, error))
-			return true;
-
-		if (error)
-			return false;
-
-		file_status s;
-		stat_file(combine_path(m_part_file_dir.empty() ? m_save_path
-													   : combine_path(m_save_path, m_part_file_dir),
-					  m_part_file_name),
-			&s,
-			error.ec);
-		if (!error)
-			return true;
-
-		// the part file not existing is expected
-		if (error.ec == boost::system::errc::no_such_file_or_directory)
-			error.ec.clear();
-
-		if (error)
-		{
-			error.file(torrent_status::error_file_partfile);
-			error.operation = operation_t::file_stat;
-		}
-		return false;
+		return aux::has_any_file(names(),
+			m_save_path,
+			combine_path(
+				m_part_file_dir.empty() ? m_save_path : combine_path(m_save_path, m_part_file_dir),
+				m_part_file_name),
+			m_stat_cache,
+			error);
 	}
 
 	bool posix_storage::verify_resume_data(add_torrent_params const& rd
@@ -409,12 +401,16 @@ posix_storage::~posix_storage()
 			}
 		}
 
-		aux::initialize_storage(fs, m_save_path, m_stat_cache, m_file_priority
-			, [this](file_index_t const file_index, storage_error& e)
-			{ open_file(file_index, aux::open_mode::write, 0, e); }
-			, aux::create_symlink
-			, [&ret](file_index_t, std::int64_t) { ret |= disk_status::oversized_file; }
-			, ec);
+		aux::initialize_storage(
+			fs,
+			m_save_path,
+			m_stat_cache,
+			m_file_priority,
+			[&fs, this](file_index_t const file_index, storage_error& e) {
+				aux::create_empty_entry(fs, file_index, m_save_path, e);
+			},
+			[&ret](file_index_t, std::int64_t) { ret |= disk_status::oversized_file; },
+			ec);
 		return ret;
 	}
 
@@ -431,11 +427,11 @@ posix_storage::~posix_storage()
 #endif
 
 #ifdef TORRENT_WINDOWS
-		FILE* f = ::_wfopen(convert_to_native_path_string(fn).c_str(), mode_str);
+		file_pointer f(::_wfopen(convert_to_native_path_string(fn).c_str(), mode_str));
 #else
-		FILE* f = std::fopen(fn.c_str(), mode_str);
+		file_pointer f(std::fopen(fn.c_str(), mode_str));
 #endif
-		if (f == nullptr)
+		if (!f)
 		{
 			ec.ec.assign(errno, generic_category());
 
@@ -469,11 +465,11 @@ posix_storage::~posix_storage()
 				// reading and writing, but doesn't create the file. "w+" creates
 				// the file and truncates it
 #ifdef TORRENT_WINDOWS
-				f = ::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+");
+				f = file_pointer(::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+"));
 #else
-				f = std::fopen(fn.c_str(), "wb+");
+				f = file_pointer(std::fopen(fn.c_str(), "wb+"));
 #endif
-				if (f == nullptr)
+				if (!f)
 				{
 					ec.ec.assign(errno, generic_category());
 					ec.file(idx);
@@ -491,7 +487,7 @@ posix_storage::~posix_storage()
 
 		if (offset != 0)
 		{
-			if (portable_fseeko(f, offset, SEEK_SET) != 0)
+			if (portable_fseeko(f.file(), offset, SEEK_SET) != 0)
 			{
 				ec.ec.assign(errno, generic_category());
 				ec.file(idx);
@@ -500,7 +496,7 @@ posix_storage::~posix_storage()
 			}
 		}
 
-		return file_pointer{f};
+		return f;
 	}
 
 	bool posix_storage::use_partfile(file_index_t const index) const

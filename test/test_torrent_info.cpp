@@ -27,10 +27,12 @@ see LICENSE file.
 #include "libtorrent/aux_/piece_picker.hpp"
 #include "libtorrent/hex.hpp" // to_hex
 #include "libtorrent/hasher.hpp"
+#include "libtorrent/aux_/merkle.hpp"
 #include "libtorrent/write_resume_data.hpp" // write_torrent_file
 #include "libtorrent/session.hpp"
 #include "libtorrent/alert_types.hpp"
 
+#include <array>
 #include <iostream>
 
 using namespace lt;
@@ -1403,6 +1405,26 @@ void sanity_check(std::shared_ptr<torrent_info const> const& ti)
 }
 }
 
+TORRENT_TEST(symlink_hop_limit)
+{
+	// a chain of 12 symlinks, each one's target using the next as a
+	// directory hop, landing on a real 11-level-deep directory tower.
+	// Hops needed to fully resolve symlink i (0-indexed, root = 0) is
+	// (11 - i); with limit of 8, index 3 (needs exactly 8 hops) resolves for
+	// real, index 2 (needs 9) doesn't and is left self-pointing instead
+	std::string const root_dir = parent_path(current_working_directory());
+	std::string const filename =
+		combine_path(combine_path(root_dir, "test_torrents"), "symlink_hop_limit.torrent");
+
+	auto atp = load_torrent_file(filename);
+	TEST_EQUAL(atp.ti->num_files(), 14);
+	TEST_EQUAL(
+		atp.ti->layout().symlink(file_index_t{4}) != atp.ti->layout().file_path(file_index_t{4}),
+		true);
+	TEST_EQUAL(
+		atp.ti->layout().symlink(file_index_t{3}), atp.ti->layout().file_path(file_index_t{3}));
+}
+
 TORRENT_TEST(parse_torrents)
 {
 	// test torrent parsing
@@ -1778,6 +1800,42 @@ TORRENT_TEST(resolve_duplicates)
 		test_resolve_duplicates(t);
 }
 
+// every file that has to be renamed counts against max_duplicate_filenames,
+// also when the first name we try is free
+TORRENT_TEST(resolve_duplicates_limit)
+{
+	std::vector<lt::create_file_entry> fs;
+	for (auto const name : {"test/a", "test/A", "test/b", "test/B", "test/c", "test/C"})
+	{
+		fs.emplace_back(name, 0x4000);
+	}
+
+	lt::create_torrent t(std::move(fs), 0x4000, create_torrent::v1_only);
+
+	for (auto const i : t.piece_range())
+		t.set_hash(i, sha1_hash::max());
+
+	std::vector<char> const buf = t.generate_buf();
+
+	{
+		error_code ec;
+		load_torrent_limits cfg;
+		cfg.max_duplicate_filenames = 3;
+		auto const atp = load_torrent_buffer(buf, ec, cfg);
+		TEST_CHECK(!ec);
+		TEST_CHECK(atp.ti);
+		TEST_EQUAL(atp.renamed_files.size(), 3);
+	}
+
+	{
+		error_code ec;
+		load_torrent_limits cfg;
+		cfg.max_duplicate_filenames = 2;
+		load_torrent_buffer(buf, ec, cfg);
+		TEST_EQUAL(ec, errors::too_many_duplicate_filenames);
+	}
+}
+
 namespace {
 
 	// a small number of test_torrents entries validate fields that live
@@ -1885,6 +1943,121 @@ TORRENT_TEST(empty_file2)
 	catch (system_error const& e)
 	{
 		std::printf("Expected error: %s\n", e.code().message().c_str());
+	}
+}
+
+namespace {
+entry::list_type deep_path(int const depth)
+{
+	entry::list_type path;
+	for (int i = 0; i < depth; ++i)
+		path.emplace_back("d");
+	path.emplace_back("file");
+	return path;
+}
+
+error_code load_torrent(entry const& info)
+{
+	entry torrent;
+	torrent["info"] = info;
+	std::vector<char> const buf = bencode(torrent);
+
+	error_code ec;
+	load_torrent_buffer(buf, ec, load_torrent_limits{});
+	return ec;
+}
+
+entry v1_info(char const* name_key, entry::list_type files)
+{
+	entry info;
+	info[name_key] = "test";
+	info["piece length"] = 16384;
+	info["pieces"] = std::string(20, '\0');
+	info["files"] = std::move(files);
+	return info;
+}
+
+error_code load_v1_with_path_depth(char const* name_key, char const* path_key, int const depth)
+{
+	entry file;
+	file["length"] = 1;
+	file[path_key] = deep_path(depth);
+	return load_torrent(v1_info(name_key, {file}));
+}
+
+error_code load_v1_with_symlink_depth(char const* name_key, int const depth)
+{
+	entry file;
+	file["length"] = 1;
+	file["path"] = entry::list_type{entry("file")};
+
+	entry link;
+	link["length"] = 0;
+	link["attr"] = "l";
+	link["path"] = entry::list_type{entry("link")};
+	link["symlink path"] = deep_path(depth);
+	return load_torrent(v1_info(name_key, {file, link}));
+}
+
+error_code load_v2_with_symlink_depth(char const* name_key, int const depth)
+{
+	entry info;
+	info[name_key] = "test";
+	info["piece length"] = 16384;
+	info["meta version"] = 2;
+	auto& file = info["file tree"]["file"][""];
+	file["length"] = 1;
+	file["pieces root"] = std::string(32, '\x01');
+	auto& link = info["file tree"]["link"][""];
+	link["length"] = 0;
+	link["attr"] = "l";
+	link["symlink path"] = deep_path(depth);
+	return load_torrent(info);
+}
+
+std::array<char const*, 2> const name_keys{{"name", "name.utf-8"}};
+}
+
+TORRENT_TEST(v1_directory_depth)
+{
+	for (char const* name_key : name_keys)
+	{
+		for (char const* path_key : {"path", "path.utf-8"})
+		{
+			TEST_EQUAL(load_v1_with_path_depth(name_key, path_key, 99), error_code());
+			TEST_EQUAL(load_v1_with_path_depth(name_key, path_key, 100),
+				error_code(errors::torrent_directory_too_deep));
+		}
+	}
+}
+
+// the limit applies to path.utf-8 when present, regardless of path
+TORRENT_TEST(v1_directory_depth_utf8_preferred)
+{
+	entry deep;
+	deep["length"] = 1;
+	deep["path"] = deep_path(1);
+	deep["path.utf-8"] = deep_path(100);
+	TEST_EQUAL(
+		load_torrent(v1_info("name", {deep})), error_code(errors::torrent_directory_too_deep));
+
+	entry shallow;
+	shallow["length"] = 1;
+	shallow["path"] = deep_path(100);
+	shallow["path.utf-8"] = deep_path(1);
+	TEST_EQUAL(load_torrent(v1_info("name", {shallow})), error_code());
+}
+
+TORRENT_TEST(symlink_directory_depth)
+{
+	for (char const* name_key : name_keys)
+	{
+		TEST_EQUAL(load_v1_with_symlink_depth(name_key, 99), error_code());
+		TEST_EQUAL(load_v1_with_symlink_depth(name_key, 100),
+			error_code(errors::torrent_directory_too_deep));
+		TEST_EQUAL(load_v2_with_symlink_depth(name_key, 99), error_code());
+		TEST_EQUAL(load_v2_with_symlink_depth(name_key, 100),
+			error_code(errors::torrent_directory_too_deep));
 	}
 }
 
@@ -2253,4 +2426,36 @@ TORRENT_TEST(write_torrent_file_incomplete_tree)
 		write_torrent_file(keep_merkle_trees(atp, {}), write_flags::allow_missing_piece_layer);
 	TEST_CHECK(none["piece layers"].dict().empty());
 	TEST_CHECK(none["info"] == full["info"]);
+}
+
+// a tree that validates against the root but doesn't know the piece layer
+// must not be written as a piece layer of zero hashes
+TORRENT_TEST(write_torrent_file_unknown_piece_layer)
+{
+	std::vector<char> data;
+	add_torrent_params atp = load_test_torrent("v2_multiple_files.torrent", data);
+	file_storage const& fs = atp.ti->layout();
+	file_index_t const f = 0_file;
+	TEST_CHECK(fs.file_num_pieces(f) > 1);
+	TEST_EQUAL(int(atp.merkle_trees[f].size()), fs.file_num_pieces(f));
+
+	// keep only the root's two children
+	int const piece_leafs = merkle_num_leafs(fs.file_num_pieces(f));
+	std::vector<sha256_hash> pieces = atp.merkle_trees[f];
+	pieces.resize(std::size_t(piece_leafs), merkle_pad(fs.blocks_per_piece(), 1));
+	span<sha256_hash const> const layer = pieces;
+	atp.merkle_trees[f] = {
+		merkle_root(layer.first(piece_leafs / 2)), merkle_root(layer.last(piece_leafs / 2))};
+	bitfield mask(merkle_num_nodes(merkle_num_leafs(fs.file_num_blocks(f))));
+	mask.set_bit(1);
+	mask.set_bit(2);
+	atp.merkle_tree_mask[f] = std::move(mask);
+	atp.verified_leaf_hashes[f].clear();
+
+	TEST_THROW(write_torrent_file(atp, {}));
+
+	entry const e = write_torrent_file(atp, write_flags::allow_missing_piece_layer);
+	auto const& layers = e["piece layers"].dict();
+	TEST_CHECK(layers.find(fs.root(f).to_string()) == layers.end());
+	TEST_EQUAL(layers.size(), 2);
 }

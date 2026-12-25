@@ -20,6 +20,8 @@ see LICENSE file.
 #include "libtorrent/read_resume_data.hpp"
 #include "libtorrent/add_torrent_params.hpp"
 #include "libtorrent/aux_/socket_io.hpp" // for read_*_endpoint()
+#include "libtorrent/aux_/escape_string.hpp" // for maybe_url_encode
+#include "libtorrent/aux_/parse_url.hpp" // for is_valid_tracker_url
 #include "libtorrent/hasher.hpp"
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/aux_/numeric_cast.hpp"
@@ -290,6 +292,8 @@ namespace {
 		apply_flag(ret.flags, rd, "disable_lsd", torrent_flags::disable_lsd);
 		apply_flag(ret.flags, rd, "disable_pex", torrent_flags::disable_pex);
 		apply_flag(ret.flags, rd, "disable_v1_hashes", torrent_flags::disable_v1_hashes);
+		apply_flag(ret.flags, rd, "allow_i2p_peers", torrent_flags::allow_i2p_peers);
+		apply_flag(ret.flags, rd, "allow_clearnet_peers", torrent_flags::allow_clearnet_peers);
 
 		ret.save_path = rd.dict_find_string_value("save_path");
 		ret.part_file_dir = rd.dict_find_string_value("part_file_dir");
@@ -356,7 +360,12 @@ namespace {
 
 				for (int j = 0; j < tier_list.list_size(); ++j)
 				{
-					ret.trackers.emplace_back(tier_list.list_string_value_at(j));
+					string_view const url = tier_list.list_string_value_at(j);
+					// resume data is parsed input, like a .torrent file or a
+					// magnet link, so hold its tracker URLs to the same standard
+					if (!aux::is_valid_tracker_url(url))
+						continue;
+					ret.trackers.emplace_back(url);
 					ret.tracker_tiers.push_back(tier);
 #if TORRENT_USE_I2P
 					if (aux::is_i2p_url(ret.trackers.back())) ret.flags |= torrent_flags::i2p_torrent;
@@ -378,9 +387,11 @@ namespace {
 			ret.flags |= torrent_flags::deprecated_override_web_seeds;
 			for (int i = 0; i < url_list.list_size(); ++i)
 			{
-				auto url = url_list.list_string_value_at(i);
+				auto const url = url_list.list_string_value_at(i);
 				if (url.empty()) continue;
-				ret.url_seeds.emplace_back(url);
+				// url_seeds holds encoded URLs. this is the same treatment the
+				// url-list of a .torrent file gets when it is loaded
+				ret.url_seeds.push_back(maybe_url_encode(url));
 			}
 		}
 

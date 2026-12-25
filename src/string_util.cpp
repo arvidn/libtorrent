@@ -132,8 +132,7 @@ namespace libtorrent::aux {
 		return tmp;
 	}
 
-#if TORRENT_ABI_VERSION == 1 \
-	|| !defined TORRENT_DISABLE_LOGGING
+#if TORRENT_ABI_VERSION == 1 || !defined TORRENT_DISABLE_LOGGING
 	std::string print_listen_interfaces(std::vector<listen_interface_t> const& in)
 	{
 		std::string ret;

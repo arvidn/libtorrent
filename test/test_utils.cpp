@@ -14,7 +14,6 @@ see LICENSE file.
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/create_torrent.hpp"
 #include "libtorrent/aux_/merkle.hpp"
-#include "libtorrent/aux_/random.hpp"
 #include "libtorrent/write_resume_data.hpp" // for write_torrent_file_buf()
 #include "libtorrent/add_torrent_params.hpp"
 
@@ -30,6 +29,10 @@ see LICENSE file.
 
 #ifndef TORRENT_WINDOWS
 #include <sys/mount.h>
+#endif
+
+#if TORRENT_HAS_FSTATVFS
+#include <sys/statvfs.h>
 #endif
 
 namespace libtorrent
@@ -57,11 +60,10 @@ namespace libtorrent
 
 	std::string test_listen_interface()
 	{
-		static int port = int(aux::random(10000) + 10000);
-		char ret[200];
-		std::snprintf(ret, sizeof(ret), "0.0.0.0:%d", port);
-		++port;
-		return ret;
+		// Let the OS assign a port. A process-local random sequence can collide
+		// with another test executable running in parallel. The tests connect to
+		// peers over loopback, so don't bind to an unrelated local interface.
+		return "127.0.0.1:0";
 	}
 }
 
@@ -172,8 +174,14 @@ filesystem_features query_filesystem_features()
 #else
 	int test = ::open("__test__", O_RDWR | O_CREAT, 0755);
 	TEST_CHECK(test >= 0);
+#if TORRENT_HAS_FSTATVFS
+	struct statvfs st
+	{};
+	TEST_CHECK(fstatvfs(test, &st) == 0);
+#else
 	struct statfs st{};
 	TEST_CHECK(fstatfs(test, &st) == 0);
+#endif
 	::close(test);
 #ifdef TORRENT_LINUX
 	using fsword_t = decltype(statfs::f_type);
@@ -209,6 +217,7 @@ filesystem_features query_filesystem_features()
 	};
 	static fs_entry const known_filesystems[] = {
 		{"ufs", {true, true, false, true}},
+		{"ffs", {true, false, false, false}},
 		{"ext4", {true, true, false, true}},
 		{"xfs", {true, true, false, true}},
 		{"apfs", {true, true, false, true}},
@@ -219,7 +228,7 @@ filesystem_features query_filesystem_features()
 		{"nilfs2", {true, false, true, true}},
 		{"bcachefs", {true, false, false, true}},
 	};
-	printf("filesystem: (%d) %s\n", int(st.f_type), st.f_fstypename);
+	printf("filesystem: %s\n", st.f_fstypename);
 	for (auto const& e : known_filesystems)
 		if (std::string_view(st.f_fstypename) == e.name)
 			return e.features;

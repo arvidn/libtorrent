@@ -46,6 +46,9 @@ namespace libtorrent::aux {
 
 namespace {
 
+// redirects to URLs longer than this are rejected
+constexpr std::size_t max_redirect_url_size = 4096;
+
 // true when an HTTP-type proxy is expected to resolve "hostname" itself,
 // via the hostname embedded in the CONNECT request. This only applies to
 // SSL; the plaintext case doesn't use a CONNECT tunnel at all, so the
@@ -67,13 +70,13 @@ http_connection::http_connection(io_context& ios,
 	hostname_filter_handler hfh
 #if TORRENT_USE_SSL
 	,
-	ssl::context* ssl_ctx
+	std::weak_ptr<ssl::context> ssl_ctx
 #endif
 	)
 	: m_ios(ios)
 	, m_next_ep(0)
 #if TORRENT_USE_SSL
-	, m_ssl_ctx(ssl_ctx)
+	, m_ssl_ctx(std::move(ssl_ctx))
 #endif
 #if TORRENT_USE_I2P
 	, m_i2p_conn(nullptr)
@@ -247,10 +250,6 @@ void http_connection::start(std::string const& hostname, int port
 	m_recvbuffer.clear();
 	m_read_pos = 0;
 
-#if TORRENT_USE_SSL
-	TORRENT_ASSERT(!ssl || m_ssl_ctx != nullptr);
-#endif
-
 	if (m_sock && m_sock->is_open() && m_hostname == hostname && m_port == port
 		&& m_ssl == ssl && m_bind_addr == bind_addr)
 	{
@@ -410,10 +409,17 @@ void http_connection::create_socket(std::string const& hostname, error_code& ec)
 {
 	void* userdata = nullptr;
 #if TORRENT_USE_SSL
+	// held until the socket is set up, so the owner can't destruct it under us
+	std::shared_ptr<ssl::context> ssl_ctx;
 	if (m_ssl)
 	{
-		TORRENT_ASSERT(m_ssl_ctx != nullptr);
-		userdata = m_ssl_ctx;
+		ssl_ctx = m_ssl_ctx.lock();
+		if (!ssl_ctx)
+		{
+			ec = boost::asio::error::operation_aborted;
+			return;
+		}
+		userdata = ssl_ctx.get();
 	}
 #endif
 	if (m_sock)
@@ -862,6 +868,11 @@ void http_connection::on_read(error_code const& e
 			m_sock->close(ec);
 
 			std::string url = aux::resolve_redirect_location(m_url, location);
+			if (url.size() > max_redirect_url_size)
+			{
+				callback(error_code(errors::invalid_redirection));
+				return;
+			}
 
 #if TORRENT_USE_I2P
 			if (m_i2p_conn && !aux::is_i2p_url(url))

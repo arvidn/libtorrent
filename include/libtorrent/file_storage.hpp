@@ -406,6 +406,10 @@ TORRENT_VERSION_NAMESPACE_4
 		// returns a list of file_slice objects representing the portions of
 		// files the specified piece index, byte offset and size range overlaps.
 		// this is the inverse mapping of map_file().
+		// If ``size`` is 0, a single, zero-sized, file_slice is returned,
+		// referring to the file containing the byte at the specified offset.
+		// If that offset is the end of the torrent, the slice refers to the
+		// end of the last file, which may be an empty file.
 		//
 		// Preconditions of this function is that the input range is within the
 		// torrents address space. ``piece`` may not be negative and

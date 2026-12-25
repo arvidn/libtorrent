@@ -41,6 +41,21 @@ In both hashing and flushing cases, the lock is **released** for the duration of
 
 **Deferred clear:** If `try_clear_piece()` is called while `flushing_flag` or `hashing_flag` is set, the clear job is stored in `cached_piece_entry::clear_piece` and executed by the owning thread once it clears its flag.
 
+**The `async_hash` contract the cache relies on:**
+
+`disk_interface::async_hash()` documents it (`include/libtorrent/disk_interface.hpp`): the engine issues `async_hash()` **at most once per piece between two fences** on the storage. Within that span a piece sees zero or more `async_write()`s followed by one `async_hash()`, and then nothing more for that piece until the next fence (normally `async_clear_piece()` after a hash failure). The only exception is a piece hashed with no writes since the last fence (checking files already on disk): once that hash has completed, the piece may be written and hashed again without a fence. While it is outstanding, nothing else is issued for the piece.
+
+This contract is immutable. The cache does not defend against violations beyond `TORRENT_ASSERT`s (`try_hash_piece`, `hash_piece`, `insert`), and several parts are only memory-safe because of it:
+
+- `take_precomputed_v2()` removes the v2 block hashes it returns. Under the contract, every block a hash job finds in the cache has its SHA-256 either in `m_precomputed_v2` or still pending in the v2 hash queue (`do_job(hash)` waits for it via `wait_for_v2_queue()`). So `hash_partial_piece` never reads a cached block's buffer below `hasher_cursor`; it reads such blocks only when they are not cached (null snapshot pointer, read from disk).
+- `hashing_flag` pins only the buffers at or past `hasher_cursor` (see below). A second hash job on a cached piece would find no precomputed hashes and read every block below the cursor from buffers a concurrent flush may free -- a use-after-free.
+- `hash_piece` leaves `hasher_cursor` at the end of the piece and sets `piece_hash_returned_flag`. `insert` asserts neither condition holds, since a write after the hash is a violation.
+- A second hash job hung on a piece by `try_hash_piece` while `hash_piece` holds `hashing_flag` is never posted, and a hung `hash_job` is overwritten rather than queued.
+
+The fences reset what matters: `async_clear_piece()` clears the piece's cached blocks and drops its precomputed v2 hashes; `async_check_files()` (`do_job(check_fastresume)`) flushes, removes all of the storage's pieces from the cache, and `initialize()` clears `m_precomputed_v2`. So a check job always starts on an empty cache, and a check hash of a piece that is not cached creates no `cached_piece_entry`, which is why the write-after-check exception is safe.
+
+`async_hash2()` is outside this contract: it calls `take_precomputed_v2_block()`, which would make a later `async_hash()` of the same piece read that block's buffer below the cursor. The engine never calls it, and `disk_interface` documents it as deprecated.
+
 **Held-alive buffers and the flush/hasher race:**
 
 When `flush_piece_impl` flushes a block, it checks `needed_by_hasher = (hashing_flag && block_index >= hasher_cursor)`. If a hasher is mid-snapshot (the `kick_hasher` window between snapshot and re-lock), the pointer to the buffer is in `blocks_storage[]` and must stay live. In that case the block transitions to `disk_buffer_ref{buf}` (non-null), and `m_blocks` is *not* decremented. Otherwise the buffer is freed immediately and `m_blocks` is decremented.

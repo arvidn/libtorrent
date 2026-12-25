@@ -19,6 +19,7 @@ see LICENSE file.
 #elif TORRENT_USE_NETLINK
 #include "libtorrent/aux_/netlink.hpp"
 #include "libtorrent/socket.hpp"
+#include <net/if.h> // for IFF_UP
 #include <array>
 #include <unordered_map>
 #elif TORRENT_USE_SYSTEMCONFIGURATION || TORRENT_USE_SC_NETWORK_REACHABILITY
@@ -114,8 +115,9 @@ private:
 struct ip_change_notifier_impl final : ip_change_notifier
 {
 	explicit ip_change_notifier_impl(io_context& ios)
-		: m_socket(ios
-			, netlink::endpoint(netlink(NETLINK_ROUTE), RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR))
+		: m_socket(ios,
+			  netlink::endpoint(
+				  netlink(NETLINK_ROUTE), RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR))
 	{
 		// Linux can generate ENOBUFS if the socket's buffers are full
 		// don't treat it as an error
@@ -146,19 +148,7 @@ private:
 
 	void on_notify(int len, std::function<void(error_code const& ec)> cb)
 	{
-		bool pertinent = false;
-
-		for (auto const* nh = reinterpret_cast<nlmsghdr const*>(this->m_buf.data());
-			nlmsg_ok (nh, len);
-			nh = nlmsg_next(nh, len))
-		{
-			if (nh->nlmsg_type != RTM_NEWADDR &&
-				nh->nlmsg_type != RTM_DELADDR)
-				continue;
-			pertinent = true;
-		}
-
-		if (!pertinent)
+		if (!is_ip_change(span<char const>(m_buf).first(len)))
 		{
 			m_socket.async_receive(boost::asio::buffer(m_buf)
 				, [cb1=std::move(cb), this] (error_code const& ec, std::size_t const bytes_transferred)
@@ -449,8 +439,33 @@ private:
 
 } // anonymous namespace
 
-	std::unique_ptr<ip_change_notifier> create_ip_notifier(io_context& ios)
+#if TORRENT_USE_NETLINK && !defined TORRENT_BUILD_SIMULATOR
+bool is_ip_change(span<char const> buf)
+{
+	int len = int(buf.size());
+	for (auto const* nh = reinterpret_cast<nlmsghdr const*>(buf.data()); nlmsg_ok(nh, len);
+		 nh = nlmsg_next(nh, len))
 	{
-		return std::make_unique<ip_change_notifier_impl>(ios);
+		if (nh->nlmsg_type == RTM_NEWADDR || nh->nlmsg_type == RTM_DELADDR)
+			return true;
+
+		// An address may be added to an interface before it's brought up. We
+		// don't listen on interfaces that are down, so we also need to know
+		// when they come up. RTM_NEWLINK is sent for all kinds of changes to
+		// an interface, ifi_change tells us which flags changed.
+		if (nh->nlmsg_type == RTM_NEWLINK && nh->nlmsg_len >= sizeof(nlmsghdr) + sizeof(ifinfomsg))
+		{
+			auto const* ifi = static_cast<ifinfomsg const*>(nlmsg_data(nh));
+			if ((ifi->ifi_change & IFF_UP) && (ifi->ifi_flags & IFF_UP))
+				return true;
+		}
 	}
+	return false;
+}
+#endif
+
+std::unique_ptr<ip_change_notifier> create_ip_notifier(io_context& ios)
+{
+	return std::make_unique<ip_change_notifier_impl>(ios);
+}
 }

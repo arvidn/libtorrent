@@ -380,6 +380,7 @@ namespace libtorrent {
 			num_http_proxy_peers,
 			num_utp_peers,
 			num_i2p_peers,
+			num_rtc_peers,
 			num_ssl_peers,
 			num_ssl_socks5_peers,
 			num_ssl_http_proxy_peers,

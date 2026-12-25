@@ -79,10 +79,8 @@ struct TORRENT_EXTRA_EXPORT websocket_stream
 	using read_handler = std::function<void(error_code const&, std::size_t)>;
 	using write_handler = std::function<void(error_code const&, std::size_t)>;
 
-	websocket_stream(io_context& ios
-		, resolver_interface& resolver
-		, ssl::context* ssl_ctx
-	);
+	websocket_stream(
+		io_context& ios, resolver_interface& resolver, std::shared_ptr<ssl::context> ssl_ctx);
 
 	~websocket_stream() = default;
 	websocket_stream& operator=(websocket_stream const&) = delete;
@@ -90,6 +88,9 @@ struct TORRENT_EXTRA_EXPORT websocket_stream
 	websocket_stream& operator=(websocket_stream&&) noexcept = delete;
 	websocket_stream(websocket_stream&&) noexcept = delete;
 
+	// closes the socket without a closing handshake. Operations still waiting
+	// on the socket complete with operation_aborted, completions that are
+	// already queued are still delivered as they were
 	void close();
 	void close(error_code const&) { close(); }
 	close_reason_t get_close_reason();
@@ -175,14 +176,15 @@ private:
 	void on_handshake(error_code const& ec);
 	void on_read(error_code ec, std::size_t bytes_read, read_handler handler);
 	void on_write(error_code ec, std::size_t bytes_written, write_handler handler);
-	void on_close(error_code ec);
 	void on_keepalive(error_code ec);
 	void on_ping(error_code ec);
 	void arm_keepalive();
 
 	io_context& m_io_service;
 	resolver_interface& m_resolver;
-	ssl::context* m_ssl_context;
+	// owned, since the SSL stream is created after resolve, and pending
+	// handlers can keep this stream alive past whoever created it
+	std::shared_ptr<ssl::context> m_ssl_context;
 
 	using stream_type = websocket::stream<tcp::socket>;
 	using ssl_stream_type = websocket::stream<ssl::stream<tcp::socket>>;

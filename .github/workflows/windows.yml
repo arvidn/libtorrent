@@ -21,7 +21,8 @@ jobs:
 
    tests:
       name: Test
-      runs-on: windows-latest
+      # libdatachannel's Jamfile requires the "Visual Studio 17 2022" generator
+      runs-on: ${{ matrix.webtorrent && 'windows-2022' || 'windows-latest' }}
 
       strategy:
          matrix:
@@ -29,15 +30,42 @@ jobs:
              - config: webtorrent=off address-model=32 crypto=built-in
              - config: webtorrent=off address-model=64
              - config: webtorrent=off release
+             # the only b2 build of libdatachannel's Jamfile (and its patch)
+             # that runs tests. The cmake job covers 64-bit webtorrent
+             - config: webtorrent=on address-model=32 crypto=openssl openssl-include="C:/Program Files/OpenSSL/include" openssl-lib="C:/Program Files/OpenSSL/lib"
+               webtorrent: true
+               openssl-arch: x86
 
       steps:
 
       - name: checkout
         uses: actions/checkout@v6
         with:
-           submodules: true
+           submodules: ${{ matrix.webtorrent && 'recursive' || 'true' }}
            fetch-depth: 1
            filter: tree:0
+
+      - name: patch libdatachannel (windows 32/64-bit builds)
+        if: matrix.webtorrent
+        run: git apply ../patch-libdatachannel-32bit-builds.patch
+        working-directory: deps/libdatachannel
+
+      - name: install openssl
+        if: matrix.webtorrent
+        uses: ./.github/actions/win_install_openssl
+        with:
+          architecture: ${{ matrix.openssl-arch }}
+          linking: static
+
+      # usrsctp and libjuice are built with cmake and msbuild
+      - name: setup msbuild
+        if: matrix.webtorrent
+        uses: microsoft/setup-msbuild@v2
+
+      # the websocket tracker tests run websocket_server.py
+      - name: install websockets
+        if: matrix.webtorrent
+        run: python -m pip install websockets
 
       - name: install boost
         run: |
@@ -113,7 +141,7 @@ jobs:
           echo %BOOST_ROOT%
           echo %PATH%
           cd simulation
-          b2 --hash release msvc-version-macro=on address-model=64 link=static debug-iterators=off invariant-checks=on define=BOOST_ASIO_DISABLE_IOCP asserts=on testing.execute=off
+          b2 --hash release msvc-version-macro=on address-model=64 link=static debug-iterators=off invariant-checks=on define=BOOST_ASIO_DISABLE_IOCP asserts=on warnings=all warnings-as-errors=on testing.execute=off
 
       - name: run sims
         uses: nick-fields/retry@v4
@@ -122,7 +150,7 @@ jobs:
           timeout_minutes: 120
           command: |
             cd simulation
-            b2 --hash -l800 release msvc-version-macro=on address-model=64 link=static debug-iterators=off invariant-checks=on define=BOOST_ASIO_DISABLE_IOCP asserts=on
+            b2 --hash -l800 release msvc-version-macro=on address-model=64 link=static debug-iterators=off invariant-checks=on define=BOOST_ASIO_DISABLE_IOCP asserts=on warnings=all warnings-as-errors=on
 
    build:
       name: Build
@@ -263,6 +291,7 @@ jobs:
           install: >-
             ${{ matrix.msys2_pkg }}-gcc
             ${{ matrix.msys2_pkg }}-openssl
+            ${{ matrix.msys2_pkg }}-python
 
       - name: build
         shell: msys2 {0}
@@ -271,7 +300,7 @@ jobs:
           export PATH="$BOOST_ROOT:$PATH"
           export PYTHON_INTERPRETER=python
           cd test
-          b2 toolset=gcc crypto=openssl-shared link=static asserts=on release target-os=windows -l400 warnings=all warnings-as-errors=on ${{ matrix.config }} cxxflags=-Wno-error=array-bounds cxxflags=-Wno-error=stringop-overflow cxxflags=-Wno-error=clobbered testing.execute=off --hash
+          b2 toolset=gcc crypto=openssl-shared link=static asserts=on release target-os=windows -l400 warnings=all warnings-as-errors=on ${{ matrix.config }} --hash
 
    cmake:
       name: cmake
@@ -299,7 +328,7 @@ jobs:
       - name: cmake configure
         run: |
           set BOOST_ROOT=%CD%\boost
-          cmake -B build -DBOOST_ROOT=%BOOST_ROOT% -DBOOST_LIBRARYDIR=%BOOST_ROOT%\stage\lib -DCMAKE_CXX_STANDARD=17 -Dbuild_tests=ON -Dbuild_examples=ON -Dbuild_tools=ON -Dwebtorrent=on -DOPENSSL_ROOT_DIR="C:\Program Files\OpenSSL" -Dskip-python-runtime-test=true -DBUILD_SHARED_LIBS=OFF -G "Visual Studio 17 2022" -A x64
+          cmake -B build -DBOOST_ROOT=%BOOST_ROOT% -DBOOST_LIBRARYDIR=%BOOST_ROOT%\stage\lib -DCMAKE_CXX_STANDARD=17 -Dbuild_tests=ON -Dbuild_examples=ON -Dbuild_tools=ON -Dwebtorrent=on -DOPENSSL_ROOT_DIR="C:\Program Files\OpenSSL" -Dskip-python-runtime-test=true -DBUILD_SHARED_LIBS=OFF -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -G "Visual Studio 17 2022" -A x64
 
       - name: cmake build
         run: cmake --build build --config Debug --parallel %NUMBER_OF_PROCESSORS%

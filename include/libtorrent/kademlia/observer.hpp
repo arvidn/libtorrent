@@ -135,7 +135,6 @@ public:
 #if TORRENT_USE_ASSERTS
 	bool m_in_constructor = true;
 	bool m_was_sent = false;
-	bool m_was_abandoned = false;
 	bool m_in_use = true;
 #endif
 };

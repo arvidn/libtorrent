@@ -112,7 +112,10 @@ enum
 
 	// if a packet receives more than this number of
 	// duplicate acks, we'll trigger a fast re-send
-	dup_ack_limit = 3
+	dup_ack_limit = 3,
+
+	// the upper limit of the congestion window, in bytes
+	max_cwnd = 4 * 1024 * 1024
 };
 
 // compare if lhs is less than rhs, taking wrapping
@@ -950,6 +953,20 @@ bool utp_socket_impl::destroy()
 	m_write_buffer.clear();
 	m_write_buffer_size = 0;
 
+	for (auto& p : m_receive_buffer)
+		release_packet(std::move(p));
+	m_receive_buffer.clear();
+	m_receive_buffer_size = 0;
+
+	for (std::uint16_t i = std::uint16_t(m_inbuf.cursor()),
+					   end((m_inbuf.cursor() + m_inbuf.capacity()) & ACK_MASK);
+		 i != end;
+		 i = (i + 1) & ACK_MASK)
+	{
+		release_packet(m_inbuf.remove(i));
+	}
+	m_buffered_incoming_bytes = 0;
+
 	if ((state() == state_t::error_wait
 		|| state() == state_t::none
 		|| state() == state_t::syn_sent) && cancelled)
@@ -1750,9 +1767,15 @@ bool utp_socket_impl::send_pkt(int const flags)
 	}
 
 	h->timestamp_difference_microseconds = m_reply_micro;
-	h->wnd_size = static_cast<std::uint32_t>(std::max(
-		m_receive_buffer_capacity - m_buffered_incoming_bytes
-		- m_receive_buffer_size, 0));
+	// advertising more than the kernel can queue for the shared UDP socket
+	// causes drops whenever the network thread is slow to drain it, which
+	// the sender interprets as congestion. Buffered bytes have already left
+	// the kernel, so they don't count against the cap. Enforcement of our
+	// window uses m_receive_buffer_capacity, so the cap may change at any time.
+	int window = m_receive_buffer_capacity - m_buffered_incoming_bytes - m_receive_buffer_size;
+	if (auto const s = m_sock.lock())
+		window = std::min(window, s->max_receive_window());
+	h->wnd_size = static_cast<std::uint32_t>(std::max(window, 0));
 	h->ack_nr = m_ack_nr;
 
 	// if this is a FIN packet, override the type
@@ -2225,6 +2248,14 @@ void utp_socket_impl::incoming(std::uint8_t const* buf, int size, packet_ptr p
 	TORRENT_ASSERT(!p || p->size - p->header_size == size);
 	TORRENT_ASSERT(!p || !buf);
 
+	// nobody will ever read it. The data is still ACKed, to let the remote
+	// complete the shutdown
+	if (m_userdata == nullptr)
+	{
+		release_packet(std::move(p));
+		return;
+	}
+
 	while (!m_read_buffer.empty())
 	{
 		UTP_LOGV("%8p: incoming: have user buffer (%d)\n", static_cast<void*>(this), m_read_buffer_size);
@@ -2360,6 +2391,15 @@ bool utp_socket_impl::consume_incoming_data(
 			return true;
 		}
 
+		// not reflected in the advertised window, since nothing would re-open
+		// it. The dropped packet is left un-ACKed, and its resend probes for
+		// space
+		if (int(m_receive_buffer.size()) >= max_buffered_packets())
+		{
+			UTP_LOGV("%8p: too many buffered packets, dropping packet\n", static_cast<void*>(this));
+			return true;
+		}
+
 		// we received a packet in order
 		incoming(ptr, payload_size, packet_ptr(), now);
 		m_ack_nr = (m_ack_nr + 1) & ACK_MASK;
@@ -2418,6 +2458,11 @@ bool utp_socket_impl::consume_incoming_data(
 				, static_cast<void*>(this), int(ph->seq_nr));
 			return true;
 		}
+
+		// nobody will read it. Not storing it means it won't be SACKed, so
+		// the remote will resend it and we drop it in order instead
+		if (m_userdata == nullptr)
+			return false;
 
 		// we don't need to save the packet header, just the payload
 		packet_ptr p = acquire_packet(payload_size);
@@ -2631,8 +2676,7 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 		m_sm.inc_stats_counter(counters::utp_payload_pkts_in);
 
 	// the number of packets that'll fit in the reorder buffer
-	std::uint32_t const max_packets_reorder
-		= static_cast<std::uint32_t>(std::max(16, m_receive_buffer_capacity / 1100));
+	auto const max_packets_reorder = static_cast<std::uint32_t>(max_buffered_packets());
 
 	if (state() != state_t::none
 		&& state() != state_t::syn_sent
@@ -2684,6 +2728,7 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 
 	TORRENT_ASSERT(m_bytes_in_flight >= 0);
 	int prev_bytes_in_flight = m_bytes_in_flight;
+	int const prev_outbuf_size = m_outbuf.size();
 
 	m_adv_wnd = ph->wnd_size;
 
@@ -2764,7 +2809,9 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 			case utp_sack: // selective ACKs
 			{
 				std::uint32_t rtt;
-				std::tie(rtt, acked_bytes) = parse_sack(ph->ack_nr, ptr, len, receive_time);
+				int sack_bytes;
+				std::tie(rtt, sack_bytes) = parse_sack(ph->ack_nr, ptr, len, receive_time);
+				acked_bytes += sack_bytes;
 				min_rtt = std::min(min_rtt, rtt);
 				break;
 			}
@@ -2776,12 +2823,18 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 		extension = next_extension;
 	}
 
-	// this is a valid incoming packet, update the timeout timer
-	// do this after processing sacks/acks as that can effect packet_timeout()
-	m_num_timeouts = 0;
-	m_timeout = receive_time + milliseconds(packet_timeout());
-	UTP_LOGV("%8p: updating timeout to: now + %d\n"
-		, static_cast<void*>(this), packet_timeout());
+	// only restart the retransmit timer if this packet ACKed something, or if
+	// nothing is outstanding. Comparing the size of m_outbuf, rather than
+	// the cumulative ACK, counts packets ACKed by SACK too, which keeps the
+	// timer from firing during fast-retransmit recovery. Do this after
+	// processing sacks/acks as that can affect packet_timeout()
+	if (m_outbuf.empty() || m_outbuf.size() < prev_outbuf_size)
+	{
+		m_num_timeouts = 0;
+		m_timeout = receive_time + milliseconds(packet_timeout());
+		UTP_LOGV(
+			"%8p: updating timeout to: now + %d\n", static_cast<void*>(this), packet_timeout());
+	}
 
 	if (m_duplicate_acks >= dup_ack_limit
 		&& ((m_acked_seq_nr + 1) & ACK_MASK) == m_fast_resend_seq_nr)
@@ -3307,9 +3360,10 @@ void utp_socket_impl::do_ledbat(const int acked_bytes, const int delay
 	if ((m_cwnd + scaled_gain) >> 16 < m_mtu)
 		m_cwnd = std::int64_t(m_mtu) * (1 << 16);
 	else
-		m_cwnd += scaled_gain;
+		m_cwnd = std::min(m_cwnd + scaled_gain, std::int64_t(max_cwnd) * (1 << 16));
 
 	TORRENT_ASSERT((m_cwnd >> 16) >= m_mtu);
+	TORRENT_ASSERT((m_cwnd >> 16) <= max_cwnd);
 
 	int const window_size_left = std::min(int(m_cwnd >> 16), int(m_adv_wnd)) - in_flight + acked_bytes;
 	if (window_size_left >= m_mtu)

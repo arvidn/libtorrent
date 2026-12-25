@@ -17,7 +17,6 @@ see LICENSE file.
 #include "libtorrent/aux_/array.hpp"
 #include "libtorrent/peer_connection_handle.hpp"
 #include "libtorrent/bencode.hpp"
-#include "libtorrent/aux_/escape_string.hpp" // for i2p_destination_hash
 #include "libtorrent/aux_/torrent.hpp"
 #include "libtorrent/extensions.hpp"
 #include "libtorrent/aux_/socket_io.hpp"
@@ -112,7 +111,7 @@ namespace libtorrent { namespace {
 
 				auto const* pi = peer->peer_info_struct();
 				if (pi == nullptr) continue;
-				sha256_hash const remote = i2p_destination_hash(pi->dest());
+				sha256_hash const remote = pi->destination_hash();
 				m_old_peers.insert(remote);
 
 				auto const di = dropped.find(remote);
@@ -361,7 +360,7 @@ namespace libtorrent { namespace {
 
 				auto const* pi = peer->peer_info_struct();
 				if (pi == nullptr) continue;
-				sha256_hash const remote = i2p_destination_hash(pi->dest());
+				sha256_hash const remote = pi->destination_hash();
 
 				std::copy(remote.begin(), remote.end(), pla_out);
 				aux::write_uint8(0, plf_out);
@@ -429,8 +428,7 @@ namespace libtorrent {
 	std::shared_ptr<torrent_plugin> create_i2p_pex_plugin(torrent_handle const& th, client_data_t)
 	{
 		aux::torrent* t = th.native_handle().get();
-		// only add extension to i2p torrents
-		if (t->torrent_file().priv() || !t->is_i2p())
+		if (t->torrent_file().priv() || !t->allow_i2p_peers())
 			return {};
 		return std::make_shared<i2p_pex_plugin>(*t);
 	}

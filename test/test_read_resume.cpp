@@ -444,6 +444,9 @@ TORRENT_TEST(round_trip_flags)
 #if TORRENT_USE_I2P
 		torrent_flags::i2p_torrent,
 #endif
+		torrent_flags::allow_i2p_peers,
+		torrent_flags::allow_clearnet_peers,
+		torrent_flags::allow_i2p_peers | torrent_flags::allow_clearnet_peers,
 	};
 
 	for (auto const& f : flags)
@@ -452,6 +455,38 @@ TORRENT_TEST(round_trip_flags)
 		atp.flags = f;
 		test_roundtrip(atp);
 	}
+}
+
+TORRENT_TEST(peer_network_flags)
+{
+	auto const network_flags = torrent_flags::allow_i2p_peers | torrent_flags::allow_clearnet_peers;
+	for (auto const f : {torrent_flags_t{},
+			 torrent_flags::allow_i2p_peers,
+			 torrent_flags::allow_clearnet_peers,
+			 network_flags})
+	{
+		add_torrent_params atp;
+		atp.flags = f;
+		auto const buf = write_resume_data_buf(atp);
+		error_code ec;
+		auto const out = read_resume_data(buf, ec);
+		TEST_CHECK(!ec);
+		TEST_CHECK((out.flags & network_flags) == f);
+	}
+
+	// resume data without the keys leaves the torrent in automatic mode,
+	// which falls back to the i2p_torrent flag and allow_i2p_mixed
+	entry rd;
+	rd["file-format"] = "libtorrent resume file";
+	rd["file-version"] = 1;
+	rd["info-hash"] = "abcdefghijklmnopqrst";
+	rd["i2p"] = 1;
+	std::vector<char> buf;
+	bencode(std::back_inserter(buf), rd);
+	error_code ec;
+	auto const out = read_resume_data(buf, ec);
+	TEST_CHECK(!ec);
+	TEST_CHECK(!(out.flags & network_flags));
 }
 
 TORRENT_TEST(round_trip_info_hash)
@@ -693,6 +728,43 @@ TORRENT_TEST(unfinished_bitmask_overflow)
 	error_code ec;
 	read_resume_data(bencode(rd), ec);
 	TEST_EQUAL(ec, error_code(errors::too_many_pieces_in_torrent));
+}
+
+TORRENT_TEST(read_resume_tracker_control_characters)
+{
+	entry rd;
+	rd["file-format"] = "libtorrent resume file";
+	rd["file-version"] = 1;
+	rd["info-hash"] = "abcdefghijklmnopqrst";
+	entry::list_type tier;
+	// not a valid tracker URL, it is expected to be dropped
+	tier.emplace_back(
+		"http://127.0.0.1:8080/announce\r\n\r\nGET /admin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+	tier.emplace_back("http://valid.com/announce");
+	rd["trackers"].list().emplace_back(tier);
+
+	add_torrent_params const atp = read_resume_data(bencode(rd));
+
+	TEST_EQUAL(atp.trackers.size(), 1);
+	TEST_EQUAL(atp.trackers[0], "http://valid.com/announce");
+	TEST_EQUAL(atp.tracker_tiers.size(), 1);
+}
+
+TORRENT_TEST(read_resume_url_seed_control_characters)
+{
+	entry rd;
+	rd["file-format"] = "libtorrent resume file";
+	rd["file-version"] = 1;
+	rd["info-hash"] = "abcdefghijklmnopqrst";
+	auto& url_list = rd["url-list"].list();
+	url_list.emplace_back("http://foo.com/bar\r\nX-Evil: 1");
+	url_list.emplace_back("http://foo.com/baz");
+
+	add_torrent_params const atp = read_resume_data(bencode(rd));
+
+	TEST_EQUAL(atp.url_seeds.size(), 2);
+	TEST_EQUAL(atp.url_seeds[0], "http://foo.com/bar%0d%0aX-Evil%3a%201");
+	TEST_EQUAL(atp.url_seeds[1], "http://foo.com/baz");
 }
 
 TORRENT_TEST(read_resume_banned_peers)

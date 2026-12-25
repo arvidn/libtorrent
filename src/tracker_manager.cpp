@@ -121,6 +121,9 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 #endif
 		if (m_abort) return;
 
+		if (error == boost::asio::error::operation_aborted)
+			return;
+
 		time_point now = clock_type::now();
 		time_duration receive_timeout = now - m_read_time;
 		time_duration completion_timeout = now - m_start_time;
@@ -399,8 +402,10 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 					};
 
 					// the torrent refused to create RTC peers, connecting to the
-					// tracker anyway would bypass that policy
-					if (ec == boost::asio::error::operation_not_supported)
+					// tracker anyway would bypass that policy. operation_aborted
+					// means the torrent was removed while generating offers
+					if (ec == boost::asio::error::operation_not_supported
+						|| ec == boost::asio::error::operation_aborted)
 						return fail(ec);
 
 					// a proxy may have been enabled while the offers were being
