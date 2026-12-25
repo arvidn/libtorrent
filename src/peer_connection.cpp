@@ -155,6 +155,7 @@ namespace {
 
 		// an outgoing connection tries the protocol the peer list suggests,
 		// an incoming one learns it from the peer's handshake
+		TORRENT_ASSERT(m_outgoing || !m_peer_info);
 		if (m_peer_info)
 			m_protocol_v2 = m_peer_info->protocol_v2;
 

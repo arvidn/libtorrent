@@ -233,7 +233,7 @@ These are also run automatically by the pre-commit hooks.
 - `TORRENT_EXPORT_EXTRA` marks a symbol exported only for test access; it is private/internal, not public API, and is exempt from the ABI-stability rules above (safe to change on `RC_*` branches). Do not treat `TORRENT_EXPORT_EXTRA` as indicating public or ABI-sensitive status; `TORRENT_EXPORT` is the public one
 - `settings_pack` enum values must be appended at the end of each enum group (int, bool, string) — never inserted in the middle — to avoid changing the numeric values of existing settings and breaking ABI
 - prefer the C++ counterparts to C headers
-- do not use using-statements in the gloal scope in header files
+- do not use using-statements in the global scope in header files
 - prefer to fully qualify standard types and functions
 - prefer the short lt namespace alias when fully qualifying libtorrent types
 - prefer using default member initializers over initializer list

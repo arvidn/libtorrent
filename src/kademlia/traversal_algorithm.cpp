@@ -316,6 +316,8 @@ void traversal_algorithm::finished(observer_ptr o)
 	auto i = std::find(m_results.begin(), m_results.end(), o);
 	TORRENT_ASSERT(i != m_results.end());
 #endif
+	// the trim in add_entry() relies on completed observers being marked done
+	TORRENT_ASSERT(o->flags & observer::flag_done);
 
 	// if this flag is set, it means we increased the
 	// branch factor for it, and we should restore it
