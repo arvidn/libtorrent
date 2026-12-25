@@ -417,6 +417,25 @@ see LICENSE file.
 #define TORRENT_FORMAT(fmt, ellipsis)
 #endif
 
+// for small functions on hot paths. The compiler's inlining budget for a
+// translation unit may otherwise be spent elsewhere first
+#if defined __GNUC__ || defined __clang__
+#define TORRENT_FORCE_INLINE __attribute__((always_inline)) inline
+#elif defined _MSC_VER
+#define TORRENT_FORCE_INLINE __forceinline
+#else
+#define TORRENT_FORCE_INLINE inline
+#endif
+
+// for rarely taken paths, to keep them from using up the inlining budget
+#if defined __GNUC__ || defined __clang__
+#define TORRENT_NOINLINE __attribute__((noinline))
+#elif defined _MSC_VER
+#define TORRENT_NOINLINE __declspec(noinline)
+#else
+#define TORRENT_NOINLINE
+#endif
+
 #ifndef TORRENT_BROKEN_RANDOM_DEVICE
 #define TORRENT_BROKEN_RANDOM_DEVICE 0
 #endif

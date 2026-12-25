@@ -433,11 +433,11 @@ posix_storage::~posix_storage()
 #endif
 
 #ifdef TORRENT_WINDOWS
-		FILE* f = ::_wfopen(convert_to_native_path_string(fn).c_str(), mode_str);
+		file_pointer f(::_wfopen(convert_to_native_path_string(fn).c_str(), mode_str));
 #else
-		FILE* f = std::fopen(fn.c_str(), mode_str);
+		file_pointer f(std::fopen(fn.c_str(), mode_str));
 #endif
-		if (f == nullptr)
+		if (!f)
 		{
 			ec.ec.assign(errno, generic_category());
 
@@ -463,7 +463,8 @@ posix_storage::~posix_storage()
 				{
 					ec.file(idx);
 					ec.operation = operation_t::mkdir;
-					return file_pointer{};
+					// f is empty, return the named object on every path to allow NRVO
+					return f;
 				}
 
 				// now that we've created the directories, try again
@@ -471,38 +472,39 @@ posix_storage::~posix_storage()
 				// reading and writing, but doesn't create the file. "w+" creates
 				// the file and truncates it
 #ifdef TORRENT_WINDOWS
-				f = ::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+");
+				f = file_pointer(::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+"));
 #else
-				f = std::fopen(fn.c_str(), "wb+");
+				f = file_pointer(std::fopen(fn.c_str(), "wb+"));
 #endif
-				if (f == nullptr)
+				if (!f)
 				{
 					ec.ec.assign(errno, generic_category());
 					ec.file(idx);
 					ec.operation = operation_t::file_open;
-					return file_pointer{};
+					return f;
 				}
 			}
 			else
 			{
 				ec.file(idx);
 				ec.operation = operation_t::file_open;
-				return file_pointer{};
+				return f;
 			}
 		}
 
 		if (offset != 0)
 		{
-			if (portable_fseeko(f, offset, SEEK_SET) != 0)
+			if (portable_fseeko(f.file(), offset, SEEK_SET) != 0)
 			{
 				ec.ec.assign(errno, generic_category());
 				ec.file(idx);
 				ec.operation = operation_t::file_seek;
-				return file_pointer{};
+				f = file_pointer{};
+				return f;
 			}
 		}
 
-		return file_pointer{f};
+		return f;
 	}
 
 	bool posix_storage::use_partfile(file_index_t const index) const

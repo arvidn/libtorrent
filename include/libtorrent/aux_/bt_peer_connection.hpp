@@ -170,6 +170,7 @@ namespace libtorrent::aux {
 
 		void get_specific_peer_info(peer_info& p) const override;
 		bool in_handshake() const override;
+		bool supports_fast() const override { return m_supports_fast; }
 		bool packet_finished() const { return m_recv_buffer.packet_finished(); }
 
 		bool supports_holepunch() const { return m_holepunch_id != 0; }
@@ -268,6 +269,8 @@ namespace libtorrent::aux {
 
 		void on_connected() override;
 		void on_metadata() override;
+
+		void maybe_toggle_protocol_hint(bool toggle);
 
 #if TORRENT_USE_INVARIANT_CHECKS
 		void check_invariant() const;

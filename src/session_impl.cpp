@@ -1046,7 +1046,9 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 #endif
 
 #if TORRENT_USE_I2P
-		if (m_i2p_listen_socket && m_i2p_listen_socket->is_open())
+		// a socket that's still resolving the SAM hostname is not open yet,
+		// but close() is what cancels the resolve
+		if (m_i2p_listen_socket)
 		{
 			m_i2p_listen_socket->close(ec);
 			TORRENT_ASSERT(!ec);
@@ -3218,9 +3220,16 @@ retry:
 			return;
 		}
 
+#if TORRENT_USE_I2P
+		bool const i2p = is_i2p(s);
+#else
+		bool const i2p = false;
+#endif
+
 		// if there are outgoing interfaces specified, verify this
-		// peer is correctly bound to one of them
-		if (!m_outgoing_interfaces.empty())
+		// peer is correctly bound to one of them. i2p connections are exempt,
+		// their local endpoint is our end of the SAM bridge connection
+		if (!i2p && !m_outgoing_interfaces.empty())
 		{
 			tcp::endpoint local = s.local_endpoint(ec);
 			if (ec)
@@ -3269,14 +3278,13 @@ retry:
 		// coming from our own client through local service discovery
 		// and it does not reflect whether or not a router is open
 		// for incoming connections or not.
-		if (!is_local(endp.address()))
+		if (!i2p && !is_local(endp.address()))
 			m_stats_counters.set_value(counters::has_incoming_connections, 1);
 
-		// this filter is ignored if a single torrent
-		// is set to ignore the filter, since this peer might be
-		// for that torrent
-		if (m_stats_counters[counters::non_filter_torrents] == 0
-			&& m_ip_filter
+		// i2p peers have no IP address to filter on. This filter is also
+		// ignored if a single torrent is set to ignore the filter, since this
+		// peer might be for that torrent
+		if (!i2p && m_stats_counters[counters::non_filter_torrents] == 0 && m_ip_filter
 			&& (m_ip_filter->access(endp.address()) & ip_filter::blocked))
 		{
 #ifndef TORRENT_DISABLE_LOGGING
@@ -6835,6 +6843,8 @@ retry:
 					, l->udp_sock->sock.local_port(), print_error(ec).c_str());
 			}
 #endif
+			if (!l->sock)
+				continue;
 			ec.clear();
 			set_socket_buffer_size(*l->sock, m_settings, ec);
 #ifndef TORRENT_DISABLE_LOGGING

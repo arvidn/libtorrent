@@ -856,8 +856,6 @@ TORRENT_TEST(round_trip)
 	add_torrent_params atp;
 	atp.info_hashes.v1.assign("aaaaaaaaaaaaaaaaaaaa");
 
-	using node = std::pair<std::string, int>;
-	using nv =std::vector<node>;
 	using ep = tcp::endpoint;
 	using pv = std::vector<ep>;
 	using dpv = std::vector<download_priority_t>;
@@ -865,6 +863,8 @@ TORRENT_TEST(round_trip)
 	TEST_CHECK(test_round_trip(atp));
 
 #ifndef TORRENT_DISABLE_DHT
+	using node = std::pair<std::string, int>;
+	using nv = std::vector<node>;
 	atp.dht_nodes = nv{node("foobar.com", 1)};
 	TEST_CHECK(test_round_trip(atp));
 #endif

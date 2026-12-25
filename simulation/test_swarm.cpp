@@ -160,6 +160,62 @@ TORRENT_TEST(session_stats)
 		});
 }
 
+// in end-game, blocks are requested from more than one peer. Redundant copies
+// that arrive anyway must be attributed to end-game or cancellation. Whether
+// the cancel or the redundant copy wins the race depends on timing, see
+// end_game_cancel in test_fast_extension.cpp for the cancel itself
+TORRENT_TEST(end_game_cancel)
+{
+	int const end_game_idx = find_metric_idx("ses.waste_piece_end_game");
+	int const cancelled_idx = find_metric_idx("ses.waste_piece_cancelled");
+	int const unknown_idx = find_metric_idx("ses.waste_piece_unknown");
+	int const cancel_idx = find_metric_idx("ses.num_outgoing_cancel");
+	TEST_CHECK(end_game_idx >= 0);
+	TEST_CHECK(cancelled_idx >= 0);
+	TEST_CHECK(unknown_idx >= 0);
+	TEST_CHECK(cancel_idx >= 0);
+	std::int64_t end_game_waste = 0;
+	std::int64_t cancelled_waste = 0;
+	std::int64_t unknown_waste = 0;
+	std::int64_t cancels = 0;
+
+	setup_swarm(
+		4,
+		swarm_test::download
+		// add session
+		,
+		[](lt::settings_pack&) {} // add torrent
+		,
+		[](lt::add_torrent_params&) {} // on alert
+		,
+		[&](lt::alert const* const a, lt::session&) {
+			auto const* const ss = lt::alert_cast<session_stats_alert>(a);
+			if (!ss)
+				return;
+			end_game_waste = ss->counters()[end_game_idx];
+			cancelled_waste = ss->counters()[cancelled_idx];
+			unknown_waste = ss->counters()[unknown_idx];
+			cancels = ss->counters()[cancel_idx];
+		}
+		// terminate
+		,
+		[](int const ticks, lt::session& ses) -> bool {
+			ses.post_session_stats();
+			if (ticks > 80)
+			{
+				TEST_ERROR("timeout");
+				return true;
+			}
+			return is_seed(ses);
+		});
+
+	// which copy wins the race decides whether the redundant bytes count as
+	// end-game or cancelled waste, or whether the cancel arrives in time and
+	// no redundant copy is sent at all
+	TEST_CHECK(end_game_waste + cancelled_waste > 0 || cancels > 0);
+	TEST_EQUAL(unknown_waste, 0);
+}
+
 // this test relies on picking up log alerts
 #ifndef TORRENT_DISABLE_LOGGING
 TORRENT_TEST(suggest)

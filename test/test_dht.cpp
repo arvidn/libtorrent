@@ -35,6 +35,7 @@ see LICENSE file.
 #include "libtorrent/aux_/session_impl.hpp"
 
 #include "libtorrent/kademlia/node_id.hpp"
+#include "libtorrent/alert_types.hpp" // for dht_routing_bucket
 #include "libtorrent/kademlia/routing_table.hpp"
 #include "libtorrent/kademlia/item.hpp"
 #include "libtorrent/kademlia/dht_observer.hpp"
@@ -46,14 +47,19 @@ see LICENSE file.
 #include <cstdarg>
 #include <tuple>
 #include <iostream>
+#include <cstring>
+#include <new>
 #include <iomanip>
 #include <cstdio> // for vsnprintf
+#include <array>
 
 #include "setup_transfer.hpp"
 
 using namespace lt;
 using namespace lt::dht;
 using namespace std::placeholders;
+using namespace std::string_literals;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -2200,6 +2206,71 @@ TORRENT_TEST(get_peers_v4)
 	test_get_peers(rand_v4);
 }
 
+TORRENT_TEST(lookup_status_verified)
+{
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+
+	auto const node = [](bool const verified) {
+		address const ip = rand_v4();
+		node_id id = generate_id(ip);
+		if (!verified)
+			id[0] ^= 0x80;
+		TEST_EQUAL(verify_id(id, ip), verified);
+		return node_entry{id, udp::endpoint(ip, 6881)};
+	};
+
+	node_entry const initial = node(true);
+	t.dht_node.m_table.add_node(node_entry{initial.id, initial.ep(), 10, true});
+
+	g_sent_packets.clear();
+	t.dht_node.announce(
+		to_hash("1234876923549721020394873245098347598635"), 1234, {}, get_peers_cb);
+	TEST_EQUAL(g_sent_packets.size(), 1);
+	if (g_sent_packets.empty())
+		return;
+
+	bdecode_node request;
+	node_from_entry(g_sent_packets.front().second, request);
+
+	node_entry const unverified = node(false);
+	std::vector<node_entry> const nodes{node(true), node(true), unverified};
+	msg_args args;
+	args.a["id"] = initial.id.to_string();
+	args.nodes(nodes).token("10");
+	g_sent_packets.clear();
+	send_dht_response(t.dht_node, request, initial.ep(), args);
+
+	auto const check = [&](int const responses, int const verified_responses) {
+		dht_status const st = t.dht_node.status();
+		TEST_EQUAL(st.requests.size(), 1);
+		if (st.requests.empty())
+			return;
+		dht_lookup const& l = st.requests.front();
+		TEST_EQUAL(l.responses, responses);
+		TEST_EQUAL(l.verified_responses, verified_responses);
+		TEST_EQUAL(l.nodes_returned, 3);
+		TEST_EQUAL(l.verified_nodes_returned, 2);
+	};
+	check(1, 1);
+
+	auto const req = std::find_if(g_sent_packets.begin(),
+		g_sent_packets.end(),
+		[&](std::pair<udp::endpoint, entry> const& e) { return e.first == unverified.ep(); });
+	TEST_CHECK(req != g_sent_packets.end());
+	if (req == g_sent_packets.end())
+		return;
+	node_from_entry(req->second, request);
+
+	msg_args args2;
+	args2.a["id"] = unverified.id.to_string();
+	args2.token("11");
+	send_dht_response(t.dht_node, request, unverified.ep(), args2);
+	check(2, 1);
+
+	g_sent_packets.clear();
+	g_got_peers.clear();
+}
+
 TORRENT_TEST(get_peers_v6)
 {
 	if (supports_ipv6())
@@ -2317,6 +2388,58 @@ TORRENT_TEST(mutable_get_salt_v6)
 	if (supports_ipv6())
 		test_mutable_get(rand_v6, true);
 }
+
+namespace {
+
+// a properly signed response is still rejected if the item is too large
+void test_mutable_get_size(int const str_len, bool const accept)
+{
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+
+	udp::endpoint const initial_node(rand_v4(), 1234);
+	dht::node_id const initial_node_id = to_hash("1111111111222222222233333333334444444444");
+	t.dht_node.m_table.add_node(node_entry{initial_node_id, initial_node, 10, true});
+
+	g_got_items.clear();
+	g_sent_packets.clear();
+	t.dht_node.get_item(pk, std::string(), get_mutable_item_cb);
+
+	TEST_EQUAL(g_sent_packets.size(), 1);
+	if (g_sent_packets.empty())
+		return;
+
+	bdecode_node request;
+	node_from_entry(g_sent_packets.front().second, request);
+	g_sent_packets.clear();
+
+	entry const value(std::string(std::size_t(str_len), 'a'));
+	std::vector<char> buf;
+	bencode(std::back_inserter(buf), value);
+	sequence_number const seq(4);
+	signature const sig = sign_mutable_item(buf, empty_salt, seq, pk, sk);
+
+	send_dht_response(t.dht_node,
+		request,
+		initial_node,
+		msg_args().token("10").port(1234).value(value).key(pk).sig(sig).seq(seq));
+
+	TEST_EQUAL(int(g_got_items.size()), accept ? 1 : 0);
+	g_got_items.clear();
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(mutable_get_max_size)
+{
+	// "996:" + 996 bytes is exactly max_item_size
+	test_mutable_get_size(996, true);
+}
+
+TORRENT_TEST(mutable_get_oversized) { test_mutable_get_size(997, false); }
 
 TORRENT_TEST(immutable_get)
 {
@@ -2586,6 +2709,88 @@ TORRENT_TEST(mutable_put)
 		g_put_item.clear();
 		g_put_count = 0;
 	}
+}
+
+namespace {
+
+// runs the get phase of a put, answering every get with a token, and
+// returns the number of put queries sent
+int count_put_queries(dht_test_setup& t, lt::aux::array<node_entry, 8> const& nodes)
+{
+	int idx = -1;
+	for (auto const& node : nodes)
+	{
+		++idx;
+		auto const packet = find_packet(node.ep());
+		TEST_CHECK(packet != g_sent_packets.end());
+		if (packet == g_sent_packets.end())
+			continue;
+
+		bdecode_node response;
+		node_from_entry(packet->second, response);
+		std::array<char, 11> tok;
+		std::snprintf(tok.data(), tok.size(), "%02d", idx);
+
+		msg_args args;
+		args.token(tok.data()).port(1234).nid(node.id).nodes({node});
+		send_dht_response(t.dht_node, response, node.ep(), args);
+		g_sent_packets.erase(packet);
+	}
+
+	int puts = 0;
+	for (auto const& p : g_sent_packets)
+	{
+		entry const* const q = p.second.find_key("q");
+		if (q && q->type() == entry::string_t && q->string() == "put")
+			++puts;
+	}
+	g_sent_packets.clear();
+	return puts;
+}
+
+void test_mutable_put_invalid(std::string const& salt, entry const& value)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+
+	g_sent_packets.clear();
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+	t.sett.set_int(settings_pack::dht_search_branching, 8);
+
+	lt::aux::array<node_entry, 8> const nodes = build_nodes();
+	for (auto const& n : nodes)
+		t.dht_node.m_table.add_node(n);
+
+	g_put_item.assign(value, salt, sequence_number(1), pk, sk);
+	int responses = -1;
+	t.dht_node.put_item(
+		pk,
+		salt,
+		[&](dht::item const&, int const num) { responses = num; },
+		put_mutable_item_data_cb);
+
+	TEST_EQUAL(g_sent_packets.size(), 8);
+
+	// every node would reject the put, so it must not be sent
+	TEST_EQUAL(count_put_queries(t, nodes), 0);
+	TEST_EQUAL(responses, 0);
+
+	g_put_item.clear();
+	g_put_count = 0;
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(mutable_put_oversized_value)
+{
+	// bencodes to "997:..." which is 1001 bytes
+	test_mutable_put_invalid({}, entry(std::string(997, 'a')));
+}
+
+TORRENT_TEST(mutable_put_oversized_salt)
+{
+	test_mutable_put_invalid(std::string(std::size_t(max_salt_size + 1), 's'), entry("foobar"));
 }
 
 TORRENT_TEST(traversal_done)
@@ -2927,6 +3132,107 @@ TORRENT_TEST(signing_oversized_salt)
 	TEST_EQUAL(verify_mutable_item(test_content, salt, sequence_number(1), pk, sig2), true);
 }
 
+namespace {
+
+std::vector<char> encoded_string(int const len)
+{
+	std::vector<char> ret;
+	bencode(std::back_inserter(ret), entry(std::string(std::size_t(len), 'a')));
+	return ret;
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(verify_item_size_limit)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	sequence_number const seq(1);
+
+	// the length prefix counts towards the limit
+	std::vector<char> const max_v = encoded_string(996);
+	TEST_EQUAL(int(max_v.size()), max_item_size);
+	signature sig = sign_mutable_item(max_v, empty_salt, seq, pk, sk);
+	TEST_CHECK(verify_mutable_item(max_v, empty_salt, seq, pk, sig));
+
+	std::vector<char> const big_v = encoded_string(997);
+	TEST_EQUAL(int(big_v.size()), max_item_size + 1);
+	sig = sign_mutable_item(big_v, empty_salt, seq, pk, sk);
+	TEST_CHECK(!verify_mutable_item(big_v, empty_salt, seq, pk, sig));
+}
+
+TORRENT_TEST(verify_salt_size_limit)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	sequence_number const seq(1);
+	std::vector<char> const v = encoded_string(996);
+
+	std::string const max_salt(std::size_t(max_salt_size), 's');
+	signature sig = sign_mutable_item(v, max_salt, seq, pk, sk);
+	TEST_CHECK(verify_mutable_item(v, max_salt, seq, pk, sig));
+
+	std::string const big_salt(std::size_t(max_salt_size + 1), 's');
+	sig = sign_mutable_item(v, big_salt, seq, pk, sk);
+	TEST_CHECK(!verify_mutable_item(v, big_salt, seq, pk, sig));
+}
+
+TORRENT_TEST(sign_large_item)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+
+	std::vector<char> v = encoded_string(4995);
+	std::string const salt(2000, 's');
+	signature const sig = sign_mutable_item(v, salt, sequence_number(-1), pk, sk);
+
+	std::string canonical = "4:salt2000:" + salt + "3:seqi-1e1:v";
+	canonical.append(v.begin(), v.end());
+	TEST_CHECK(ed25519_verify(sig, canonical, pk));
+
+	// make sure the tail of the value is covered by the signature
+	v.back() = 'b';
+	TEST_CHECK(!(sign_mutable_item(v, salt, sequence_number(-1), pk, sk) == sig));
+}
+
+TORRENT_TEST(item_assign_large_value)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	sequence_number const seq(1);
+	auto const salt = "foobar"s;
+
+	item const i(entry(std::string(4995, 'a')), salt, seq, pk, sk);
+	TEST_CHECK(i.sig() == sign_mutable_item(encoded_string(4995), salt, seq, pk, sk));
+}
+
+TORRENT_TEST(item_unassigned_signature)
+{
+	public_key pk;
+	secret_key sk;
+	get_test_keypair(pk, sk);
+	std::string const salt = "foobar";
+	alignas(item) std::array<char, sizeof(item)> storage;
+	storage.fill(char(0xcc));
+	item* i = new (storage.data()) item(pk, salt);
+	TEST_CHECK(i->is_mutable());
+	TEST_CHECK(i->empty());
+	TEST_CHECK(i->pk() == pk);
+	TEST_CHECK(i->sig() == signature{});
+	TEST_CHECK(i->seq() == sequence_number(0));
+	i->~item();
+	storage.fill(char(0xcc));
+	i = new (storage.data()) item;
+	TEST_CHECK(!i->is_mutable());
+	TEST_CHECK(i->pk() == public_key{});
+	TEST_CHECK(i->sig() == signature{});
+	i->~item();
+}
+
 // TODO: 2 split this up into smaller test cases
 TORRENT_TEST(verify_message)
 {
@@ -3254,6 +3560,56 @@ TORRENT_TEST(routing_table_set_id)
 	TEST_EQUAL(intersection.size(), remaining_nodes.size());
 
 	print_state(std::cout, tbl);
+}
+
+TORRENT_TEST(routing_table_status_verified)
+{
+	auto sett = test_settings();
+	sett.set_bool(settings_pack::dht_prefer_verified_node_ids, false);
+	obs observer;
+	routing_table tbl(
+		to_hash("0000000000000000000000000000000000000000"), udp::v4(), 8, sett, &observer);
+
+	auto const node = [](bool const verified) {
+		address const ip = rand_v4();
+		node_id id = generate_id(ip);
+		if (!verified)
+			id[0] ^= 0x80;
+		TEST_EQUAL(verify_id(id, ip), verified);
+		return std::make_pair(id, udp::endpoint(ip, 6881));
+	};
+
+	node_id id;
+	udp::endpoint ep;
+	for (bool const v : {true, true, true, false, false})
+	{
+		std::tie(id, ep) = node(v);
+		tbl.node_seen(id, ep, 20);
+	}
+	for (bool const v : {true, false})
+	{
+		std::tie(id, ep) = node(v);
+		tbl.heard_about(id, ep);
+	}
+
+	std::vector<dht_routing_bucket> st;
+	tbl.status(st);
+
+	int nodes = 0;
+	int replacements = 0;
+	int verified = 0;
+	int verified_replacements = 0;
+	for (auto const& b : st)
+	{
+		TEST_CHECK(b.num_verified <= b.num_nodes);
+		TEST_CHECK(b.num_verified_replacements <= b.num_replacements);
+		nodes += b.num_nodes;
+		replacements += b.num_replacements;
+		verified += b.num_verified;
+		verified_replacements += b.num_verified_replacements;
+	}
+	TEST_EQUAL(nodes + replacements, 7);
+	TEST_EQUAL(verified + verified_replacements, 4);
 }
 
 TORRENT_TEST(routing_table_for_each)
@@ -3648,6 +4004,71 @@ TORRENT_TEST(unsorted_traversal_results)
 	results = algo->results();
 	TEST_CHECK(results.size() == eps.size());
 	TEST_CHECK(eps[5] == results[0]->target_ep());
+	algo->done();
+}
+
+namespace {
+
+struct invoking_algo final : test_algo
+{
+	using test_algo::test_algo;
+
+	bool invoke(observer_ptr o) override
+	{
+#if TORRENT_USE_ASSERTS
+		o->m_was_sent = true;
+#else
+		TORRENT_UNUSED(o);
+#endif
+		return true;
+	}
+};
+
+node_id id_at_distance(node_id const& target, std::uint8_t const first, std::uint32_t const tail)
+{
+	node_id ret = target;
+	ret[0] ^= first;
+	ret[16] ^= std::uint8_t(tail >> 24);
+	ret[17] ^= std::uint8_t(tail >> 16);
+	ret[18] ^= std::uint8_t(tail >> 8);
+	ret[19] ^= std::uint8_t(tail);
+	return ret;
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(traversal_keeps_in_flight_past_result_limit)
+{
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+
+	node_id const target = to_hash("1111111111111111111111111111111111111111");
+	auto const algo = std::make_shared<invoking_algo>(t.dht_node, target);
+
+	algo->add_entry(id_at_distance(target, 0xff, 0), rand_udp_ep(rand_v4), observer::flag_initial);
+	algo->start();
+	TEST_EQUAL(algo->invoke_count(), 1);
+	observer_ptr const distant = algo->results().front();
+
+	for (std::uint32_t i = 1; i <= 101; ++i)
+		algo->add_entry(id_at_distance(target, 0, i), rand_udp_ep(rand_v4), observer::flag_initial);
+
+	TEST_EQUAL(int(algo->results().size()), 101);
+	TEST_EQUAL(algo->num_sorted_results(), 101);
+	TEST_CHECK(algo->results().back() == distant);
+	TEST_EQUAL(algo->invoke_count(), 1);
+	TEST_CHECK(!(distant->flags & observer::flag_done));
+
+	// observer::done() is protected
+	distant->flags |= observer::flag_done;
+	algo->finished(distant);
+	TEST_CHECK(distant->flags & observer::flag_alive);
+	TEST_CHECK(algo->invoke_count() > 0);
+	TEST_CHECK(algo->results().front()->flags & observer::flag_queried);
+
+	algo->add_entry(id_at_distance(target, 0, 102), rand_udp_ep(rand_v4), observer::flag_initial);
+	TEST_EQUAL(int(algo->results().size()), 100);
+	TEST_CHECK(std::find(algo->results().begin(), algo->results().end(), distant)
+		== algo->results().end());
 	algo->done();
 }
 
@@ -4323,7 +4744,7 @@ node_entry n(ip_set* ips, char const* nid, bool verified = true, int rtt = 0, in
 	e.verified = verified;
 	e.rtt = static_cast<std::uint16_t>(rtt);
 	e.id = to_hash(nid);
-	if (failed != 0) e.timeout_count = static_cast<std::uint8_t>(failed);
+	e.timeout_count = static_cast<std::uint8_t>(failed);
 	return e;
 }
 }
@@ -4350,8 +4771,9 @@ TORRENT_TEST(replace_node_impl)
 	};
 	TEST_EQUAL(p.size(), 8);
 	TEST_CHECK(
-		replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")
-	, b, p, 0, 8, true LOGGER) == routing_table::node_added);
+		replace_node_impl(
+			n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"), b, p, 0, 8, true, false LOGGER)
+		== routing_table::node_added);
 	TEST_CHECK(b[4].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 	TEST_EQUAL(p.size(), 8);
 	}
@@ -4371,9 +4793,14 @@ TORRENT_TEST(replace_node_impl)
 		n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 500),
 	};
 	TEST_EQUAL(p.size(), 8);
-	TEST_CHECK(
-		replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 100)
-	, b, p, 0, 8, true LOGGER) != routing_table::node_added);
+	TEST_CHECK(replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 100),
+				   b,
+				   p,
+				   0,
+				   8,
+				   true,
+				   false LOGGER)
+		!= routing_table::node_added);
 	TEST_CHECK(b[4].id == to_hash("9fffffffffffffffffffffffffffffffffffffff"));
 	TEST_EQUAL(p.size(), 8);
 	}
@@ -4393,9 +4820,14 @@ TORRENT_TEST(replace_node_impl)
 		n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50),
 	};
 	TEST_EQUAL(p.size(), 8);
-	TEST_CHECK(
-		replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 50)
-	, b, p, 0, 8, true LOGGER) == routing_table::node_added);
+	TEST_CHECK(replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 50),
+				   b,
+				   p,
+				   0,
+				   8,
+				   true,
+				   false LOGGER)
+		== routing_table::node_added);
 	TEST_CHECK(b[5].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 	TEST_EQUAL(p.size(), 8);
 	}
@@ -4415,12 +4847,202 @@ TORRENT_TEST(replace_node_impl)
 		n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50, 1), // <== replaced
 	};
 	TEST_EQUAL(p.size(), 8);
-	TEST_CHECK(
-		replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 50)
-	, b, p, 0, 8, true LOGGER) == routing_table::node_added);
+	TEST_CHECK(replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 50),
+				   b,
+				   p,
+				   0,
+				   8,
+				   true,
+				   false LOGGER)
+		== routing_table::node_added);
 	TEST_CHECK(b[7].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 	TEST_EQUAL(p.size(), 8);
 	}
+}
+
+TORRENT_TEST(replace_node_impl_unverified)
+{
+	// a stale verified node is replaced by an unverified one
+	{
+		ip_set p;
+		dht::bucket_t b = {
+			n(&p, "1fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "3fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "5fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "7fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "9fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "dfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50, 1), // <== replaced
+		};
+		TEST_CHECK(
+			replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 10),
+				b,
+				p,
+				0,
+				8,
+				true,
+				true LOGGER)
+			== routing_table::node_added);
+		TEST_CHECK(b[7].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+		TEST_EQUAL(p.size(), 8);
+	}
+
+	// empty prefix slot, but all duplicates are verified and confirmed
+	{
+		ip_set p;
+		dht::bucket_t b = {
+			n(&p, "1fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "3fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "5fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "7fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 51),
+			n(&p, "dfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50),
+		};
+		TEST_CHECK(
+			replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 10),
+				b,
+				p,
+				0,
+				8,
+				true,
+				true LOGGER)
+			!= routing_table::node_added);
+		TEST_CHECK(b[5].id == to_hash("bfffffffffffffffffffffffffffffffffffffff"));
+		TEST_EQUAL(p.size(), 8);
+	}
+
+	// empty prefix slot, only the verified duplicate that was never pinged may
+	// be replaced, even though the confirmed one has a higher RTT
+	{
+		ip_set p;
+		dht::bucket_t b = {
+			n(&p, "1fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "3fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "5fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "7fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 50, 0xff), // <== replaced
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 500),
+			n(&p, "dfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50),
+		};
+		TEST_CHECK(
+			replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 10),
+				b,
+				p,
+				0,
+				8,
+				true,
+				true LOGGER)
+			== routing_table::node_added);
+		TEST_CHECK(b[4].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+		TEST_EQUAL(p.size(), 8);
+	}
+
+	// without keep_verified, confirmed verified nodes may be replaced
+	{
+		ip_set p;
+		dht::bucket_t b = {
+			n(&p, "1fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "3fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "5fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "7fffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "bfffffffffffffffffffffffffffffffffffffff", true, 51), // <== replaced
+			n(&p, "dfffffffffffffffffffffffffffffffffffffff", true, 50),
+			n(&p, "ffffffffffffffffffffffffffffffffffffffff", true, 50),
+		};
+		TEST_CHECK(
+			replace_node_impl(n(nullptr, "9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 10),
+				b,
+				p,
+				0,
+				8,
+				true,
+				false LOGGER)
+			== routing_table::node_added);
+		TEST_CHECK(b[5].id == to_hash("9fcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+		TEST_EQUAL(p.size(), 8);
+	}
+}
+
+namespace {
+enum class replacement_state
+{
+	unpinged,
+	confirmed,
+	failed
+};
+
+// fills the live and replacement buckets with verified nodes, then hears about
+// an unverified node. Returns the number of verified replacement nodes left
+int verified_replacements_after_unverified(replacement_state const state)
+{
+	auto sett = test_settings();
+	sett.set_bool(settings_pack::dht_extended_routing_table, false);
+	sett.set_bool(settings_pack::dht_prefer_verified_node_ids, true);
+	obs observer;
+	routing_table tbl(
+		to_hash("0000000000000000000000000000000000000000"), udp::v4(), 8, sett, &observer);
+
+	auto const node = [](bool const verified) {
+		address const ip = rand_v4();
+		node_id id = generate_id(ip);
+		if (!verified)
+			id[0] ^= 0x80;
+		TEST_EQUAL(verify_id(id, ip), verified);
+		return std::make_pair(id, udp::endpoint(ip, 6881));
+	};
+
+	node_id id;
+	udp::endpoint ep;
+	for (int i = 0; i < 8; ++i)
+	{
+		std::tie(id, ep) = node(true);
+		tbl.node_seen(id, ep, 20);
+	}
+	std::vector<std::pair<node_id, udp::endpoint>> replacements;
+	for (int i = 0; i < 8; ++i)
+	{
+		replacements.push_back(node(true));
+		tbl.heard_about(replacements.back().first, replacements.back().second);
+	}
+	if (state != replacement_state::unpinged)
+	{
+		// the live bucket is full, so this confirms the replacement entry in
+		// place
+		for (auto const& r : replacements)
+			tbl.node_seen(r.first, r.second, 20);
+	}
+	if (state == replacement_state::failed)
+	{
+		for (auto const& r : replacements)
+			tbl.node_failed(r.first, r.second);
+	}
+
+	std::tie(id, ep) = node(false);
+	tbl.heard_about(id, ep);
+
+	std::vector<dht_routing_bucket> st;
+	tbl.status(st);
+	TEST_EQUAL(st.size(), 1);
+	if (st.empty())
+		return -1;
+	TEST_EQUAL(st[0].num_nodes, 8);
+	TEST_EQUAL(st[0].num_verified, 8);
+	TEST_EQUAL(st[0].num_replacements, 8);
+	return st[0].num_verified_replacements;
+}
+} // anonymous namespace
+
+TORRENT_TEST(routing_table_unverified_keeps_verified_replacements)
+{
+	TEST_EQUAL(verified_replacements_after_unverified(replacement_state::confirmed), 8);
+	// nodes we only heard about, or that stopped responding, are not protected
+	TEST_EQUAL(verified_replacements_after_unverified(replacement_state::unpinged), 7);
+	TEST_EQUAL(verified_replacements_after_unverified(replacement_state::failed), 7);
 }
 
 TORRENT_TEST(all_in_same_bucket)
@@ -4547,6 +5169,43 @@ TORRENT_TEST(rate_limit_accrue_limit)
 			TEST_CHECK(sm.has_quota());
 		}
 	});
+}
+
+TORRENT_TEST(rate_limit_short_pause)
+{
+	aux::session_settings sett;
+	sett.set_int(settings_pack::dht_upload_rate_limit, 8000);
+
+	io_context ios;
+	obs observer;
+	counters cnt;
+	auto dht_storage = dht_default_storage_constructor(sett);
+	dht_state s;
+
+	dht_tracker::send_fun_t const send = [](aux::listen_socket_handle const&,
+											 udp::endpoint const&,
+											 span<char const>,
+											 error_code&,
+											 aux::udp_send_flags_t) {};
+
+	dht_tracker dht(&observer, ios, send, sett, cnt, *dht_storage, std::move(s));
+	auto ls = dummy_listen_socket4();
+	aux::listen_socket_handle const handle(ls);
+	dht.new_socket(handle);
+
+	lt::dht::socket_manager& sm = dht;
+	TEST_CHECK(sm.has_quota());
+
+	// use up the whole quota, and another 2 seconds worth
+	entry e;
+	e["a"] = std::string(3 * 8000, 'a');
+	sm.send_packet(handle, e, udp::endpoint(addr4("4.4.4.4"), 4));
+	TEST_CHECK(!sm.has_quota());
+
+	// we should only have accrued quota corresponding to the time that has
+	// passed, not enough to make up for what we sent
+	std::this_thread::sleep_for(500ms);
+	TEST_CHECK(!sm.has_quota());
 }
 
 

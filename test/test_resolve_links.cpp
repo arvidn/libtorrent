@@ -122,7 +122,7 @@ TORRENT_TEST(resolve_links)
 				TORRENT_ASSERT(idx < file_index_t{fs.num_files()});
 				std::string const name =
 					fs.pad_file_at(idx) ? "(pad file)" : std::string(fs.file_name(idx));
-				std::printf("%*s --> %s\n", int(name.size()), name.data(), links[idx].c_str());
+				std::printf("%.*s --> %s\n", int(name.size()), name.data(), links[idx].c_str());
 			}
 		}
 

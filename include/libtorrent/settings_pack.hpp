@@ -569,7 +569,9 @@ namespace aux {
 			// trackers, and connect to regular IPs, not providing any
 			// anonymization. This may be useful if the user is not interested
 			// in the anonymization of i2p, but still wants to be able to
-			// connect to i2p peers.
+			// connect to i2p peers. Since all torrents in a session share one
+			// i2p destination, this also removes the anonymity of i2p-only
+			// torrents in the same session, see torrent_flags::allow_i2p_peers.
 			//
 			// This setting only applies to torrents that have neither the
 			// torrent_flags::allow_i2p_peers nor the
@@ -934,7 +936,9 @@ namespace aux {
 			enable_ip_notifier,
 
 			// when this is true, nodes whose IDs are derived from their source
-			// IP according to `BEP 42`_ are preferred in the routing table.
+			// IP according to `BEP 42`_ are preferred in the routing table. A
+			// node whose ID fails this check never evicts a responsive node whose
+			// ID passes it.
 			dht_prefer_verified_node_ids,
 
 			// determines if the routing table entries should restrict entries to one

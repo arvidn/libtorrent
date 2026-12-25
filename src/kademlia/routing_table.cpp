@@ -83,10 +83,17 @@ void ip_set::erase(address const& addr)
 		erase_one(m_ip4s, addr.to_v4().to_bytes());
 }
 
+namespace {
+int count_verified(bucket_t const& b)
+{
+	return static_cast<int>(
+		std::count_if(b.begin(), b.end(), [](node_entry const& e) { return e.verified; }));
+}
+}
+
 bool mostly_verified_nodes(bucket_t const& b)
 {
-	int const num_verified = static_cast<int>(std::count_if(b.begin(), b.end()
-		, [](node_entry const& e) { return e.verified; }));
+	int const num_verified = count_verified(b);
 	if (num_verified == 0 && b.size() > 0) return false;
 	return num_verified >= static_cast<int>(b.size()) * 2 / 3;
 }
@@ -125,24 +132,40 @@ std::uint8_t classify_prefix(int const bucket_idx, bool const last_bucket
 	return ret;
 }
 
-routing_table::add_node_status_t replace_node_impl(node_entry const& e
-	, bucket_t& b, ip_set& ips, int const bucket_index
-	, int const bucket_size_limit, bool const last_bucket
+routing_table::add_node_status_t replace_node_impl(node_entry const& e,
+	bucket_t& b,
+	ip_set& ips,
+	int const bucket_index,
+	int const bucket_size_limit,
+	bool const last_bucket,
+	bool const keep_verified
 #ifndef TORRENT_DISABLE_LOGGING
-	, dht_logger* log
+	,
+	dht_logger* log
 #endif
-	)
+)
 {
 	// if the bucket isn't full, we're not replacing anything, and this function
 	// should not have been called
 	TORRENT_ASSERT(int(b.size()) >= bucket_size_limit);
 
-	auto j = std::max_element(b.begin(), b.end()
-		, [](node_entry const& lhs, node_entry const& rhs)
-		{ return lhs.fail_count() < rhs.fail_count(); });
-	TORRENT_ASSERT(j != b.end());
+	// a BEP 42 verified ID is expensive to forge, but only for a node that has
+	// responded from that IP. One we just heard about, or one that has stopped
+	// responding, is not worth protecting
+	auto const evictable = [keep_verified](node_entry const& ne) {
+		return !keep_verified || !ne.verified || !ne.confirmed();
+	};
 
-	if (j->fail_count() > 0)
+	auto j = b.end();
+	for (auto k = b.begin(); k != b.end(); ++k)
+	{
+		if (!evictable(*k))
+			continue;
+		if (j == b.end() || k->fail_count() > j->fail_count())
+			j = k;
+	}
+
+	if (j != b.end() && j->fail_count() > 0)
 	{
 		// i points to a node that has been marked
 		// as stale. Replace it with this new one
@@ -201,10 +224,15 @@ routing_table::add_node_status_t replace_node_impl(node_entry const& e
 		// has more than one node.
 		TORRENT_ASSERT(!replace_candidates.empty());
 
+		std::erase_if(
+			replace_candidates, [&](bucket_t::iterator const it) { return !evictable(*it); });
+
 		// from these nodes, pick the "worst" one and replace it
-		j = *std::max_element(replace_candidates.begin(), replace_candidates.end()
-			, [](bucket_t::iterator lhs, bucket_t::iterator rhs)
-			{ return *lhs < *rhs; });
+		j = replace_candidates.empty()
+			? b.end()
+			: *std::max_element(replace_candidates.begin(),
+				  replace_candidates.end(),
+				  [](bucket_t::iterator lhs, bucket_t::iterator rhs) { return *lhs < *rhs; });
 	}
 
 	if (j != b.end())
@@ -271,6 +299,8 @@ void routing_table::status(std::vector<dht_routing_bucket>& s) const
 		dht_routing_bucket b;
 		b.num_nodes = int(i.live_nodes.size());
 		b.num_replacements = int(i.replacements.size());
+		b.num_verified = count_verified(i.live_nodes);
+		b.num_verified_replacements = count_verified(i.replacements);
 		s.push_back(b);
 	}
 }
@@ -294,6 +324,8 @@ void routing_table::status(session_status& s) const
 		dht_routing_bucket b;
 		b.num_nodes = int(i.live_nodes.size());
 		b.num_replacements = int(i.replacements.size());
+		b.num_verified = count_verified(i.live_nodes);
+		b.num_verified_replacements = count_verified(i.replacements);
 		b.last_active = 0;
 		s.dht_routing_table.push_back(b);
 	}
@@ -816,13 +848,23 @@ ip_ok:
 
 	if (can_split) return need_bucket_split;
 
+	bool const keep_verified =
+		!e.verified && m_settings.get_bool(settings_pack::dht_prefer_verified_node_ids);
+
 	if (e.confirmed())
 	{
-		auto const ret = replace_node_impl(e, b, m_ips, bucket_index, bucket_size_limit, last_bucket
+		auto const ret = replace_node_impl(e,
+			b,
+			m_ips,
+			bucket_index,
+			bucket_size_limit,
+			last_bucket,
+			keep_verified
 #ifndef TORRENT_DISABLE_LOGGING
-			, m_log
+			,
+			m_log
 #endif
-			);
+		);
 		if (ret != need_bucket_split) return ret;
 	}
 
@@ -851,15 +893,21 @@ ip_ok:
 		// if the replacement bucket is full, remove the oldest entry
 		// but prefer nodes that haven't been pinged, since they are
 		// less reliable than this one, that has been pinged
-		j = std::find_if(rb.begin(), rb.end()
-			, [] (node_entry const& ne) { return !ne.pinged(); });
+		j = std::find_if(rb.begin(), rb.end(), [](node_entry const& ne) { return !ne.pinged(); });
 		if (j == rb.end())
 		{
-			auto const ret = replace_node_impl(e, rb, m_ips, bucket_index, m_bucket_size, last_bucket
+			auto const ret = replace_node_impl(e,
+				rb,
+				m_ips,
+				bucket_index,
+				m_bucket_size,
+				last_bucket,
+				keep_verified
 #ifndef TORRENT_DISABLE_LOGGING
-				, nullptr
+				,
+				nullptr
 #endif
-				);
+			);
 			return ret == node_added ? node_added : failed_to_add;
 		}
 		m_ips.erase(j->addr());

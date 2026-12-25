@@ -17,6 +17,7 @@ see LICENSE file.
 #include <libtorrent/kademlia/dht_observer.hpp> // for dht_logger
 #include <libtorrent/kademlia/dht_settings.hpp>
 #include <libtorrent/kademlia/io.hpp>
+#include <libtorrent/kademlia/node_id.hpp> // for verify_id
 #include <libtorrent/aux_/socket_io.hpp> // for read_*_endpoint
 #include <libtorrent/alert_types.hpp> // for dht_lookup
 #include <libtorrent/aux_/time.hpp>
@@ -234,28 +235,30 @@ void traversal_algorithm::add_entry(node_id const& id
 
 	if (m_results.size() > 100)
 	{
-		std::for_each(m_results.begin() + 100, m_results.end()
-			, [this](std::shared_ptr<observer> const& ptr)
+		// dropping the last outstanding request, possibly the one whose reply is
+		// being processed, would leave nothing to advance the traversal. The
+		// branch factor bounds how far past the limit this can grow
+		auto const in_flight = [](observer_ptr const& ob) {
+			return (ob->flags
+					   & (observer::flag_queried | observer::flag_failed | observer::flag_alive))
+				== observer::flag_queried;
+		};
+
+		// some of the removed entries may be in the sorted prefix. The new
+		// boundary must be counted before remove_if() compacts the range. Both
+		// scans only cover the few entries past the limit
+		auto const first_dropped = m_results.begin() + 100;
+		if (m_sorted_results > 100)
 		{
-			if ((ptr->flags & (observer::flag_queried | observer::flag_failed | observer::flag_alive))
-				== observer::flag_queried)
-			{
-				// set the done flag on any outstanding queries to prevent them from
-				// calling finished() or failed()
-				ptr->flags |= observer::flag_done;
-				TORRENT_ASSERT(m_invoke_count > 0);
-				--m_invoke_count;
-
-				if (ptr->flags & observer::flag_short_timeout)
-					restore_branch_factor();
-			}
-
-#if TORRENT_USE_ASSERTS
-			ptr->m_was_abandoned = true;
-#endif
-		});
-		m_results.resize(100);
-		m_sorted_results = std::min(std::int8_t(100), m_sorted_results);
+			m_sorted_results = aux::numeric_cast<std::int16_t>(100
+				+ std::count_if(first_dropped, m_results.begin() + m_sorted_results, in_flight));
+		}
+		// TODO: use std::erase_if() in C++20
+		m_results.erase(std::remove_if(first_dropped,
+							m_results.end(),
+							[&](observer_ptr const& ob) { return !in_flight(ob); }),
+			m_results.end());
+		TORRENT_ASSERT(std::size_t(m_sorted_results) <= m_results.size());
 	}
 }
 
@@ -289,6 +292,10 @@ void traversal_algorithm::traverse(node_id const& id, udp::endpoint const& addr)
 			, m_id);
 	}
 #endif
+
+	++m_nodes_returned;
+	if (verify_id(id, addr.address()))
+		++m_verified_nodes_returned;
 
 	if (filtered(addr))
 		return;
@@ -331,6 +338,8 @@ void traversal_algorithm::finished(observer_ptr o)
 	o->flags |= observer::flag_alive;
 
 	++m_responses;
+	if (verify_id(o->id(), o->target_addr()))
+		++m_verified_responses;
 	TORRENT_ASSERT(m_invoke_count > 0);
 	--m_invoke_count;
 	bool const is_done = add_requests();
@@ -612,6 +621,9 @@ void traversal_algorithm::status(dht_lookup& l)
 	INVARIANT_CHECK;
 	l.timeouts = m_timeouts;
 	l.responses = m_responses;
+	l.verified_responses = m_verified_responses;
+	l.nodes_returned = m_nodes_returned;
+	l.verified_nodes_returned = m_verified_nodes_returned;
 	l.outstanding_requests = m_invoke_count;
 	l.branch_factor = m_branch_factor;
 	l.type = name();
@@ -665,9 +677,8 @@ void traversal_algorithm::check_invariant() const
 #if TORRENT_USE_ASSERTS
 		TORRENT_ASSERT(!o.m_in_constructor);
 		TORRENT_ASSERT(o.m_in_use);
-		TORRENT_ASSERT(o.m_was_sent == bool(o.flags & observer::flag_queried) || (o.flags & observer::flag_failed));
-		if (o.m_was_abandoned)
-			TORRENT_ASSERT(o.flags & observer::flag_done);
+		TORRENT_ASSERT(o.m_was_sent == bool(o.flags & observer::flag_queried)
+			|| (o.flags & observer::flag_failed));
 #endif
 	}
 
@@ -720,13 +731,14 @@ void traversal_observer::reply(msg const& m)
 	dht_observer* logger = get_observer();
 	if (logger != nullptr && logger->should_log(dht_logger::traversal))
 	{
-		std::array<char, 41> hex_id;
-		aux::to_hex({id.string_ptr(), 20}, hex_id.data());
-		hex_id.back() = '\0';
+		std::array<char, 41> hex_id{};
+		bool const valid_id = id && id.string_length() == 20;
+		if (valid_id)
+			aux::to_hex({id.string_ptr(), 20}, hex_id.data());
 		logger->log(dht_logger::traversal,
 			"[%u] RESPONSE id: %s invoke-count: %d addr: %s type: %s",
 			algorithm()->id(),
-			hex_id.data(),
+			valid_id ? hex_id.data() : "<invalid>",
 			algorithm()->invoke_count(),
 			aux::print_endpoint(target_ep()).c_str(),
 			algorithm()->name());

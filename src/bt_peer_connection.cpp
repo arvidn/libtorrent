@@ -171,6 +171,22 @@ namespace {
 	}
 #endif
 
+	void bt_peer_connection::maybe_toggle_protocol_hint(bool const toggle)
+	{
+		auto const t = associated_torrent().lock();
+		TORRENT_ASSERT(t);
+		torrent_peer* const pi = peer_info_struct();
+		TORRENT_ASSERT(pi);
+		if (!toggle || !t->info_hash().has_v1() || !t->info_hash().has_v2())
+			return;
+
+		// the hint may be wrong, and a v1-only peer drops a v2 handshake without
+		// saying why. A completed handshake records the protocol actually used
+		pi->flags.set(torrent_peer::protocol_v2, !protocol_v2());
+		if (protocol_v2())
+			fast_reconnect(true);
+	}
+
 	void bt_peer_connection::on_connected()
 	{
 		if (is_disconnecting()) return;
@@ -206,6 +222,14 @@ namespace {
 			if (pi->address_type() == peer_address_type::rtc)
 				out_policy = settings_pack::pe_disabled;
 #endif
+		// with pe_enabled, pe_support is toggled as well. Only toggle the
+		// protocol after the plaintext attempt, so every combination is tried
+		maybe_toggle_protocol_hint(out_policy != settings_pack::pe_enabled
+			|| !(peer_info_struct()->flags & torrent_peer::pe_support));
+#else
+		maybe_toggle_protocol_hint(true);
+#endif
+#if !defined TORRENT_DISABLE_ENCRYPTION
 #ifndef TORRENT_DISABLE_LOGGING
 		// session_impl::sanitize_settings() guarantees this is one of
 		// pe_forced, pe_enabled or pe_disabled
@@ -747,8 +771,7 @@ namespace {
 
 		// this is a v1 peer in a hybrid torrent
 		// indicate that we support upgrading to v2
-		if (!(peer_info_struct()->flags & torrent_peer::protocol_v2)
-			&& m_ti->info_hashes().has_v2())
+		if (!protocol_v2() && m_ti->info_hashes().has_v2())
 		{
 			*(ptr + 7) |= 0x10;
 		}
@@ -1144,7 +1167,7 @@ namespace {
 		TORRENT_ASSERT(received >= 0);
 		received_bytes(0, received);
 
-		if (!(peer_info_struct()->flags & torrent_peer::protocol_v2))
+		if (!protocol_v2())
 		{
 			disconnect(errors::invalid_message, operation_t::bittorrent, peer_error);
 			return;
@@ -1217,7 +1240,7 @@ namespace {
 		TORRENT_ASSERT(received >= 0);
 		received_bytes(0, received);
 
-		if (!(peer_info_struct()->flags & torrent_peer::protocol_v2))
+		if (!protocol_v2())
 		{
 			disconnect(errors::invalid_message, operation_t::bittorrent, peer_error);
 			return;
@@ -1313,7 +1336,7 @@ namespace {
 		TORRENT_ASSERT(received >= 0);
 		received_bytes(0, received);
 
-		if (!(peer_info_struct()->flags & torrent_peer::protocol_v2))
+		if (!protocol_v2())
 		{
 			disconnect(errors::invalid_message, operation_t::bittorrent, peer_error);
 			return;
@@ -1889,7 +1912,7 @@ namespace {
 	void bt_peer_connection::maybe_send_hash_request()
 	{
 		if (is_disconnecting() || m_hash_requests.size() > 1) return;
-		if (!(peer_info_struct()->flags & torrent_peer::protocol_v2))
+		if (!protocol_v2())
 			return;
 
 		auto t = associated_torrent().lock();
@@ -2090,10 +2113,11 @@ namespace {
 
 		// there is supposed to be a remote listen port
 		std::int64_t const listen_port = root.dict_find_int_value("p");
-		if (listen_port > 0 && listen_port <= 65535 && peer_info_struct() != nullptr
-			&& t->update_peer_port(int(listen_port), peer_info_struct(), peer_info::incoming))
+		if (listen_port > 0 && listen_port <= 65535 && peer_info_struct() != nullptr)
 		{
-			received_listen_port();
+			if (t->update_peer_port(int(listen_port), peer_info_struct(), peer_info::incoming))
+				received_listen_port();
+			// a duplicate of another connection's endpoint disconnects this one
 			if (is_disconnecting()) return;
 		}
 
@@ -2110,8 +2134,12 @@ namespace {
 			m_client_version = aux::sanitize_encoding(client_info);
 		}
 
-		int const reqq = int(root.dict_find_int_value("reqq"));
-		if (reqq > 0) max_out_request_queue(reqq);
+		std::int64_t const reqq = root.dict_find_int_value("reqq");
+		if (reqq > 0)
+		{
+			max_out_request_queue(int(std::min(
+				reqq, std::int64_t(m_settings.get_int(settings_pack::max_out_request_queue)))));
+		}
 
 		if (root.dict_find_int_value("upload_only", 0))
 			set_upload_only(true);
@@ -3027,8 +3055,7 @@ namespace {
 					hasher h(req2);
 					h.update(tih);
 					if (h.final() == oih)
-						peer_info_struct()->flags.set(
-							torrent_peer::protocol_v2, v == protocol_version::V2);
+						set_protocol_v2(v == protocol_version::V2);
 				});
 
 				m_rc4 = init_pe_rc4_handler(m_dh_key_exchange->get_secret()
@@ -3494,12 +3521,12 @@ namespace {
 						disconnect(errors::invalid_info_hash, operation_t::bittorrent);
 						return;
 					}
-					peer_info_struct()->flags |= torrent_peer::protocol_v2;
+					set_protocol_v2(true);
 				}
 				else if (!m_ti->info_hashes().has_v2()
 					|| peer_hash != m_ti->info_hashes().get(protocol_version::V2))
 				{
-					peer_info_struct()->flags &= ~torrent_peer::protocol_v2;
+					set_protocol_v2(false);
 				}
 			}
 			else
@@ -3511,7 +3538,7 @@ namespace {
 				if (m_ti->info_hashes().has_v2()
 					&& peer_hash == m_ti->info_hashes().get(protocol_version::V2))
 				{
-					peer_info_struct()->flags |= torrent_peer::protocol_v2;
+					set_protocol_v2(true);
 				}
 				else if (peer_hash != associated_info_hash()
 					|| associated_info_hash().is_all_zeros())
@@ -3526,13 +3553,19 @@ namespace {
 				{
 					// the peer answered with the v1 hash, so whatever gossip
 					// claimed about v2 support was wrong
-					peer_info_struct()->flags &= ~torrent_peer::protocol_v2;
+					set_protocol_v2(false);
 				}
 
 #ifndef TORRENT_DISABLE_LOGGING
 				peer_log(peer_log_alert::incoming, peer_log_alert::handshake, "info_hash received");
 #endif
 			}
+
+			// the fast reconnect only exists to retry a failed encryption or
+			// protocol guess, which this handshake has now settled
+			m_fast_reconnect = false;
+			if (torrent_peer* pi = peer_info_struct())
+				pi->fast_reconnects = 0;
 
 			// if this is a local connection, we have already
 			// sent the handshake

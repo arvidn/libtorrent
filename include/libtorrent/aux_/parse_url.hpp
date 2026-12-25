@@ -52,6 +52,12 @@ parse_url_components(string_view url, error_code& ec);
 TORRENT_EXTRA_EXPORT std::tuple<std::string, std::string> split_url(
 	std::string url, error_code& ec);
 
+// returns true if the url contains characters RFC 3986 requires to be
+// percent-encoded, i.e. control characters and space. URLs are written
+// verbatim into the HTTP request line we send, so an un-encoded CR or LF
+// lets the URL inject headers or split the request.
+TORRENT_EXTRA_EXPORT bool url_has_unencoded_chars(string_view url);
+
 // returns true if the hostname contains any IDNA (internationalized domain
 // name) labels.
 TORRENT_EXTRA_EXPORT bool is_idna(string_view hostname);
