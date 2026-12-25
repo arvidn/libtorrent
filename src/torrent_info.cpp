@@ -1465,6 +1465,9 @@ TORRENT_VERSION_NAMESPACE_4
 		// triggers for a negative value, silently defeating the bound
 		TORRENT_ASSERT_PRECOND(cfg.max_symlink_hops >= 0);
 		cfg.max_symlink_hops = std::max(cfg_in.max_symlink_hops, 0);
+#if TORRENT_ABI_VERSION < 4
+		m_sanitize_flags = cfg.sanitize_flags;
+#endif
 		if (info.type() != bdecode_node::dict_t)
 		{
 			ec = errors::torrent_info_no_dict;
