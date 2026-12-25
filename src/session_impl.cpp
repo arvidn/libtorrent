@@ -2735,6 +2735,19 @@ retry:
 			, m_settings.get_int(settings_pack::i2p_inbound_length_variance)
 			, m_settings.get_int(settings_pack::i2p_outbound_length_variance)
 		};
+		if (m_settings.get_int(settings_pack::i2p_protocol) == settings_pack::i2p_i2cp)
+		{
+			if (m_i2p_listen_socket)
+			{
+				error_code ignore;
+				m_i2p_listen_socket->close(ignore);
+			}
+			m_i2p_conn.open_i2cp(m_settings.get_str(settings_pack::i2p_hostname),
+				m_settings.get_int(settings_pack::i2p_port),
+				session_options,
+				std::bind(&session_impl::on_i2p_open, this, _1));
+			return;
+		}
 		m_i2p_conn.open(m_settings.get_str(settings_pack::i2p_hostname)
 			, m_settings.get_int(settings_pack::i2p_port)
 			, session_options
@@ -2796,6 +2809,14 @@ retry:
 		if (m_abort) return;
 		if (!m_i2p_conn.is_open()) return;
 
+		if (auto session = m_i2p_conn.i2cp())
+		{
+			session->incoming = [this](i2cp_stream s) {
+				if (!m_abort)
+					incoming_connection(socket_type(std::move(s)));
+			};
+			return;
+		}
 		if (m_i2p_listen_socket) return;
 		m_i2p_listen_socket.emplace(
 			instantiate_connection(m_io_context, m_i2p_conn.proxy()

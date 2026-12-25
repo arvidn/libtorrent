@@ -71,10 +71,32 @@ namespace libtorrent {
 		, m_io_service(ios)
 	{}
 
-	i2p_connection::~i2p_connection() = default;
+	i2p_connection::~i2p_connection()
+	{
+		if (m_i2cp)
+			m_i2cp->close();
+	}
+
+	void i2p_connection::open_i2cp(std::string const& hostname,
+		int port,
+		i2p_session_options const& options,
+		aux::i2cp_session::open_handler handler)
+	{
+		if (m_i2cp && !m_i2cp->stopped() && m_hostname == hostname && m_port == port)
+			return;
+		error_code ignore;
+		close(ignore);
+		m_hostname = hostname;
+		m_port = port;
+		m_i2cp = std::make_shared<aux::i2cp_session>(m_io_service);
+		m_i2cp->open(hostname, port, options, std::move(handler));
+	}
 
 	void i2p_connection::close(error_code& e)
 	{
+		if (m_i2cp)
+			m_i2cp->close();
+		m_i2cp.reset();
 		if (m_sam_socket) m_sam_socket->close(e);
 		drop_session(boost::asio::error::operation_aborted);
 		m_i2p_local_endpoint.clear();

@@ -358,7 +358,7 @@ namespace aux {
 			proxy_username,
 			proxy_password,
 
-			// sets the i2p_ SAM bridge to connect to. set the port with the
+			// sets the i2p_ SAM bridge or I2CP router. Set its port with the
 			// ``i2p_port`` setting. Unless this is set, i2p torrents are not
 			// supported. This setting is separate from the other proxy settings
 			// since i2p torrents and their peers are orthogonal. You can have
@@ -1983,7 +1983,7 @@ namespace aux {
 			// the port of the proxy server
 			proxy_port,
 
-			// sets the i2p_ SAM bridge port to connect to. set the hostname with
+			// sets the i2p_ SAM bridge or I2CP router port. Set the hostname with
 			// the ``i2p_hostname`` setting.
 			//
 			// .. _i2p: http://www.i2p2.de
@@ -2160,13 +2160,10 @@ namespace aux {
 			// operations. This file size limit is specified in 16 kiB blocks.
 			mmap_file_size_cutoff,
 
-			// Configures the SAM session
-			// quantity of I2P inbound and outbound tunnels [1..16].
-			// number of hops for I2P inbound and outbound tunnels [0..7]
-			// Changing these will not trigger a reconnect to the SAM bridge,
-			// they will take effect the next time the SAM connection is
-			// re-established (by restarting or changing i2p_hostname or
-			// i2p_port).
+			// The quantity of inbound and outbound I2P tunnels [1..16] and
+			// the number of hops per tunnel [0..7]. Changes take effect on
+			// the next SAM or I2CP session, for example after changing
+			// i2p_hostname, i2p_port or i2p_protocol.
 			i2p_inbound_quantity,
 			i2p_outbound_quantity,
 			i2p_inbound_length,
@@ -2209,7 +2206,23 @@ namespace aux {
 			// to 0 to disable WebTorrent offers.
 			max_webtorrent_offers,
 
+			// Selects the protocol used to connect to the I2P router.
+			// The default is i2p_sam. Set i2p_i2cp to connect directly to
+			// a trusted router over plain TCP (normally port 7654). Both
+			// protocols use i2p_hostname, i2p_port and the tunnel settings.
+			// I2CP supports only peers and trackers with Ed25519 signing keys.
+			// Changing the protocol creates a new destination.
+			i2p_protocol,
+
 			max_int_setting_internal
+		};
+
+		enum i2p_protocol_t : std::uint8_t
+		{
+			// Use the SAM bridge.
+			i2p_sam = 0,
+			// Use I2CP with Ed25519 streaming peers.
+			i2p_i2cp = 1
 		};
 
 		// hidden
@@ -2398,7 +2411,7 @@ namespace aux {
 #if TORRENT_USE_I2P
 			// internal
 			// This is used internally to communicate with the
-			// http_tracker_connection. To configure an i2p SAM bridge, set
+			// http_tracker_connection. To configure an I2P router, set
 			// i2p_hostname and i2p_port.
 			i2p_proxy
 #endif

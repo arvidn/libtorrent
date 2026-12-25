@@ -23,6 +23,7 @@ see LICENSE file.
 #include <cstdio>
 
 #include "libtorrent/aux_/proxy_base.hpp"
+#include "libtorrent/aux_/i2cp_session.hpp"
 #include "libtorrent/aux_/string_util.hpp"
 #include "libtorrent/aux_/vector.hpp"
 #include "libtorrent/aux_/proxy_settings.hpp"
@@ -568,8 +569,16 @@ public:
 
 	aux::proxy_settings proxy() const;
 
+	std::shared_ptr<aux::i2cp_session> i2cp() const { return m_i2cp; }
+	void open_i2cp(std::string const& hostname,
+		int port,
+		i2p_session_options const& options,
+		aux::i2cp_session::open_handler handler);
+
 	bool is_open() const
 	{
+		if (m_i2cp)
+			return m_i2cp->ready();
 		return m_sam_socket
 			&& m_sam_socket->is_open()
 			&& m_state != sam_connecting;
@@ -578,6 +587,11 @@ public:
 	void open(std::string const& hostname, int port,
 		i2p_session_options const& session_options, Handler handler)
 	{
+		if (m_i2cp)
+		{
+			error_code ignore;
+			close(ignore);
+		}
 		// we already seem to have a session to this SAM router
 		if (m_hostname == hostname
 			&& m_port == port
@@ -619,11 +633,16 @@ public:
 
 	// TODO: make this a string_view
 	char const* session_id() const { return m_session_id.c_str(); }
-	std::string const& local_endpoint() const { return m_i2p_local_endpoint; }
+	std::string const& local_endpoint() const
+	{
+		return m_i2cp && m_i2cp->ready() ? m_i2cp->endpoint() : m_i2p_local_endpoint;
+	}
 
 	template <typename Handler>
 	void async_name_lookup(char const* name, Handler handler)
 	{
+		if (m_i2cp)
+			return m_i2cp->lookup(name, std::move(handler));
 		// without a SAM session nothing would ever drain the queue
 		if (!m_sam_socket)
 		{
@@ -758,6 +777,7 @@ private:
 		std::move(h)(e);
 	}
 
+	std::shared_ptr<aux::i2cp_session> m_i2cp;
 	// to talk to i2p SAM bridge
 	std::shared_ptr<i2p_stream> m_sam_socket;
 	std::string m_hostname;

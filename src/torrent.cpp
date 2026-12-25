@@ -8468,6 +8468,9 @@ namespace {
 #if TORRENT_USE_I2P
 		if (peerinfo->is_i2p_addr)
 		{
+			if (auto session = m_ses.i2p_conn().i2cp())
+				return aux::socket_type(aux::i2cp_stream(std::move(session), peerinfo->dest()));
+
 			// It's not entirely obvious why this peer connection is not marked as
 			// one. The main feature of a peer connection is that whether or not we
 			// proxy it is configurable. When we use i2p, we want to always prox

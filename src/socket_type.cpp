@@ -76,7 +76,7 @@ namespace aux {
 #if TORRENT_USE_I2P
 	bool is_i2p(socket_type const& s)
 	{
-		return std::get_if<i2p_stream>(&s);
+		return std::get_if<i2p_stream>(&s) || std::get_if<i2cp_stream>(&s);
 	}
 #endif
 
@@ -93,6 +93,7 @@ namespace aux {
 		socket_type_t operator()(http_stream const&) const { return socket_type_t::http; }
 		socket_type_t operator()(utp_stream const&) const { return socket_type_t::utp; }
 #if TORRENT_USE_I2P
+		socket_type_t operator()(i2cp_stream const&) const { return socket_type_t::i2p; }
 		socket_type_t operator()(i2p_stream const&) const { return socket_type_t::i2p; }
 #endif
 #if TORRENT_USE_RTC

@@ -178,6 +178,9 @@ set(libtorrent_aux_include_files
 	disk_tick_thread.hpp
 	disk_job_fence.hpp
 	disk_job_pool.hpp
+	i2cp.hpp
+	i2cp_stream.hpp
+	i2cp_session.hpp
 	drive_info.hpp
 	ed25519.hpp
 	enum_net.hpp
@@ -364,6 +367,9 @@ set(sources
 	http_connection.cpp
 	http_parser.cpp
 	http_tracker_connection.cpp
+	i2cp.cpp
+	i2cp_stream.cpp
+	i2cp_session.cpp
 	i2p_stream.cpp
 	identify_client.cpp
 	instantiate_connection.cpp
@@ -874,12 +880,15 @@ else()
 	target_compile_definitions(torrent-rasterbar PUBLIC TORRENT_DISABLE_ENCRYPTION)
 endif()
 
+if (dht OR i2p)
+	target_sources(torrent-rasterbar PRIVATE ${ed25519_sources})
+endif()
+
 if (dht)
 	target_sources(torrent-rasterbar PRIVATE
 		${libtorrent_kademlia_include_files}
 		include/libtorrent/aux_/hasher512.hpp
 		${kademlia_sources}
-		${ed25519_sources}
 	)
 else()
 	target_compile_definitions(torrent-rasterbar PUBLIC TORRENT_DISABLE_DHT)
