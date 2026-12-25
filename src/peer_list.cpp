@@ -721,6 +721,14 @@ namespace libtorrent::aux {
 					c.disconnect(errors::duplicate_peer_id, operation_t::bittorrent);
 					return false;
 				}
+				else if (i->connection->failed())
+				{
+					// the existing connection is going away, keep the new one
+					TORRENT_ASSERT(m_locked_peer == nullptr);
+					m_locked_peer = i;
+					i->connection->disconnect(errors::duplicate_peer_id, operation_t::bittorrent);
+					m_locked_peer = nullptr;
+				}
 #if TORRENT_USE_I2P
 				else if (!i2p_dest.empty())
 				{
@@ -729,8 +737,7 @@ namespace libtorrent::aux {
 					// outgoing connection. Both ends compare the same two
 					// destinations, so they agree on which connection to close
 
-					bool const disconnect1 =
-						c.is_outgoing() == (i2p_dest < our_dest) && !i->connection->failed();
+					bool const disconnect1 = c.is_outgoing() == (i2p_dest < our_dest);
 
 #ifndef TORRENT_DISABLE_LOGGING
 					if (c.should_log(peer_log_alert::info))
@@ -782,10 +789,9 @@ namespace libtorrent::aux {
 
 					// decide which peer connection to disconnect
 					// if the ports are equal, pick on at random
-					bool disconnect1 = ((our_port < other_port) && !outgoing1)
+					bool const disconnect1 = ((our_port < other_port) && !outgoing1)
 						|| ((our_port > other_port) && outgoing1)
 						|| ((our_port == other_port) && random(1));
-					disconnect1 &= !i->connection->failed();
 
 #ifndef TORRENT_DISABLE_LOGGING
 					if (c.should_log(peer_log_alert::info))
