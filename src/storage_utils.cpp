@@ -27,6 +27,7 @@ see LICENSE file.
 #if TORRENT_HAS_SYMLINK
 #include <unistd.h> // for symlink()
 #include <fcntl.h> // for openat()
+#include <sys/stat.h> // for lstat()
 #include "libtorrent/aux_/file_descriptor.hpp"
 #endif
 
@@ -238,8 +239,24 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 			}
 			else if (declared_symlink)
 			{
-				create_symlink(
-					lexically_relative(parent_path(f.file_path(i)), f.symlink(i)), new_path, ec);
+				std::string const target =
+					lexically_relative(parent_path(f.file_path(i)), f.symlink(i));
+				create_symlink(target, new_path, ec);
+				// only replace the existing entry once create_symlink() has
+				// validated the directory it's in
+				struct ::stat dst;
+				if (flags == move_flags_t::always_replace_files
+					&& ec.operation == operation_t::symlink
+					&& ec.ec == boost::system::errc::file_exists
+					&& ::lstat(new_path.c_str(), &dst) == 0
+					&& (S_ISREG(dst.st_mode) || S_ISLNK(dst.st_mode)))
+				{
+					remove(new_path, ec.ec);
+					if (ec.ec)
+						ec.operation = operation_t::file_remove;
+					else
+						create_symlink(target, new_path, ec);
+				}
 				if (!ec)
 				{
 					copied_files[i] = true;
