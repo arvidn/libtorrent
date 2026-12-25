@@ -1993,18 +1993,7 @@ TORRENT_TEST(resume_data_have_pieces)
 }
 #endif
 
-#if TORRENT_ABI_VERSION < 4
 namespace {
-
-// the torrent_info carries the resolved duplicate filenames, but
-// renamed_files doesn't, as with the deprecated torrent_info constructors
-add_torrent_params torrent_with_duplicate_filenames()
-{
-	add_torrent_params p = make_torrent(
-		{{"dup/foo.txt", 1024}, {"dup/foo.txt", 1024}}, 16 * 1024, lt::create_torrent::v1_only);
-	p.renamed_files.clear();
-	return p;
-}
 
 std::map<file_index_t, std::string> saved_renamed_files(add_torrent_params p)
 {
@@ -2022,25 +2011,64 @@ std::map<file_index_t, std::string> saved_renamed_files(add_torrent_params p)
 	return ra->params.renamed_files;
 }
 
-} // anonymous namespace
-
-TORRENT_TEST(resume_duplicate_filenames_torrent_info)
+// the torrent_info has no duplicate filenames resolved
+add_torrent_params unresolved_duplicate_filenames()
 {
-	add_torrent_params p = torrent_with_duplicate_filenames();
-	auto renamed = saved_renamed_files(std::move(p));
-	TEST_EQUAL(renamed.size(), 1);
-	TEST_EQUAL(renamed[1_file], combine_path("dup", "foo.1.txt"));
+	add_torrent_params const resolved = make_torrent(
+		{{"dup/foo.txt", 1024}, {"dup/foo.txt", 1024}}, 16 * 1024, lt::create_torrent::v1_only);
+	auto const info = resolved.ti->info_section();
+	error_code ec;
+	add_torrent_params p;
+	p.ti =
+		std::make_shared<torrent_info>(bdecode(info), ec, load_torrent_limits{}, from_info_section);
+	TEST_CHECK(!ec);
+	return p;
 }
 
-TORRENT_TEST(resume_duplicate_filenames_torrent_info_override)
+} // anonymous namespace
+
+TORRENT_TEST(resume_duplicate_filenames_unresolved)
+{
+	auto const renamed = saved_renamed_files(unresolved_duplicate_filenames());
+	TEST_CHECK(renamed
+		== (std::map<file_index_t, std::string>{{1_file, combine_path("dup", "foo.1.txt")}}));
+}
+
+TORRENT_TEST(resume_duplicate_filenames_unresolved_override)
 {
 	// an explicit rename in add_torrent_params takes precedence over the
-	// resolved name in the torrent_info
-	add_torrent_params p = torrent_with_duplicate_filenames();
+	// resolved name
+	add_torrent_params p = unresolved_duplicate_filenames();
 	p.renamed_files[1_file] = combine_path("dup", "bar.txt");
-	auto renamed = saved_renamed_files(std::move(p));
-	TEST_EQUAL(renamed.size(), 1);
-	TEST_EQUAL(renamed[1_file], combine_path("dup", "bar.txt"));
+	auto const renamed = saved_renamed_files(std::move(p));
+	TEST_CHECK(
+		renamed == (std::map<file_index_t, std::string>{{1_file, combine_path("dup", "bar.txt")}}));
+}
+
+#if TORRENT_ABI_VERSION < 4
+TORRENT_TEST(resume_torrent_info_renamed_file)
+{
+	// a rename in the torrent_info, without it in
+	// add_torrent_params::renamed_files
+	add_torrent_params p = make_torrent(
+		{{"dir/foo.txt", 1024}, {"dir/bar.txt", 1024}}, 16 * 1024, lt::create_torrent::v1_only);
+	p.ti->rename_file(1_file, combine_path("dir", "renamed.txt"));
+	auto const renamed = saved_renamed_files(std::move(p));
+	TEST_CHECK(renamed
+		== (std::map<file_index_t, std::string>{{1_file, combine_path("dir", "renamed.txt")}}));
+}
+
+TORRENT_TEST(resume_torrent_info_renamed_file_override)
+{
+	// an explicit rename in add_torrent_params takes precedence over the
+	// rename in the torrent_info
+	add_torrent_params p = make_torrent(
+		{{"dir/foo.txt", 1024}, {"dir/bar.txt", 1024}}, 16 * 1024, lt::create_torrent::v1_only);
+	p.ti->rename_file(1_file, combine_path("dir", "renamed.txt"));
+	p.renamed_files[1_file] = combine_path("dir", "user.txt");
+	auto const renamed = saved_renamed_files(std::move(p));
+	TEST_CHECK(renamed
+		== (std::map<file_index_t, std::string>{{1_file, combine_path("dir", "user.txt")}}));
 }
 
 TORRENT_TEST(resume_torrent_info_remap_files)
@@ -2051,6 +2079,34 @@ TORRENT_TEST(resume_torrent_info_remap_files)
 		lt::create_torrent::v1_only);
 	file_storage remapped;
 	remapped.add_file(combine_path("dir", "all"), 3 * 1024);
+	p.ti->remap_files(remapped);
+	TEST_CHECK(saved_renamed_files(std::move(p)).empty());
+}
+
+TORRENT_TEST(resume_torrent_info_remap_files_same_count)
+{
+	// remapping to the same number of files, but with different boundaries,
+	// is not a rename
+	add_torrent_params p = make_torrent(
+		{{"dir/a", 1024}, {"dir/b", 512}, {"dir/c", 512}}, 16 * 1024, lt::create_torrent::v1_only);
+	file_storage remapped;
+	remapped.add_file(combine_path("dir", "x"), 512);
+	remapped.add_file(combine_path("dir", "y"), 512);
+	remapped.add_file(combine_path("dir", "z"), 1024);
+	p.ti->remap_files(remapped);
+	TEST_CHECK(saved_renamed_files(std::move(p)).empty());
+}
+
+TORRENT_TEST(resume_torrent_info_remap_files_duplicate_filenames)
+{
+	// resolving the duplicate filenames of the remapped files would yield
+	// renames that don't apply to the original layout
+	add_torrent_params p = make_torrent(
+		{{"dir/a", 1024}, {"dir/b", 512}, {"dir/c", 512}}, 16 * 1024, lt::create_torrent::v1_only);
+	file_storage remapped;
+	remapped.add_file(combine_path("dup", "foo.txt"), 512);
+	remapped.add_file(combine_path("dup", "foo.txt"), 512);
+	remapped.add_file(combine_path("dup", "bar.txt"), 1024);
 	p.ti->remap_files(remapped);
 	TEST_CHECK(saved_renamed_files(std::move(p)).empty());
 }

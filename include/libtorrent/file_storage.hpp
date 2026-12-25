@@ -941,6 +941,14 @@ namespace aux {
 	TORRENT_EXTRA_EXPORT
 	bool files_compatible(file_storage const& lhs, file_storage const& rhs);
 
+#if TORRENT_ABI_VERSION < 4
+	// true if both have the same files at the same offsets, with the same
+	// symlinks, ignoring their names. Only then can the paths of one be used
+	// as renames of the other
+	TORRENT_EXTRA_EXPORT
+	bool same_file_layout(file_storage const& lhs, file_storage const& rhs);
+#endif
+
 	// returns the piece range that entirely falls within the specified file. the
 	// end piece is one-past the last piece that entirely falls within the file.
 	// i.e. the range can conveniently be iterated over. No edge partial pieces
