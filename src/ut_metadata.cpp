@@ -559,8 +559,8 @@ namespace {
 				"metadata size too big: %d",
 				total_size);
 #endif
-// #error post alert
-return false;
+			// TODO: post alert
+			return false;
 		}
 
 		// the first piece from a peer that didn't say how large the metadata
