@@ -25,6 +25,7 @@ see LICENSE file.
 #include "libtorrent/hasher.hpp"
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/aux_/numeric_cast.hpp"
+#include "libtorrent/aux_/resolve_duplicate_filenames.hpp"
 #include "libtorrent/download_priority.hpp" // for default_priority
 
 namespace libtorrent {
@@ -138,6 +139,20 @@ namespace {
 				load_torrent_limits cfg{};
 				cfg.max_pieces = piece_limit;
 				auto ti = std::make_shared<torrent_info>(info, err, cfg, from_info_section);
+
+				// "mapped_files" may be missing the resolved duplicate filenames.
+				// Where it has them, it overrides these when parsed below. This
+				// is best effort, a torrent may have been loaded with a higher
+				// max_duplicate_filenames, in which case "mapped_files" has to
+				// be relied on
+				if (!err)
+				{
+					error_code dup_err;
+					ret.renamed_files = aux::resolve_duplicate_filenames(
+						ti->layout(), cfg.max_duplicate_filenames, dup_err);
+					if (dup_err)
+						ret.renamed_files.clear();
+				}
 
 				if (err)
 				{
@@ -314,6 +329,21 @@ namespace {
 				ret.renamed_files[file_index_t(i)] = new_filename;
 			}
 		}
+
+#if TORRENT_ABI_VERSION < 4
+		// for backwards compatibility, make sure the file_storage returned by
+		// the deprecated files() has the final filenames as well
+		if (ret.ti)
+		{
+			file_index_t const end_file = ret.ti->layout().end_file();
+			for (auto const& entry : ret.renamed_files)
+			{
+				if (entry.first >= end_file)
+					continue;
+				ret.ti->rename_file(entry.first, entry.second);
+			}
+		}
+#endif
 
 		ret.added_time = std::time_t(rd.dict_find_int_value("added_time", 0));
 		ret.completed_time = std::time_t(rd.dict_find_int_value("completed_time", 0));

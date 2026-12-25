@@ -940,6 +940,114 @@ TORRENT_TEST(files_compatible_same_symlink)
 	TEST_CHECK(lt::aux::files_compatible(fs1, fs2));
 }
 
+#if TORRENT_ABI_VERSION < 4
+TORRENT_TEST(same_file_layout)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 2);
+
+	// names don't matter
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("other/a", 1);
+	fs2.add_file("other/b", 2);
+
+	TEST_CHECK(lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_num_files)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 2);
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 3);
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_size)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 2);
+	fs1.add_file("test/1", 1);
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 1);
+	fs2.add_file("test/1", 2);
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_pad_file)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 2, file_storage::flag_pad_file);
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 1);
+	fs2.add_file("test/1", 2);
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_symlink_flag)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 0, file_storage::flag_symlink, 0, "test/0");
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 1);
+	fs2.add_file("test/1", 0);
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+	TEST_CHECK(!lt::aux::same_file_layout(fs2, fs1));
+}
+
+TORRENT_TEST(same_file_layout_symlink_target)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 2);
+	fs1.add_file("test/2", 0, file_storage::flag_symlink, 0, "test/0");
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 1);
+	fs2.add_file("test/1", 2);
+	fs2.add_file("test/2", 0, file_storage::flag_symlink, 0, "test/1");
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_symlink_renamed)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 0, file_storage::flag_symlink, 0, "test/0");
+
+	file_storage fs2 = fs1;
+	fs2.rename_file(1_file, "test/renamed");
+
+	TEST_CHECK(lt::aux::same_file_layout(fs1, fs2));
+}
+#endif
+
 TORRENT_TEST(remove_tail_padding_not_last)
 {
 	file_storage fs1;
