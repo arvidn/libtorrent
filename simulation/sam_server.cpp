@@ -142,8 +142,10 @@ void sam_server::stop() { m_listen_socket.close(); }
 
 void sam_server::add_server_tunnel(std::string name, asio::ip::tcp::endpoint const target)
 {
-	m_state->tunnels.push_back({std::move(name), make_destination().first, target});
+	m_state->tunnels.push_back({std::move(name), make_destination(), target});
 }
+
+std::string sam_server::make_destination() { return sim::make_destination().first; }
 
 std::optional<lt::sha256_hash> sam_server::destination(asio::ip::address const& client) const
 {
@@ -156,6 +158,7 @@ std::optional<lt::sha256_hash> sam_server::destination(asio::ip::address const& 
 sam_connection::sam_connection(asio::io_context& ios, std::shared_ptr<sam_state> state)
 	: m_ios(ios)
 	, m_socket(ios)
+	, m_lookup_timer(ios)
 	, m_state(std::move(state))
 	, m_id(g_next_connection_id++)
 {}
@@ -205,15 +208,22 @@ void sam_connection::on_read(error_code const& ec, std::size_t const bytes_trans
 		read();
 		return;
 	}
-	if (m_conn_state == state_t::waiting)
+	if (m_conn_state == state_t::waiting || m_conn_state == state_t::lookup)
 	{
-		// held until pair_with() forwards it to the peer
+		// held until pair_with() forwards it to the peer, or the lookup is done
 		m_line_buffer.append(received);
 		read();
 		return;
 	}
 
 	m_line_buffer.append(received);
+	handle_lines();
+	if (m_conn_state != state_t::closed)
+		read();
+}
+
+void sam_connection::handle_lines()
+{
 	for (;;)
 	{
 		auto const pos = m_line_buffer.find('\n');
@@ -222,13 +232,10 @@ void sam_connection::on_read(error_code const& ec, std::size_t const bytes_trans
 		std::string const line = m_line_buffer.substr(0, pos);
 		m_line_buffer.erase(0, pos + 1);
 		handle_line(line);
-		if (m_conn_state == state_t::closed)
-			return;
 		// whatever follows STREAM CONNECT/ACCEPT is stream payload, not commands
 		if (m_conn_state != state_t::command)
 			break;
 	}
-	read();
 }
 
 void sam_connection::handle_line(std::string_view const line)
@@ -278,24 +285,36 @@ void sam_connection::session_create(std::string_view const id)
 
 void sam_connection::naming_lookup(std::string_view const name)
 {
-	if (m_state->on_lookup)
-		m_state->on_lookup(name);
-	sam_session const* s =
-		(name == "ME"_sv) ? m_state->find_session(m_session_id) : m_state->find_b32(name);
+	std::string destination;
+	if (sam_session const* s =
+			(name == "ME"_sv) ? m_state->find_session(m_session_id) : m_state->find_b32(name))
+		destination = s->destination;
+	else if (sam_tunnel const* t = m_state->find_tunnel(name))
+		destination = t->destination;
 
-	if (s != nullptr)
+	chrono::high_resolution_clock::duration delay{};
+	if (name != "ME"_sv && m_state->on_lookup)
+		delay = m_state->on_lookup(name, destination);
+
+	std::string reply = destination.empty()
+		? "NAMING REPLY RESULT=KEY_NOT_FOUND NAME=" + std::string(name) + "\n"
+		: "NAMING REPLY RESULT=OK NAME=" + std::string(name) + " VALUE=" + destination + "\n";
+	if (delay == delay.zero())
 	{
-		send(
-			"NAMING REPLY RESULT=OK NAME=" + std::string(name) + " VALUE=" + s->destination + "\n");
+		send(std::move(reply));
 		return;
 	}
-	if (sam_tunnel const* t = m_state->find_tunnel(name))
-	{
-		send(
-			"NAMING REPLY RESULT=OK NAME=" + std::string(name) + " VALUE=" + t->destination + "\n");
-		return;
-	}
-	send("NAMING REPLY RESULT=KEY_NOT_FOUND NAME=" + std::string(name) + "\n");
+
+	m_conn_state = state_t::lookup;
+	m_lookup_timer.expires_after(delay);
+	m_lookup_timer.async_wait(
+		[self = shared_from_this(), reply = std::move(reply)](error_code const&) mutable {
+			if (self->m_conn_state != state_t::lookup)
+				return;
+			self->m_conn_state = state_t::command;
+			self->send(std::move(reply));
+			self->handle_lines();
+		});
 }
 
 void sam_connection::stream_connect(std::string_view const id, std::string_view const dest)

@@ -51,12 +51,20 @@ struct sam_tunnel
 	asio::ip::tcp::endpoint target;
 };
 
+// called for every NAMING LOOKUP, except the one for ME. ``destination`` is
+// what the bridge would reply, empty if it doesn't know ``name``. Set it to
+// have the name resolve like an entry in the router's address book, or clear it
+// to fail the lookup. The return value is how long the lookup takes, the bridge
+// doesn't process the connection's next command until then.
+using lookup_handler = std::function<chrono::high_resolution_clock::duration(
+	std::string_view name, std::string& destination)>;
+
 struct sam_state
 {
 	std::map<std::string, sam_session, std::less<>> sessions;
 	std::vector<sam_tunnel> tunnels;
 	std::function<void(asio::ip::address const&)> on_session;
-	std::function<void(std::string_view)> on_lookup;
+	lookup_handler on_lookup;
 
 	sam_session* find_session(std::string_view id);
 	sam_session* find_destination(std::string_view b64);
@@ -82,6 +90,8 @@ private:
 		hello,
 		command,
 		waiting,
+		// a NAMING LOOKUP is in progress
+		lookup,
 		relay,
 		// the other end of the relay closed, flush what it sent us, then close
 		draining,
@@ -90,6 +100,7 @@ private:
 
 	void read();
 	void on_read(boost::system::error_code const& ec, std::size_t bytes_transferred);
+	void handle_lines();
 	void handle_line(std::string_view line);
 	void send(std::string buf);
 	void do_write();
@@ -108,6 +119,7 @@ private:
 
 	asio::io_context& m_ios;
 	asio::ip::tcp::socket m_socket;
+	asio::high_resolution_timer m_lookup_timer;
 	std::shared_ptr<sam_state> m_state;
 
 	state_t m_conn_state = state_t::hello;
@@ -142,8 +154,10 @@ struct sam_server
 	// to ``target``
 	void add_server_tunnel(std::string name, asio::ip::tcp::endpoint target);
 
-	// Observe NAMING LOOKUP commands, including the initial ME request.
-	void on_lookup(std::function<void(std::string_view)> f) { m_state->on_lookup = std::move(f); }
+	// a new, valid base64 destination
+	static std::string make_destination();
+
+	void on_lookup(lookup_handler f) { m_state->on_lookup = std::move(f); }
 
 	// called with the client's address when its session issues its first
 	// STREAM ACCEPT. libtorrent does that once its SAM connection is fully

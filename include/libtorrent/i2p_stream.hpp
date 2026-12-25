@@ -22,6 +22,7 @@ see LICENSE file.
 #include <boost/multi_index/sequenced_index.hpp>
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 
+#include <optional>
 #include <string>
 #include <vector>
 #include <functional>
@@ -601,8 +602,7 @@ public:
 		{
 			error_code ignore;
 			m_sam_socket->close(ignore);
-			m_active.reset();
-			m_last_was_tracker = false;
+			abort_active_lookup(boost::asio::error::operation_aborted);
 		}
 
 		m_state = sam_connecting;
@@ -698,6 +698,7 @@ private:
 	// returns false if dest is not a valid base64 destination
 	bool set_local_destination(string_view dest);
 
+	void abort_active_lookup(error_code const& ec);
 	void abort_name_lookups(error_code const& ec);
 	void drop_session(error_code const& ec);
 
@@ -789,17 +790,17 @@ private:
 	void queue_lookup(string_view name, name_lookup_handler handler, lookup_kind kind);
 	void next_lookup();
 
-	using lookup_queue = boost::multi_index_container<std::shared_ptr<lookup>,
+	using lookup_queue = boost::multi_index_container<lookup,
 		boost::multi_index::indexed_by<boost::multi_index::sequenced<>,
 			boost::multi_index::ordered_unique<
 				boost::multi_index::member<lookup, std::string, &lookup::name>,
 				std::less<>>>>;
 
-	std::shared_ptr<lookup> m_active;
+	// the lookup the SAM bridge is working on, it's not in m_pending
+	std::optional<lookup> m_active;
 	lookup_queue m_pending;
 	// Trackers precede peers in the sequence, FIFO within each group.
 	lookup_queue::iterator m_first_peer = m_pending.end();
-	bool m_last_was_tracker = false;
 
 	enum state_t
 	{

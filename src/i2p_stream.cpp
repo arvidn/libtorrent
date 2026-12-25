@@ -109,24 +109,26 @@ namespace libtorrent {
 		auto const match = names.find(name);
 		if (match != names.end())
 		{
-			(*match)->handlers.push_back(std::move(handler));
-			if (kind == lookup_kind::tracker && (*match)->kind == lookup_kind::peer)
-			{
-				// Promote a queued peer request when a tracker joins it.
-				auto const pos = m_pending.project<0>(match);
-				(*pos)->kind = kind;
-				if (pos == m_first_peer)
-					++m_first_peer;
-				else
-					m_pending.relocate(m_first_peer, pos);
-			}
+			auto const pos = m_pending.project<0>(match);
+			bool const promote = kind == lookup_kind::tracker && pos->kind == lookup_kind::peer;
+			m_pending.modify(pos, [&](lookup& l) {
+				l.handlers.push_back(std::move(handler));
+				if (promote)
+					l.kind = kind;
+			});
+			if (!promote)
+				return;
+			// Move a queued peer request ahead of the peers when a tracker
+			// joins it.
+			if (pos == m_first_peer)
+				++m_first_peer;
+			else
+				m_pending.relocate(m_first_peer, pos);
 			return;
 		}
 
-		auto req = std::make_shared<lookup>();
-		req->name.assign(name);
-		req->kind = kind;
-		req->handlers.push_back(std::move(handler));
+		lookup req{std::string(name), {}, kind};
+		req.handlers.push_back(std::move(handler));
 		auto const pos = kind == lookup_kind::tracker ? m_first_peer : m_pending.end();
 		auto const inserted = m_pending.insert(pos, std::move(req));
 		if (kind == lookup_kind::peer && m_first_peer == m_pending.end())
@@ -140,34 +142,44 @@ namespace libtorrent {
 		if (m_pending.empty())
 			return;
 
-		// Alternate while both classes have work, without delaying a tracker
-		// behind the entire backlog of peers.
-		auto const pos = m_last_was_tracker && m_first_peer != m_pending.end() ? m_first_peer
-																			   : m_pending.begin();
+		TORRENT_ASSERT(!m_active);
+		auto const pos = m_pending.begin();
 		if (pos == m_first_peer)
 			++m_first_peer;
-		m_active = *pos;
-		m_last_was_tracker = m_active->kind == lookup_kind::tracker;
+		// the name is the key of the index, it can't be moved from
+		m_active.emplace(lookup{pos->name, {}, pos->kind});
+		m_pending.modify(pos, [&](lookup& l) { m_active->handlers = std::move(l.handlers); });
 		m_pending.erase(pos);
 		do_name_lookup(
-			m_active->name, [this, request = m_active](error_code const& ec, char const* dest) {
-				// A replacement session may already have its own request.
-				if (request == m_active)
-					m_active.reset();
-				for (auto& handler : request->handlers)
+			m_active->name, [this, s = m_sam_socket](error_code const& ec, char const* dest) {
+				// The session was closed or replaced, which already failed
+				// this lookup. m_active may belong to the new session.
+				if (s != m_sam_socket)
+					return;
+				// a handler may look up the same name again
+				lookup const done = std::move(*m_active);
+				m_active.reset();
+				for (auto const& handler : done.handlers)
 					handler(ec, dest);
 			});
 	}
 
+	void i2p_connection::abort_active_lookup(error_code const& ec)
+	{
+		if (!m_active)
+			return;
+		for (auto& handler : m_active->handlers)
+			post(m_io_service, [h = std::move(handler), ec] { h(ec, nullptr); });
+		m_active.reset();
+	}
+
 	void i2p_connection::abort_name_lookups(error_code const& ec)
 	{
-		// The active request completes with its socket. Drop our reference
-		// now so a new session cannot join it.
-		m_active.reset();
-		m_last_was_tracker = false;
+		abort_active_lookup(ec);
+		// the handlers may keep their owners alive
 		for (auto const& request : m_pending)
-			for (auto& handler : request->handlers)
-				post(m_io_service, [h = std::move(handler), ec] { h(ec, nullptr); });
+			for (auto const& handler : request.handlers)
+				post(m_io_service, [h = handler, ec] { h(ec, nullptr); });
 		m_pending.clear();
 		m_first_peer = m_pending.end();
 	}
