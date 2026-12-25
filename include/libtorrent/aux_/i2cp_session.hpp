@@ -63,7 +63,7 @@ private:
 	std::string m_endpoint;
 	std::string m_id;
 	open_handler m_open;
-	std::array<char, 5> m_header;
+	std::array<char, 5> m_header{};
 	std::string m_body;
 	std::deque<std::string> m_queue;
 	std::map<std::uint32_t, lookup_request> m_lookups;

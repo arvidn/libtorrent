@@ -30,7 +30,7 @@ struct client
 		: socket(ios)
 	{}
 	asio::ip::tcp::socket socket;
-	std::array<char, 5> header;
+	std::array<char, 5> header{};
 	std::string body;
 	std::string dest;
 	std::deque<std::string> queue;

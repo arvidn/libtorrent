@@ -2217,6 +2217,8 @@ namespace aux {
 			max_int_setting_internal
 		};
 
+		// values for ``settings_pack::i2p_protocol``; selects the protocol
+		// used to connect to the I2P router.
 		enum i2p_protocol_t : std::uint8_t
 		{
 			// Use the SAM bridge.

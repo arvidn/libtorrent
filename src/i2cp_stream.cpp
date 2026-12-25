@@ -166,9 +166,7 @@ std::vector<packet> stream::poll(tick now)
 	// Count only the ones that can actually elicit a reply.
 	auto const active = [this](auto const& entry) { return entry.second.time >= m_refill; };
 	auto const oldest = std::find_if(m_flight.begin(), m_flight.end(), active);
-	auto const timeout = [this](sent const& item) {
-		return item.timeout ? item.timeout : m_timeout;
-	};
+	auto const timeout = [this](sent const& i) { return i.timeout ? i.timeout : m_timeout; };
 	bool const probe =
 		oldest != m_flight.end() && now - oldest->second.time >= timeout(oldest->second);
 	if (probe)
