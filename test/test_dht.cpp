@@ -59,6 +59,7 @@ using namespace lt;
 using namespace lt::dht;
 using namespace std::placeholders;
 using namespace std::string_literals;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -4006,6 +4007,71 @@ TORRENT_TEST(unsorted_traversal_results)
 	algo->done();
 }
 
+namespace {
+
+struct invoking_algo final : test_algo
+{
+	using test_algo::test_algo;
+
+	bool invoke(observer_ptr o) override
+	{
+#if TORRENT_USE_ASSERTS
+		o->m_was_sent = true;
+#else
+		TORRENT_UNUSED(o);
+#endif
+		return true;
+	}
+};
+
+node_id id_at_distance(node_id const& target, std::uint8_t const first, std::uint32_t const tail)
+{
+	node_id ret = target;
+	ret[0] ^= first;
+	ret[16] ^= std::uint8_t(tail >> 24);
+	ret[17] ^= std::uint8_t(tail >> 16);
+	ret[18] ^= std::uint8_t(tail >> 8);
+	ret[19] ^= std::uint8_t(tail);
+	return ret;
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(traversal_keeps_in_flight_past_result_limit)
+{
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+
+	node_id const target = to_hash("1111111111111111111111111111111111111111");
+	auto const algo = std::make_shared<invoking_algo>(t.dht_node, target);
+
+	algo->add_entry(id_at_distance(target, 0xff, 0), rand_udp_ep(rand_v4), observer::flag_initial);
+	algo->start();
+	TEST_EQUAL(algo->invoke_count(), 1);
+	observer_ptr const distant = algo->results().front();
+
+	for (std::uint32_t i = 1; i <= 101; ++i)
+		algo->add_entry(id_at_distance(target, 0, i), rand_udp_ep(rand_v4), observer::flag_initial);
+
+	TEST_EQUAL(int(algo->results().size()), 101);
+	TEST_EQUAL(algo->num_sorted_results(), 101);
+	TEST_CHECK(algo->results().back() == distant);
+	TEST_EQUAL(algo->invoke_count(), 1);
+	TEST_CHECK(!(distant->flags & observer::flag_done));
+
+	// observer::done() is protected
+	distant->flags |= observer::flag_done;
+	algo->finished(distant);
+	TEST_CHECK(distant->flags & observer::flag_alive);
+	TEST_CHECK(algo->invoke_count() > 0);
+	TEST_CHECK(algo->results().front()->flags & observer::flag_queried);
+
+	algo->add_entry(id_at_distance(target, 0, 102), rand_udp_ep(rand_v4), observer::flag_initial);
+	TEST_EQUAL(int(algo->results().size()), 100);
+	TEST_CHECK(std::find(algo->results().begin(), algo->results().end(), distant)
+		== algo->results().end());
+	algo->done();
+}
+
 TORRENT_TEST(rpc_invalid_error_msg)
 {
 	// TODO: 3 use dht_test_setup class to simplify the node setup
@@ -5103,6 +5169,43 @@ TORRENT_TEST(rate_limit_accrue_limit)
 			TEST_CHECK(sm.has_quota());
 		}
 	});
+}
+
+TORRENT_TEST(rate_limit_short_pause)
+{
+	aux::session_settings sett;
+	sett.set_int(settings_pack::dht_upload_rate_limit, 8000);
+
+	io_context ios;
+	obs observer;
+	counters cnt;
+	auto dht_storage = dht_default_storage_constructor(sett);
+	dht_state s;
+
+	dht_tracker::send_fun_t const send = [](aux::listen_socket_handle const&,
+											 udp::endpoint const&,
+											 span<char const>,
+											 error_code&,
+											 aux::udp_send_flags_t) {};
+
+	dht_tracker dht(&observer, ios, send, sett, cnt, *dht_storage, std::move(s));
+	auto ls = dummy_listen_socket4();
+	aux::listen_socket_handle const handle(ls);
+	dht.new_socket(handle);
+
+	lt::dht::socket_manager& sm = dht;
+	TEST_CHECK(sm.has_quota());
+
+	// use up the whole quota, and another 2 seconds worth
+	entry e;
+	e["a"] = std::string(3 * 8000, 'a');
+	sm.send_packet(handle, e, udp::endpoint(addr4("4.4.4.4"), 4));
+	TEST_CHECK(!sm.has_quota());
+
+	// we should only have accrued quota corresponding to the time that has
+	// passed, not enough to make up for what we sent
+	std::this_thread::sleep_for(500ms);
+	TEST_CHECK(!sm.has_quota());
 }
 
 

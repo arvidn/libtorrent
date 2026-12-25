@@ -90,7 +90,6 @@ namespace libtorrent::aux {
 		friend void print_pieces(piece_picker const& p);
 
 	public:
-
 		enum
 		{
 			// the number of priority levels
@@ -100,7 +99,10 @@ namespace libtorrent::aux {
 			// max blocks per piece
 			// there are counters in downloading_piece that only have 15 bits to
 			// count blocks per piece, that's restricting this
-			max_blocks_per_piece = (1 << 15) - 1
+			max_blocks_per_piece = (1 << 15) - 1,
+			// downloading_piece::info_idx is 16 bits, with the max value
+			// reserved as invalid. Honest swarms come nowhere near this
+			max_downloading_pieces = (1 << 16) - 1
 		};
 
 		struct block_info
@@ -357,6 +359,14 @@ namespace libtorrent::aux {
 		// returns true if the block has been downloaded and written to disk
 		bool is_finished(piece_block block) const;
 
+		// returns false if the piece isn't downloading and there's no room for
+		// another downloading piece. mark_as_downloading(), mark_as_writing()
+		// and mark_as_finished() do nothing for blocks in such pieces
+		bool has_download_slot(piece_index_t const piece) const
+		{
+			return is_downloading(piece) || can_add_download_piece();
+		}
+
 		// marks this piece-block as queued for downloading
 		// options are flags from options_t.
 		bool mark_as_downloading(piece_block block, aux::torrent_peer* peer
@@ -464,7 +474,12 @@ namespace libtorrent::aux {
 
 		piece_count all_pieces() const;
 
-		int pad_bytes_in_piece(piece_index_t index) const;
+		int pad_bytes_in_piece(piece_index_t const index) const
+		{
+			if (!m_piece_map[index].has_pad)
+				return 0;
+			return lookup_pad_bytes(index);
+		}
 
 		// number of pieces whose hash has passed (but haven't necessarily
 		// been flushed to disk yet)
@@ -557,9 +572,22 @@ namespace libtorrent::aux {
 
 		span<block_info> mutable_blocks_for_piece(downloading_piece const& dp);
 
-		std::tuple<bool, bool, int, int> requested_from(
-			piece_picker::downloading_piece const& p
-			, int num_blocks_in_piece, aux::torrent_peer* peer) const;
+		// true if no payload block of the piece is requested, writing,
+		// finished or hashing. Pad blocks are always finished.
+		bool is_effectively_open(downloading_piece const& dp) const;
+
+		// the out-of-line part of pad_bytes_in_piece(), for pieces with pad
+		// bytes. Inlining it makes the callers of pad_bytes_in_piece() too big
+		// to be inlined into the picker's hot paths
+#if defined __GNUC__
+		__attribute__((noinline))
+#endif
+		int
+		lookup_pad_bytes(piece_index_t index) const;
+
+		std::tuple<bool, bool, int, int> requested_from(piece_picker::downloading_piece const& p,
+			int payload_blocks,
+			aux::torrent_peer* peer) const;
 
 		bool can_pick(piece_index_t piece, typed_bitfield<piece_index_t> const& bitmask) const;
 		bool is_piece_free(piece_index_t piece, typed_bitfield<piece_index_t> const& bitmask) const;
@@ -573,6 +601,7 @@ namespace libtorrent::aux {
 			piece_pos() {}
 			piece_pos(int const peer_count_, int const index_)
 				: peer_count(static_cast<std::uint16_t>(peer_count_))
+				, has_pad(0)
 				, download_state(static_cast<uint8_t>(piece_pos::piece_open))
 				, piece_priority(static_cast<std::uint8_t>(default_priority))
 				, index(index_)
@@ -643,7 +672,10 @@ namespace libtorrent::aux {
 
 			// the number of peers that has this piece
 			// (availability)
-			std::uint32_t peer_count : 26;
+			std::uint32_t peer_count:25;
+
+			// set if the piece has an entry in m_pads_in_piece
+			std::uint32_t has_pad:1;
 
 			// one of the download_queue_t values. This indicates whether this piece
 			// is currently being downloaded or not, and what state it's in if
@@ -788,6 +820,15 @@ namespace libtorrent::aux {
 		void update(int priority, prio_index_t elem_index);
 		// shuffles the given piece inside it's priority range
 		void shuffle(int priority, prio_index_t elem_index);
+
+		// ranges are recycled, so the number of downloading pieces can only
+		// grow when the free-list is empty
+		bool can_add_download_piece() const
+		{
+			return !m_free_block_infos.empty()
+				|| m_block_info.size()
+				< std::size_t(max_downloading_pieces) * std::size_t(blocks_per_piece());
+		}
 
 		std::vector<downloading_piece>::iterator add_download_piece(piece_index_t);
 		void erase_download_piece(std::vector<downloading_piece>::iterator i);

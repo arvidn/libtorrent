@@ -55,9 +55,10 @@ Extensions
 
 Bindings
 
-* python_
+* Rust_
+* Python_
 * Java_
-* golang_
+* Golang_
 * node_
 
 --------
@@ -103,8 +104,9 @@ Bindings
 .. _blog: https://blog.libtorrent.org
 
 .. _Java: https://github.com/frostwire/frostwire-jlibtorrent/
-.. _python: python_binding.html
-.. _golang: https://github.com/steeve/libtorrent-go
+.. _rust: https://github.com/frostwire/frostwire-rlibtorrent
+.. _Python: python_binding.html
+.. _Golang: https://github.com/steeve/libtorrent-go
 .. _node: https://github.com/fanatid/node-libtorrent
 
 .. _`Introduction, slides`: bittorrent.pdf

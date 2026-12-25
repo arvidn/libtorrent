@@ -953,6 +953,20 @@ bool utp_socket_impl::destroy()
 	m_write_buffer.clear();
 	m_write_buffer_size = 0;
 
+	for (auto& p : m_receive_buffer)
+		release_packet(std::move(p));
+	m_receive_buffer.clear();
+	m_receive_buffer_size = 0;
+
+	for (std::uint16_t i = std::uint16_t(m_inbuf.cursor()),
+					   end((m_inbuf.cursor() + m_inbuf.capacity()) & ACK_MASK);
+		 i != end;
+		 i = (i + 1) & ACK_MASK)
+	{
+		release_packet(m_inbuf.remove(i));
+	}
+	m_buffered_incoming_bytes = 0;
+
 	if ((state() == state_t::error_wait
 		|| state() == state_t::none
 		|| state() == state_t::syn_sent) && cancelled)
@@ -2262,6 +2276,14 @@ void utp_socket_impl::incoming(std::uint8_t const* buf, int size, packet_ptr p
 	TORRENT_ASSERT(!p || p->size - p->header_size == size);
 	TORRENT_ASSERT(!p || !buf);
 
+	// nobody will ever read it. The data is still ACKed, to let the remote
+	// complete the shutdown
+	if (m_userdata == nullptr)
+	{
+		release_packet(std::move(p));
+		return;
+	}
+
 	while (!m_read_buffer.empty())
 	{
 		UTP_LOGV("%8p: incoming: have user buffer (%d)\n", static_cast<void*>(this), m_read_buffer_size);
@@ -2397,6 +2419,15 @@ bool utp_socket_impl::consume_incoming_data(
 			return true;
 		}
 
+		// not reflected in the advertised window, since nothing would re-open
+		// it. The dropped packet is left un-ACKed, and its resend probes for
+		// space
+		if (int(m_receive_buffer.size()) >= max_buffered_packets())
+		{
+			UTP_LOGV("%8p: too many buffered packets, dropping packet\n", static_cast<void*>(this));
+			return true;
+		}
+
 		// we received a packet in order
 		incoming(ptr, payload_size, packet_ptr(), now);
 		m_ack_nr = (m_ack_nr + 1) & ACK_MASK;
@@ -2455,6 +2486,11 @@ bool utp_socket_impl::consume_incoming_data(
 				, static_cast<void*>(this), int(ph->seq_nr));
 			return true;
 		}
+
+		// nobody will read it. Not storing it means it won't be SACKed, so
+		// the remote will resend it and we drop it in order instead
+		if (m_userdata == nullptr)
+			return false;
 
 		// we don't need to save the packet header, just the payload
 		packet_ptr p = acquire_packet(payload_size);
@@ -2656,8 +2692,7 @@ bool utp_socket_impl::incoming_packet(span<char const> b
 		m_sm.inc_stats_counter(counters::utp_payload_pkts_in);
 
 	// the number of packets that'll fit in the reorder buffer
-	std::uint32_t const max_packets_reorder
-		= static_cast<std::uint32_t>(std::max(16, m_receive_buffer_capacity / 1100));
+	auto const max_packets_reorder = static_cast<std::uint32_t>(max_buffered_packets());
 
 	if (state() != state_t::none
 		&& state() != state_t::syn_sent

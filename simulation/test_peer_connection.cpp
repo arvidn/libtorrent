@@ -14,6 +14,7 @@ see LICENSE file.
 #include <limits>
 #include <string>
 #include <string_view>
+#include <memory>
 #include <vector>
 
 #include "libtorrent/session.hpp"
@@ -23,6 +24,7 @@ see LICENSE file.
 #include "libtorrent/alert_types.hpp"
 #include "libtorrent/disabled_disk_io.hpp"
 #include "libtorrent/aux_/random.hpp"
+#include "libtorrent/aux_/io_bytes.hpp"
 #include "libtorrent/aux_/peer_connection.hpp"
 #include "libtorrent/aux_/torrent.hpp"
 #include "libtorrent/torrent_flags.hpp"
@@ -410,7 +412,8 @@ void send_metadata(fake_peer& p, std::vector<char> const& metadata)
 }
 
 // a single-file, single-piece torrent, either v1-only or genuinely hybrid
-built_torrent build_torrent(bool const hybrid, std::string_view const root_cert = {})
+lt::add_torrent_params build_torrent_params(
+	bool const hybrid, std::string_view const root_cert = {})
 {
 	std::vector<lt::create_file_entry> fs;
 	fs.emplace_back("test-torrent/file.txt", 16 * 1024);
@@ -430,7 +433,12 @@ built_torrent build_torrent(bool const hybrid, std::string_view const root_cert 
 
 	std::vector<char> buf;
 	lt::bencode(std::back_inserter(buf), t.generate());
-	return from_params(lt::load_torrent_buffer(buf));
+	return lt::load_torrent_buffer(buf);
+}
+
+built_torrent build_torrent(bool const hybrid, std::string_view const root_cert = {})
+{
+	return from_params(build_torrent_params(hybrid, root_cert));
 }
 
 // BEP 78 hash_request / hashes / hash_reject payload: a 32-byte file root
@@ -588,6 +596,133 @@ TORRENT_TEST(piece_while_checking_is_discarded)
 	TEST_CHECK(unwanted_block);
 	TEST_CHECK(unwanted_block_while_checking);
 	TEST_CHECK(!block_finished);
+}
+
+namespace {
+
+// sends block 0 of pieces [0, count) without being asked, and returns whether
+// the peer was disconnected for it
+bool send_unsolicited_blocks(int const count)
+{
+	int unwanted_blocks = 0;
+	bool block_finished = false;
+	bool disconnected = false;
+	test_peer(
+		{},
+		[&](fake_peer& p, int const num_pieces) {
+			TEST_CHECK(count <= num_pieces);
+			// keep the peer choked and uninteresting, so nothing is requested
+			for (int i = 0; i < count; ++i)
+			{
+				std::vector<char> block(8 + lt::default_block_size, '\0');
+				block[3] = char(i);
+				p.send_message(7, block);
+			}
+		},
+		[&](lt::alert const* const a) {
+			if (lt::alert_cast<lt::unwanted_block_alert>(a))
+				++unwanted_blocks;
+			if (lt::alert_cast<lt::block_finished_alert>(a))
+				block_finished = true;
+			if (auto const* const pe = lt::alert_cast<lt::peer_error_alert>(a))
+			{
+				if (pe->error == lt::errors::invalid_piece)
+					disconnected = true;
+			}
+		});
+	TEST_EQUAL(unwanted_blocks, count);
+	TEST_CHECK(!block_finished);
+	return disconnected;
+}
+
+}
+
+// unsolicited blocks are discarded. A peer is tolerated until it has sent too
+// many of them
+TORRENT_TEST(unsolicited_blocks_are_discarded) { TEST_CHECK(!send_unsolicited_blocks(7)); }
+
+TORRENT_TEST(unsolicited_blocks_disconnect) { TEST_CHECK(send_unsolicited_blocks(8)); }
+
+// blocks requested before the torrent became a seed are not unsolicited, even
+// when they arrive out of order
+TORRENT_TEST(requested_blocks_after_seeding_out_of_order)
+{
+	int constexpr blocks_per_piece = 2;
+	lt::add_torrent_params params =
+		::create_test_torrent(2, lt::create_torrent::v1_only, blocks_per_piece);
+	auto const ti = params.ti;
+	lt::sha1_hash const info_hash = ti->info_hash();
+
+	fake_peer* peer = nullptr;
+	lt::torrent_handle h;
+	int requests = 0;
+	bool seeding = false;
+	int unwanted_blocks = 0;
+	bool peer_error = false;
+	run_fake_peer_session(
+		std::move(params),
+		info_hash,
+		[&](fake_peer& p) {
+			peer = &p;
+			p.set_reserved_bits({0, 0, 0, 0, 0, 0, 0, 0x04});
+			// only piece 0, so the peer isn't a seed and stays connected once
+			// we are
+			std::vector<bool> pieces(std::size_t(ti->num_pieces()), false);
+			pieces[0] = true;
+			p.send_bitfield(pieces);
+			p.send_message(1); // unchoke
+		},
+		[&](lt::alert const* a) {
+			if (auto const* const at = lt::alert_cast<lt::add_torrent_alert>(a))
+				h = at->handle;
+			if (auto const* const pl = lt::alert_cast<lt::peer_log_alert>(a))
+			{
+				if (pl->direction == lt::peer_log_alert::outgoing_message
+					&& pl->event_type == lt::peer_log_alert::request
+					&& ++requests == blocks_per_piece)
+				{
+					// become a seed while both blocks of piece 0 are in flight
+					for (lt::piece_index_t const piece : ti->piece_range())
+					{
+						std::vector<char> data(std::size_t(ti->piece_size(piece)));
+						lt::peer_request const r{piece, 0, ti->piece_size(piece)};
+						generate_block(data.data(), r, 0, ti->piece_length(), 0);
+						h.add_piece(piece, data.data());
+					}
+				}
+			}
+			if (auto const* const sc = lt::alert_cast<lt::state_changed_alert>(a))
+			{
+				if (sc->state == lt::torrent_status::seeding && !seeding)
+				{
+					seeding = true;
+					for (int const block : {1, 0})
+					{
+						std::vector<char> msg(8 + lt::default_block_size);
+						lt::peer_request const r{lt::piece_index_t{0},
+							block * lt::default_block_size,
+							lt::default_block_size};
+						char* ptr = msg.data();
+						lt::aux::write_uint32(0, ptr);
+						lt::aux::write_uint32(r.start, ptr);
+						generate_block(msg.data() + 8, r, 0, ti->piece_length(), 0);
+						peer->send_message(7, msg);
+					}
+					peer->flush_send_buffer();
+				}
+			}
+			if (lt::alert_cast<lt::unwanted_block_alert>(a))
+				++unwanted_blocks;
+			if (lt::alert_cast<lt::peer_error_alert>(a))
+				peer_error = true;
+		},
+		test_disk());
+
+	// otherwise the test did not exercise the seed path
+	TEST_EQUAL(requests, blocks_per_piece);
+	TEST_CHECK(seeding);
+	TEST_EQUAL(unwanted_blocks, 0);
+	TEST_CHECK(!peer_error);
 }
 
 // A piece deadline set while the files are being checked must not issue
@@ -751,3 +886,111 @@ TORRENT_TEST(ssl_torrent_magnet_disconnects_plaintext_peer)
 	TEST_CHECK(d.alerts == vec{lt::errors::requires_ssl_connection});
 }
 #endif
+
+namespace {
+
+using namespace std::literals::string_view_literals;
+
+// accepts any number of connections, records the info-hash of each
+// plaintext handshake (all zeros for an encrypted one) and closes it, like a
+// peer that doesn't know the info-hash it was given
+struct handshake_recorder
+{
+	handshake_recorder(sim::simulation& sim, char const* ip)
+		: m_ioc(sim, lt::make_address(ip))
+	{
+		lt::error_code ec;
+		m_acceptor.open(asio::ip::tcp::v4(), ec);
+		TEST_CHECK(!ec);
+		m_acceptor.bind(asio::ip::tcp::endpoint(asio::ip::address_v4::any(), 6881), ec);
+		TEST_CHECK(!ec);
+		m_acceptor.listen(10, ec);
+		TEST_CHECK(!ec);
+		accept();
+	}
+
+	void close() { m_acceptor.close(); }
+
+	std::vector<lt::sha1_hash> attempts;
+
+private:
+	void accept()
+	{
+		auto const s = std::make_shared<asio::ip::tcp::socket>(m_ioc);
+		m_acceptor.async_accept(*s, [this, s](lt::error_code const& ec) {
+			if (ec)
+				return;
+			auto const buf = std::make_shared<std::array<char, 68>>();
+			asio::async_read(
+				*s, asio::buffer(*buf), [this, s, buf](lt::error_code const& e, std::size_t) {
+					if (e)
+						return;
+					bool const plaintext = std::string_view(buf->data(), 20)
+						== "\x13"
+						   "BitTorrent protocol"sv;
+					attempts.push_back(
+						plaintext ? lt::sha1_hash(buf->data() + 28) : lt::sha1_hash());
+					s->close();
+				});
+			accept();
+		});
+	}
+
+	asio::io_context m_ioc;
+	asio::ip::tcp::acceptor m_acceptor{m_ioc};
+};
+
+// a peer hinted to support v2 may only support v1. The next attempt must fall
+// back to v1
+void test_v2_hint_toggle(int const enc_policy)
+{
+	sim::default_config cfg;
+	sim::simulation sim{cfg};
+	auto const ios = std::make_unique<sim::asio::io_context>(sim, lt::make_address_v4("50.0.0.1"));
+	lt::session_proxy zombie;
+
+	lt::session_params sp;
+	sp.settings = settings();
+	sp.settings.set_int(lt::settings_pack::out_enc_policy, enc_policy);
+	sp.settings.set_bool(lt::settings_pack::enable_outgoing_utp, false);
+	sp.disk_io_constructor = lt::disabled_disk_io_constructor;
+	auto ses = std::make_shared<lt::session>(sp, *ios);
+
+	handshake_recorder peer(sim, "60.0.0.1");
+
+	lt::add_torrent_params params = build_torrent_params(true);
+	lt::info_hash_t const ih = params.ti->info_hashes();
+	params.save_path = ".";
+	params.flags &= ~lt::torrent_flags::auto_managed;
+	params.flags &= ~lt::torrent_flags::paused;
+	ses->async_add_torrent(std::move(params));
+
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		if (auto const* at = lt::alert_cast<lt::add_torrent_alert>(a))
+			at->handle.connect_peer(ep("60.0.0.1", 6881), lt::peer_info::dht, lt::pex_lt_v2);
+	});
+
+	sim::timer t(sim, lt::seconds(700), [&](lt::error_code const&) {
+		peer.close();
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+
+	std::vector<lt::sha1_hash> plaintext;
+	for (auto const& h : peer.attempts)
+		if (!h.is_all_zeros())
+			plaintext.push_back(h);
+
+	TEST_CHECK(plaintext.size() >= 2);
+	if (plaintext.size() < 2)
+		return;
+	TEST_CHECK(plaintext[0] == ih.get(lt::protocol_version::V2));
+	TEST_CHECK(plaintext[1] == ih.get(lt::protocol_version::V1));
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(v2_hint_toggle_plaintext) { test_v2_hint_toggle(lt::settings_pack::pe_disabled); }
+
+TORRENT_TEST(v2_hint_toggle_pe_enabled) { test_v2_hint_toggle(lt::settings_pack::pe_enabled); }
