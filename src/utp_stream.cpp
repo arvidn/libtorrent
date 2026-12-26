@@ -1466,6 +1466,14 @@ void utp_socket_impl::remove_sack_header(packet* p)
 	p->size -= std::uint16_t(sack_size + 2);
 }
 
+bool utp_socket_impl::nagle_hold(int const size, int const full_size) const
+{
+	return m_bytes_in_flight > 0
+		&& size < full_size
+		&& m_nagle
+		&& compare_less_wrap(m_acked_seq_nr, m_nagle_seq_nr, ACK_MASK);
+}
+
 // sends a packet, pulls data from the write buffer (if there's any)
 // if ack is true, we need to send a packet regardless of if there's
 // any data. Returns true if we could send more data (i.e. call
@@ -1491,10 +1499,6 @@ bool utp_socket_impl::send_pkt(int const flags)
 	// we need to flush all payload before we can send the FIN packet, so don't
 	// store any payload in the nagle packet
 	bool const force = (flags & pkt_ack) || (flags & pkt_fin) || m_out_eof;
-
-	// when we want to close the outgoing stream, we need to send the
-	// remaining nagle packet even though it won't fill a packet.
-	bool const force_flush_nagle = m_out_eof && m_write_buffer_size;
 
 	// first see if we need to resend any packets
 
@@ -1599,6 +1603,14 @@ bool utp_socket_impl::send_pkt(int const flags)
 		}
 	}
 
+	// an ACK must go out now, but it doesn't need to carry payload. Each
+	// undersized packet in flight holds an MTU sized buffer while only its
+	// payload counts against the congestion window
+	bool const nagle_hold_payload = (flags & pkt_ack)
+		&& !m_out_eof
+		&& nagle_hold(payload_size, effective_mtu - header_size);
+	if (nagle_hold_payload) payload_size = 0;
+
 	// if we don't have any data to send, or can't send any data
 	// and we don't have any data to force, don't send a packet
 	if (payload_size == 0 && !force)
@@ -1623,10 +1635,11 @@ bool utp_socket_impl::send_pkt(int const flags)
 	// an force. For efficiency, pick up the nagle packet
 	// if there's room
 	// note that if there is a nagle packet, payload_size will include its
-	// size, so we won't take the first branch here
-	if (!m_nagle_packet || (payload_size == 0 && force && m_cwnd_full))
+	// size, so we won't take the first branch here, unless the window is
+	// full or nagle is holding the packet back
+	if (!m_nagle_packet || (payload_size == 0 && force && (m_cwnd_full || nagle_hold_payload)))
 	{
-		TORRENT_ASSERT(!(force_flush_nagle && m_nagle_packet));
+		TORRENT_ASSERT(!(m_out_eof && m_write_buffer_size && m_nagle_packet));
 		p = acquire_packet(effective_mtu);
 
 		if (payload_size)
@@ -1716,11 +1729,7 @@ bool utp_socket_impl::send_pkt(int const flags)
 		// did we fill up the whole mtu?
 		// if we didn't, we may still send it if there's
 		// no undersized packet currently in flight
-		if (m_bytes_in_flight > 0
-			&& int(p->size) < std::min(int(p->allocated), effective_mtu)
-			&& !force
-			&& m_nagle
-			&& compare_less_wrap(m_acked_seq_nr, m_nagle_seq_nr, ACK_MASK))
+		if (!force && nagle_hold(p->size, std::min(int(p->allocated), effective_mtu)))
 		{
 			// the packet is still not a full MSS, so put it back into the nagle
 			// packet
@@ -1746,12 +1755,7 @@ bool utp_socket_impl::send_pkt(int const flags)
 		TORRENT_ASSERT(ptr <= p->buf + p->header_size);
 	}
 
-	if (m_bytes_in_flight > 0
-		&& int(p->size) < std::min(int(p->allocated), effective_mtu)
-		&& !force_flush_nagle
-		&& !force
-		&& m_nagle
-		&& compare_less_wrap(m_acked_seq_nr, m_nagle_seq_nr, ACK_MASK))
+	if (!force && nagle_hold(p->size, std::min(int(p->allocated), effective_mtu)))
 	{
 		// this is nagle. If we don't have a full packet
 		// worth of payload to send AND we have at least
