@@ -7,7 +7,9 @@ You may use, distribute and modify this code under the terms of the BSD license,
 see LICENSE file.
 */
 
-#pragma once
+#ifndef TORRENT_I2CP_STREAM_HPP
+#define TORRENT_I2CP_STREAM_HPP
+
 #include "libtorrent/config.hpp"
 
 #if TORRENT_USE_I2P
@@ -189,3 +191,5 @@ private:
 };
 }
 #endif
+
+#endif // TORRENT_I2CP_STREAM_HPP
