@@ -233,6 +233,9 @@ void i2cp_socket::close()
 		if (!ec)
 			m_socket.write_some(boost::asio::buffer(msg), ec);
 	}
+	// windows resets a connection that is closed with a read outstanding, and
+	// the router may then never see the message
+	m_socket.cancel(ec);
 	m_socket.close(ec);
 }
 
