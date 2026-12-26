@@ -201,7 +201,12 @@ TORRENT_TEST(end_game_cancel)
 
 	setup_swarm(4, swarm_test::download
 		// add session
-		, [](lt::settings_pack&) {}
+		// the redundant block has to arrive before the download completes,
+		// which depends on uTP timing
+		, [](lt::settings_pack& pack) {
+			pack.set_bool(lt::settings_pack::enable_outgoing_utp, false);
+			pack.set_bool(lt::settings_pack::enable_incoming_utp, false);
+		}
 		// add torrent
 		, [](lt::add_torrent_params&) {}
 		// on alert
