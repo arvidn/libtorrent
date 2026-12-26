@@ -242,6 +242,9 @@ void stream::acknowledge(packet const& p, tick now)
 	// a peer that doesn't know our ID hasn't received anything
 	if ((p.flags & packet::no_ack) || p.to == 0 || p.ack >= m_next || !m_peer)
 		return;
+	// Take only one per ACK. A sample for every packet of a large window would
+	// make the average follow the last ACK, and leave no variance.
+	tick sample = 0;
 	for (auto i = m_flight.begin(); i != m_flight.end() && i->first <= p.ack;)
 	{
 		auto& item = i->second;
@@ -258,12 +261,7 @@ void stream::acknowledge(packet const& p, tick now)
 		}
 		// Retransmissions make the RTT sample ambiguous.
 		if (item.tries == 1)
-		{
-			auto const sample = std::max<tick>(1, now - item.time);
-			m_variance = m_rtt ? (3 * m_variance + std::abs(m_rtt - sample)) / 4 : sample / 2;
-			m_rtt = m_rtt ? (7 * m_rtt + sample) / 8 : sample;
-			m_timeout = std::clamp<tick>(m_rtt + 4 * m_variance + 250, 1000, max_timeout);
-		}
+			sample = std::max<tick>(1, now - item.time);
 		// Keep the longer timeout until there is a sample. If the round trip
 		// takes longer than m_timeout, there would never be one.
 		else
@@ -285,6 +283,12 @@ void stream::acknowledge(packet const& p, tick now)
 			m_choked = 0;
 		m_progress = now;
 		i = m_flight.erase(i);
+	}
+	if (sample)
+	{
+		m_variance = m_rtt ? (3 * m_variance + std::abs(m_rtt - sample)) / 4 : sample / 2;
+		m_rtt = m_rtt ? (7 * m_rtt + sample) / 8 : sample;
+		m_timeout = std::clamp<tick>(m_rtt + 4 * m_variance + 250, 1000, max_timeout);
 	}
 	auto const start = m_flight.empty() ? m_output_sent : m_flight.begin()->second.offset;
 	m_output.pop_front(std::size_t(start - m_output_start));

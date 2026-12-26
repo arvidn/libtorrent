@@ -602,7 +602,8 @@ TORRENT_TEST(blackout)
 	std::size_t pos = 0;
 	std::multimap<int, in_flight> network;
 	int probes = 0;
-	for (int now = 0; now < 75000 && !b.eof(); now += 25)
+	// the retries are up to 45 seconds apart
+	for (int now = 0; now < 62000 + 45000 && !b.eof(); now += 25)
 	{
 		if (now == 2000)
 		{
@@ -757,6 +758,45 @@ TORRENT_TEST(timeout_with_acks)
 		auto const r = transfer(latency, 200000, {34, 50});
 		TEST_EQUAL(r.repeated, 2);
 	}
+}
+
+// One ACK for a whole window is one measurement of the round trip time, not one
+// for every packet. Otherwise the variance drops to nothing, and packets that
+// are a little late are taken for lost.
+TORRENT_TEST(late_packet)
+{
+	stream s(1, 0);
+	connect(s);
+	int now = 1000;
+	auto ack = make_packet(0);
+	// the round trip time alternates between 1000 and 1100 ms
+	for (int i = 0; i < 20; ++i)
+	{
+		s.write(bytes(100000, 'x'));
+		ack.ack = poll(s, now).back().sequence;
+		now += i % 2 ? 1000 : 1100;
+		s.receive(ack, now);
+	}
+
+	s.write(bytes(100000, 'x'));
+	auto const flight = poll(s, now);
+	TEST_CHECK(flight.size() > 50);
+	auto const first = flight.front().sequence;
+	ack.ack = flight.back().sequence;
+	ack.nacks = {first};
+	now += 1000;
+	s.receive(ack, now);
+	auto const resent = [&] {
+		auto const packets = poll(s, now);
+		return std::any_of(
+			packets.begin(), packets.end(), [&](packet const& p) { return p.sequence == first; });
+	};
+	TEST_CHECK(!resent());
+	now += 100;
+	TEST_CHECK(!resent());
+	// but don't wait forever
+	now += 600;
+	TEST_CHECK(resent());
 }
 #else
 TORRENT_TEST(dummy) {}
