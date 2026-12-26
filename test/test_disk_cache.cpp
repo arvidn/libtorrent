@@ -859,6 +859,65 @@ TORRENT_TEST(flush_storage_after_hash_piece_with_monostate_block)
 	TEST_EQUAL(f.alloc.live, 0);
 }
 
+namespace {
+
+// writes blocks 1 and 2 of a 3-block v1 piece and flushes them while
+// hash_piece() has the piece pinned, leaving both buffers held alive once
+// hash_piece() returns. Block 0 is never written, so the piece stays cached.
+void hash_with_held_buffers(cache_fixture& f, pread_disk_job& hash_job)
+{
+	f.insert(0_piece, 1);
+	f.insert(0_piece, 2);
+	TEST_EQUAL(int(f.cache.size()), 2);
+
+	hash_job.action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(
+		f.cache.try_hash_piece(f.loc(0_piece), &hash_job), disk_cache::hash_result::post_job);
+
+	auto const res = f.cache.hash_piece(
+		f.loc(0_piece), &hash_job, [&](aux::piece_hasher*, std::uint16_t, span<char const*>) {
+			TEST_EQUAL(f.flush(), 2);
+			// the hasher may still read these buffers
+			TEST_EQUAL(int(f.cache.size()), 2);
+		});
+	TEST_CHECK(res == disk_cache::hash_piece_result::completed);
+	TEST_EQUAL(int(f.cache.size()), 2);
+}
+
+}
+
+TORRENT_TEST(free_held_buffers_after_hash_piece)
+{
+	cache_fixture f(3, test_mode::v1);
+	pread_disk_job hash_job;
+	hash_with_held_buffers(f, hash_job);
+
+	// at the target level, held buffers are kept
+	TEST_EQUAL(f.flush(2), 0);
+	TEST_EQUAL(int(f.cache.size()), 2);
+
+	TEST_EQUAL(f.flush(), 0);
+	TEST_EQUAL(int(f.cache.size()), 0);
+	TEST_EQUAL(f.alloc.live, 0);
+}
+
+TORRENT_TEST(clear_piece_with_held_buffers)
+{
+	cache_fixture f(3, test_mode::v1);
+	pread_disk_job hash_job;
+	hash_with_held_buffers(f, hash_job);
+
+	pread_disk_job clear_job;
+	jobqueue_t aborted;
+	TEST_CHECK(f.cache.try_clear_piece(f.loc(0_piece), &clear_job, aborted));
+	TEST_CHECK(aborted.empty());
+	TEST_EQUAL(int(f.cache.size()), 0);
+	TEST_EQUAL(f.alloc.live, 0);
+
+	TEST_EQUAL(f.flush(), 0);
+	TEST_EQUAL(int(f.cache.size()), 0);
+}
+
 // Two threads calling flush_storage() concurrently for the same storage must
 // not both wait on the same in-flight flush of a piece. notify_flushed_flag
 // records only that *a* waiter exists, not which thread, so a second waiter

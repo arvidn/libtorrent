@@ -26,7 +26,7 @@ The disk cache (`src/disk_cache.cpp`, `include/libtorrent/aux_/disk_cache.hpp`) 
 
 **Flags on `cached_piece_entry`:**
 
-Flags are stored in `cached_piece_flags flags` (a `bitfield_flag<uint8_t>` bitfield). The mutex must be held to read or modify flags; updates go through `view.modify()` (required by `boost::multi_index`). Once a flag is set, the owning thread may access the protected state **without the mutex**:
+Flags are stored in `cached_piece_flags flags` (a `bitfield_flag<std::uint16_t>` bitfield). The mutex must be held to read or modify flags; updates go through `view.modify()` (required by `boost::multi_index`). Once a flag is set, the owning thread may access the protected state **without the mutex**:
 
 - `hashing_flag` — set under the mutex by the thread about to hash blocks. While set, that thread has exclusive access to `ph` (the v1 `piece_hasher`) and may advance `hasher_cursor`. No other thread may touch these. Cleared under the mutex when hashing is complete.
 - `flushing_flag` — set under the mutex by the thread about to write blocks to disk. While set, that thread has exclusive access to the block buffers being flushed. No other thread will attempt to flush the same piece. Cleared under the mutex when flushing is complete.
@@ -36,6 +36,8 @@ Flags are stored in `cached_piece_flags flags` (a `bitfield_flag<uint8_t>` bitfi
 - `v2_hashes_flag` — set if this piece requires v2 SHA-256 block hashing (`block_hashes` is allocated).
 - `needs_hasher_kick_flag` — set when a block is inserted and the hasher thread should be woken; cleared when the hasher picks it up. Coalesces multiple insertions into one wakeup.
 - `notify_flushed_flag` — set by a `flush_storage()` caller that is waiting on a piece another thread is mid-flush on; `flush_piece_impl`'s `scope_end` checks it and signals `m_flushing_cv`. Only a wakeup signal supporting a single waiter, not a pin — the waiter re-looks-up the piece after each wakeup because it may have been flushed, hashed, or evicted while it slept.
+- `held_buffers_flag` — set by `flush_piece_impl` (or the v2 drain's re-park) when it keeps a flushed block's buffer alive because `hashing_flag` is set. Only set while `hashing_flag` is set. When the hasher releases the piece, `queue_held_buffers()` clears it and, if a block still `has_buf()`, adds the piece to `m_held_buffer_pieces`.
+- `held_buffers_queued_flag` — set exactly while the piece is in `disk_cache::m_held_buffer_pieces`, which the drop held-alive flush pass consumes. Every block with `has_buf()` belongs to a piece with one of these two flags set. `free_piece()` and `clear_piece_impl()` remove the piece from the vector.
 
 In both hashing and flushing cases, the lock is **released** for the duration of the actual I/O (hashing or `pwrite()`), then re-acquired to update cursors/flags and potentially free buffers.
 
@@ -68,7 +70,7 @@ The held-alive buffer is reclaimed when `kick_hasher` next advances the cursor p
 
 1. Force-flush pass (`view`) — flush pieces with `force_flush` set (piece fully downloaded and hashed); ordered by `need_force_flush()`.
 2. Cheap flush pass (`view2`) — flush blocks in the range `[flushed_cursor, hasher_cursor)` (already hashed, no future read-back needed); pieces ordered by `cheap_to_flush()` descending.
-3. Drop held-alive pass (`view3`) — for each piece without `flushing_flag` or `hashing_flag`, free all blocks where `has_buf()` (held-alive `disk_buffer_ref{buf}`). No I/O — the data is already on disk. Done before the expensive pass because it's free; only skipped if the target is already met. Loses the v1 read-back optimization for these blocks; a subsequent `async_hash` will read them from disk.
+3. Drop held-alive pass — pops pieces off `m_held_buffer_pieces` (no scan of `m_pieces`) and frees all blocks where `has_buf()` (held-alive `disk_buffer_ref{buf}`). `flush_piece_impl` (and the v2 drain's re-park) set `held_buffers_flag` when they keep a buffer alive for a hasher; when the hasher clears `hashing_flag` it moves such a piece onto `m_held_buffer_pieces` and sets `held_buffers_queued_flag`. Pieces being flushed stay queued; a piece being hashed again is dropped from the stack with `held_buffers_flag` set, so its hasher re-queues it. `free_piece`/`clear_piece_impl` remove the piece from the stack. The vector's capacity is reserved in `insert()` so pushing from a hasher's release never allocates. No I/O — the data is already on disk. Done before the expensive pass because it's free; only skipped if the target is already met. Loses the v1 read-back optimization for these blocks; a subsequent `async_hash` will read them from disk.
 4. Expensive flush pass (`view4`) — flush any dirty blocks even if they haven't been hashed yet, requiring a read-back later to complete the piece hash. Used only when the cache exceeds the high-water mark.
 
 Passes 2-4 run only when `optimistic=false`. The optimistic flush at the top of each disk thread's loop runs only pass 1.
