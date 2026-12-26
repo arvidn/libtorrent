@@ -30,10 +30,36 @@ see LICENSE file.
 #include "libtorrent/aux_/file_descriptor.hpp"
 #endif
 
+#ifndef TORRENT_WINDOWS
+#include <cstdlib> // for realpath()
+#endif
+
 #include <set>
 #include <algorithm>
+#include <memory>
 
 namespace libtorrent { namespace aux {
+
+// Inode numbers are not compared since overlayfs and some network
+// filesystems reuse them across distinct directories
+bool same_directory(std::string const& lhs, std::string const& rhs)
+{
+	if (path_equal(lhs, rhs))
+		return true;
+#ifndef TORRENT_WINDOWS
+	auto const canonical = [](std::string const& p) {
+		return std::unique_ptr<char, decltype(&std::free)>(
+			::realpath(p.c_str(), nullptr), &std::free);
+	};
+	auto const l = canonical(lhs);
+	if (!l)
+		return false;
+	auto const r = canonical(rhs);
+	return r && string_view(l.get()) == string_view(r.get());
+#else
+	return false;
+#endif
+}
 
 	std::pair<status_t, std::string> move_storage(filenames const& f
 		, std::string save_path
@@ -41,8 +67,18 @@ namespace libtorrent { namespace aux {
 		, std::function<void(std::string const&, error_code&)> const& move_partfile
 		, move_flags_t const flags, storage_error& ec)
 	{
+		TORRENT_ASSERT(flags == move_flags_t::always_replace_files
+			|| flags == move_flags_t::fail_if_exist || flags == move_flags_t::dont_replace
+			|| flags == move_flags_t::reset_save_path
+			|| flags == move_flags_t::reset_save_path_unchecked);
+
 		status_t ret{};
 		std::string const new_save_path = complete(destination_save_path);
+
+		// every file is already in place. Moving them onto themselves would make
+		// fail_if_exist fail and dont_replace request a full check
+		if (flags != move_flags_t::reset_save_path && same_directory(save_path, new_save_path))
+			return {status_t{}, new_save_path};
 
 		// check to see if any of the files exist
 		if (flags == move_flags_t::fail_if_exist)

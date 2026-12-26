@@ -41,6 +41,10 @@ namespace libtorrent::aux {
 		std::vector<char> buffer;
 	};
 
+	// true if both paths name the same directory, even when spelled
+	// differently, e.g. through a symlink or with "." and ".." elements
+	TORRENT_EXTRA_EXPORT bool same_directory(std::string const& lhs, std::string const& rhs);
+
 	// moves the files in file_storage f from ``save_path`` to
 	// ``destination_save_path`` according to the rules defined by ``flags``.
 	// returns the status code and the new save_path.
