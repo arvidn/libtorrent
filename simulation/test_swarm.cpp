@@ -45,6 +45,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "setup_transfer.hpp" // for ep()
 #include "fake_peer.hpp"
 
+#include "simulator/http_server.hpp"
 #include "simulator/nat.hpp"
 #include "simulator/queue.hpp"
 #include "utils.hpp"
@@ -542,6 +543,77 @@ struct nat_config : sim::default_config
 	}
 	std::shared_ptr<nat> m_nat_hop;
 };
+
+namespace {
+
+// the tracker returns one more peer every time we announce to it. The first one
+// refuses our connection. The session tick doesn't connect to any peers, only the
+// connect boost does. Returns the number of the other 3 peers it connected to
+int test_connect_boost(int const boost)
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+
+	// nothing is listening on 60.0.0.0
+	fake_peer peer1(sim, "60.0.0.1");
+	fake_peer peer2(sim, "60.0.0.2");
+	fake_peer peer3(sim, "60.0.0.3");
+
+	sim::asio::io_context web_server(sim, addr("2.2.2.2"));
+	sim::http_server http(web_server, 8080);
+	int num_announces = 0;
+	std::string peers;
+	http.register_handler("/announce"
+		, [&](std::string, std::string, std::map<std::string, std::string>&)
+	{
+		// 60.0.0.x, port 6881
+		char const peer[] = {60, 0, 0, static_cast<char>(num_announces++), '\x1a', '\xe1'};
+		peers.append(peer, sizeof(peer));
+		std::string const ret = "d8:intervali5e12:min intervali5e5:peers"
+			+ std::to_string(peers.size()) + ":" + peers + "e";
+		return sim::send_response(200, "OK", int(ret.size())) + ret;
+	});
+
+	setup_swarm(1, swarm_test::download, sim
+		// add session
+		, [&](lt::settings_pack& pack) {
+			pack.set_str(settings_pack::listen_interfaces, "0.0.0.0:6881");
+			pack.set_bool(settings_pack::enable_outgoing_utp, false);
+			pack.set_int(settings_pack::min_announce_interval, 5);
+			pack.set_int(settings_pack::connection_speed, 0);
+			pack.set_int(settings_pack::torrent_connect_boost, boost);
+		}
+		// add torrent
+		, [](lt::add_torrent_params& params) {
+			// a hybrid torrent would announce twice
+			params.ti.reset();
+			params.info_hashes.v1.assign("abababababababababab");
+			params.trackers.push_back("http://2.2.2.2:8080/announce");
+		}
+		// on alert
+		, [](lt::alert const*, lt::session&) {}
+		// terminate
+		, [](int const ticks, lt::session&) -> bool
+		{ return ticks > 18; });
+
+	return peer1.accepted() + peer2.accepted() + peer3.accepted();
+}
+
+} // anonymous namespace
+
+// a peer that refused our connection must not use up the boost while we wait to
+// try it again
+TORRENT_TEST(connect_boost_refused_peers)
+{
+	TEST_EQUAL(test_connect_boost(30), 3);
+}
+
+// the boost limits the number of connection attempts, including the refused one
+TORRENT_TEST(connect_boost_limit)
+{
+	TEST_EQUAL(test_connect_boost(3), 2);
+	TEST_EQUAL(test_connect_boost(0), 0);
+}
 
 TORRENT_TEST(self_connect)
 {

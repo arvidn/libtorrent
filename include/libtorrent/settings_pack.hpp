@@ -1771,11 +1771,14 @@ namespace aux {
 			listen_queue_size,
 
 			// ``torrent_connect_boost`` is the number of peers to try to connect
-			// to immediately when the first tracker response is received for a
-			// torrent. This is a boost to given to new torrents to accelerate
-			// them starting up. The normal connect scheduler is run once every
-			// second, this allows peers to be connected immediately instead of
-			// waiting for the session tick to trigger connections.
+			// to immediately when a torrent learns about them, from trackers,
+			// DHT, peer exchange or local service discovery. This is a boost
+			// given to new torrents to accelerate them starting up. The normal
+			// connect scheduler is run once every second, this allows peers to
+			// be connected immediately instead of waiting for the session tick
+			// to trigger connections. The boost lasts until it has been used for
+			// this many connection attempts. Torrents get a new boost every time
+			// they are resumed.
 			// This may not be set higher than 255.
 			torrent_connect_boost,
 
