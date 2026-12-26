@@ -264,6 +264,10 @@ void stream::acknowledge(packet const& p, tick now)
 			m_rtt = m_rtt ? (7 * m_rtt + sample) / 8 : sample;
 			m_timeout = std::clamp<tick>(m_rtt + 4 * m_variance + 250, 1000, max_timeout);
 		}
+		// Keep the longer timeout until there is a sample. If the round trip
+		// takes longer than m_timeout, there would never be one.
+		else
+			m_timeout = std::max(m_timeout, item.timeout);
 		// CUBIC grows back to the previous peak in elapsed time. A linear
 		// increase per RTT can take minutes over long tunnels.
 		double step = 1;

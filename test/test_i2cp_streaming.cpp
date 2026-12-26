@@ -17,6 +17,7 @@ see LICENSE file.
 #include <algorithm>
 #include <map>
 #include <random>
+#include <set>
 
 using namespace lt::aux::i2cp;
 
@@ -671,6 +672,80 @@ TORRENT_TEST(refill)
 	for (auto const& p : poll(b, 2750))
 		a.receive(p, 3000);
 	TEST_CHECK(poll(a, 3000).size() >= 4);
+}
+
+namespace {
+struct transfer_result
+{
+	int duration = 0;
+	// the number of data packets sent more than once
+	int repeated = 0;
+};
+
+// Send ``size`` bytes over a network with a constant latency. It loses the first
+// transmission of the packets in ``lost``.
+transfer_result transfer(int const latency, std::size_t const size, std::set<std::uint32_t> lost)
+{
+	stream a(1, 0), b(2, 0);
+	bytes const data(size, 'x');
+	std::size_t pos = 0;
+	std::multimap<int, in_flight> network;
+	std::map<std::uint32_t, int> sent;
+	transfer_result ret;
+	int now = 0;
+	auto const send = [&](stream& s) {
+		if (&s == &b && !b.peer_id())
+			return;
+		if (&s == &a && a.connected() && pos < data.size())
+		{
+			pos += a.write(remaining(data, pos));
+			if (pos == data.size())
+				a.close();
+		}
+		for (auto const& p : poll(s, now))
+		{
+			if (&s == &a && p.sequence)
+			{
+				if (++sent[p.sequence] == 2)
+					++ret.repeated;
+				if (lost.erase(p.sequence))
+					continue;
+			}
+			network.emplace(now + latency, p);
+		}
+	};
+	for (; now < 1000000 && !b.eof(); now += 50)
+	{
+		while (!network.empty() && network.begin()->first <= now)
+		{
+			auto const& p = network.begin()->second.get();
+			auto& s = p.from == 1 ? b : a;
+			s.receive(p, now);
+			network.erase(network.begin());
+			send(s);
+		}
+		send(a);
+		send(b);
+	}
+	ret.duration = now;
+	TEST_CHECK(b.eof());
+	TEST_CHECK(b.input.data() == lt::span<char const>(data));
+	return ret;
+}
+}
+
+// With a round trip longer than the initial timeout, every packet is sent again
+// before it's acknowledged. That must not keep us from learning the round trip
+// time.
+TORRENT_TEST(long_round_trip)
+{
+	for (int const latency : {3600, 5000, 15000})
+	{
+		auto const r = transfer(latency, 100 * 1024, {});
+		TEST_CHECK(r.duration < 20 * latency);
+		// only the first flight
+		TEST_CHECK(r.repeated <= 7);
+	}
 }
 #else
 TORRENT_TEST(dummy) {}
