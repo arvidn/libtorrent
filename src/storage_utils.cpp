@@ -30,7 +30,9 @@ see LICENSE file.
 #include "libtorrent/aux_/file_descriptor.hpp"
 #endif
 
-#ifndef TORRENT_WINDOWS
+#ifdef TORRENT_WINDOWS
+#include "libtorrent/aux_/win_file_handle.hpp"
+#else
 #include <cstdlib> // for realpath()
 #endif
 
@@ -46,7 +48,47 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 {
 	if (path_equal(lhs, rhs))
 		return true;
-#ifndef TORRENT_WINDOWS
+#ifdef TORRENT_WINDOWS
+	// the normalized final path has the case stored on disk, so it's compared
+	// exactly. A directory may be case sensitive
+	auto const canonical = [](std::string const& p) {
+		std::wstring ret;
+		native_path_string const native = convert_to_native_path_string(p);
+#ifdef TORRENT_WINRT
+		CREATEFILE2_EXTENDED_PARAMETERS params{};
+		params.dwSize = sizeof(params);
+		params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
+		win_file_handle const h = ::CreateFile2(native.c_str(),
+			FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			OPEN_EXISTING,
+			&params);
+#else
+		win_file_handle const h = ::CreateFileW(native.c_str(),
+			FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS,
+			nullptr);
+#endif
+		if (h.handle() == INVALID_HANDLE_VALUE)
+			return ret;
+		DWORD const size =
+			::GetFinalPathNameByHandleW(h.handle(), nullptr, 0, FILE_NAME_NORMALIZED);
+		if (size == 0)
+			return ret;
+		ret.resize(size);
+		DWORD const len =
+			::GetFinalPathNameByHandleW(h.handle(), &ret[0], size, FILE_NAME_NORMALIZED);
+		ret.resize(len < size ? len : 0);
+		return ret;
+	};
+	std::wstring const l = canonical(lhs);
+	if (l.empty())
+		return false;
+	return l == canonical(rhs);
+#else
 	auto const canonical = [](std::string const& p) {
 		return std::unique_ptr<char, decltype(&std::free)>(
 			::realpath(p.c_str(), nullptr), &std::free);
@@ -56,8 +98,6 @@ bool same_directory(std::string const& lhs, std::string const& rhs)
 		return false;
 	auto const r = canonical(rhs);
 	return r && string_view(l.get()) == string_view(r.get());
-#else
-	return false;
 #endif
 }
 

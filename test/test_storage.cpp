@@ -44,7 +44,9 @@ see LICENSE file.
 #include "libtorrent/aux_/readwrite.hpp"
 #include "libtorrent/load_torrent.hpp"
 
+#include <algorithm> // for transform(), replace()
 #include <array>
+#include <cctype> // for toupper()
 #include <atomic>
 #include <memory>
 #include <functional> // for bind
@@ -3050,7 +3052,39 @@ TORRENT_TEST(same_directory)
 	TEST_CHECK(!aux::same_directory(a, missing));
 	TEST_CHECK(!aux::same_directory(missing, a));
 
-#ifndef TORRENT_WINDOWS
+#ifdef TORRENT_WINDOWS
+	auto const upper = [](std::string p) {
+		std::transform(p.begin(), p.end(), p.begin(), [](char const c) {
+			return char(std::toupper(static_cast<unsigned char>(c)));
+		});
+		return p;
+	};
+	auto const forward_slashes = [](std::string p) {
+		std::replace(p.begin(), p.end(), '\\', '/');
+		return p;
+	};
+	TEST_CHECK(aux::same_directory(a, upper(a)));
+	TEST_CHECK(aux::same_directory(upper(a), a));
+	TEST_CHECK(!aux::same_directory(upper(a), b));
+	TEST_CHECK(!aux::same_directory(a, upper(b)));
+	TEST_CHECK(aux::same_directory(a, forward_slashes(a)));
+	TEST_CHECK(aux::same_directory(forward_slashes(a), a));
+	TEST_CHECK(aux::same_directory(a, a + "\\"));
+	TEST_CHECK(aux::same_directory(a, forward_slashes(a) + "\\"));
+	TEST_CHECK(aux::same_directory(upper(forward_slashes(a)) + "/", a));
+	TEST_CHECK(!aux::same_directory(a, forward_slashes(combine_path(a, "sub"))));
+
+	// a reserved DOS name is an ordinary directory under a "\\?\" path
+	std::string const con = combine_path(root, "con");
+	create_directories(con, ec);
+	TEST_CHECK(!ec);
+	TEST_CHECK(aux::same_directory(con, upper(con)));
+	TEST_CHECK(!aux::same_directory(con, a));
+
+	// it doesn't exist, so differing case isn't resolved
+	TEST_CHECK(!aux::same_directory(missing, upper(missing)));
+	TEST_CHECK(!aux::same_directory(missing, forward_slashes(missing)));
+#else
 	TEST_CHECK(aux::same_directory(a, a + "/."));
 	TEST_CHECK(aux::same_directory(combine_path(combine_path(a, "sub"), ".."), a));
 	TEST_CHECK(!aux::same_directory(combine_path(combine_path(a, "sub"), ".."), b));
