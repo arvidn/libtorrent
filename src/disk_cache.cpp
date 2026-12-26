@@ -173,8 +173,10 @@ cached_piece_entry::cached_piece_entry(piece_location const& loc,
 	int const piece_size_v2,
 	int const piece_size_arg,
 	int const num_blocks,
-	bool const v1)
+	bool const v1,
+	std::uint64_t const generation_arg)
 	: piece(loc)
+	, generation(generation_arg)
 	, blocks(aux::make_unique<cached_block_entry[]>(num_blocks))
 	, ph(v1 ? std::make_unique<piece_hasher>() : nullptr)
 	, piece_size2(piece_size_v2)
@@ -268,8 +270,9 @@ insert_result_flags disk_cache::insert(piece_location const loc,
 	if (i == view.end())
 	{
 		int const num_blocks = ceil_div(params.piece_size, default_block_size);
-		i = m_pieces.emplace(loc, params.piece_size2, params.piece_size, num_blocks, params.v1)
-				.first;
+		auto const entry = m_pieces.emplace(
+			loc, params.piece_size2, params.piece_size, num_blocks, params.v1, m_next_generation++);
+		i = entry.first;
 	}
 
 	TORRENT_ASSERT(!(i->flags & cached_piece_entry::piece_hash_returned_flag));
@@ -866,17 +869,18 @@ Iter disk_cache::flush_piece_impl(View& view,
 	return next_iter;
 }
 
-int disk_cache::drop_v2_queue_entries(piece_location const loc)
+int disk_cache::drop_v2_queue_entries(cached_piece_entry& cpe)
 {
-	int dropped = 0;
-	auto new_end = std::remove_if(
-		m_v2_hash_queue.begin(), m_v2_hash_queue.end(), [&](v2_hash_queue_entry const& e) {
-			if (!(e.piece == loc)) return false;
-			++dropped;
-			return true;
-		});
+	if (cpe.v2_pending == 0)
+		return 0;
+	auto const new_end = std::remove_if(m_v2_hash_queue.begin(),
+		m_v2_hash_queue.end(),
+		[&](v2_hash_queue_entry const& e) { return e.piece == cpe.piece; });
+	auto const dropped = m_v2_hash_queue.end() - new_end;
+	TORRENT_ASSERT(cpe.v2_pending >= dropped);
+	cpe.v2_pending -= static_cast<std::uint16_t>(dropped);
 	m_v2_hash_queue.erase(new_end, m_v2_hash_queue.end());
-	return dropped;
+	return static_cast<int>(dropped);
 }
 
 void disk_cache::free_piece(cached_piece_entry const& cpe)
@@ -895,15 +899,10 @@ void disk_cache::free_piece(cached_piece_entry const& cpe)
 	if (cpe.flags & cached_piece_entry::piece_hash_returned_flag)
 		TORRENT_ASSERT(cpe.hasher_cursor == cpe.blocks_in_piece());
 	TORRENT_ASSERT(cpe.hash_job == nullptr);
+	TORRENT_ASSERT(cpe.clear_piece == nullptr);
 #endif
+	TORRENT_ASSERT(cpe.v2_pending == 0);
 	TORRENT_ASSERT(m_allocator);
-
-	// drop any queued v2 hash entries for this piece. The queue owns those
-	// buffers and they're released when the entries go out of scope. Any
-	// drain batch already in flight for this piece keeps its own buffer; on
-	// dispose the drain will look up the piece, find it gone, and drop the
-	// buffer naturally.
-	drop_v2_queue_entries(cpe.piece);
 
 	bulk_free_buffer to_free(*m_allocator);
 	bool const is_v1 = bool(cpe.flags & cached_piece_entry::v1_hashes_flag);
@@ -979,10 +978,14 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		auto const next_iter = flush_piece_impl(view, piece_iter, f, l
 			, blocks, clear_piece_fun);
 
+		// A clear or a storage fence still needs to find the piece until
+		// the last v2 store has completed, even if the v1 hash was returned.
 		if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece()
 			&& bool(piece_iter->flags & cached_piece_entry::piece_hash_returned_flag)
+			&& piece_iter->v2_pending == 0
 			&& !(piece_iter->flags & cached_piece_entry::flushing_flag)
-			&& !(piece_iter->flags & cached_piece_entry::hashing_flag))
+			&& !(piece_iter->flags & cached_piece_entry::hashing_flag)
+			&& piece_iter->clear_piece == nullptr)
 		{
 			// piece_hash_returned_flag is set at the same modify() that
 			// extracts hash_job (try_hash_piece's job_completed path, or
@@ -1199,23 +1202,10 @@ void disk_cache::flush_storage(std::function<int(bitfield&, span<disk_job* const
 	}
 }
 
-// Waits for any hasher thread still mid-kick on a piece of `storage` to
-// finish, and drops any not-yet-claimed opportunistic hash request. This is
-// unrelated to dirty writes: flush_piece_impl() already runs safely
-// concurrently with an active hasher (see the "held-alive buffer" handling
-// there). It exists because hashing_flag and needs_hasher_kick_flag are set
-// outside of any disk_job, opportunistically off block insertion, so they
-// are invisible to this storage's job fence and must be waited out
-// separately before remove_storage() runs.
-//
-// Only called from do_job(stop_torrent), after its
-// TORRENT_ASSERT(num_outstanding_jobs() == 1): every write is therefore
-// already flushed and none can newly arrive, so needs_hasher_kick_flag is
-// dropped rather than waited on, since insert() cannot set it
-// again past this point. Fences also guarantee at most one stop_torrent job in
-// progress per storage, so at most one caller can ever wait here:
-// notify_hashed_flag is a plain single-owner flag, asserted clear before
-// use, like notify_flushed_flag.
+// Opportunistic hashing is not counted by the storage's job fence. Both
+// stop_torrent and check_fastresume call this after flushing all writes,
+// while the fence keeps new writes out. A v2 batch can still be storing
+// hashes that check_fastresume is about to discard in initialize().
 void disk_cache::wait_for_hashing(storage_index_t const storage)
 {
 	std::unique_lock<std::mutex> l(m_mutex);
@@ -1247,7 +1237,7 @@ void disk_cache::wait_for_hashing(storage_index_t const storage)
 			});
 		}
 
-		if (!(piece_iter->flags & cached_piece_entry::hashing_flag))
+		if (!(piece_iter->flags & cached_piece_entry::hashing_flag) && piece_iter->v2_pending == 0)
 			continue;
 
 		TORRENT_ASSERT(!(piece_iter->flags & cached_piece_entry::notify_hashed_flag));
@@ -1260,6 +1250,24 @@ void disk_cache::wait_for_hashing(storage_index_t const storage)
 		});
 		if (piece_iter == view.end())
 			continue;
+
+		// The v1 hasher may borrow buffers owned by the v2 queue. Now that
+		// it has finished, drop unclaimed blocks and wait for active batches.
+		if (piece_iter->v2_pending > 0)
+		{
+			TORRENT_ASSERT(piece_iter->num_jobs == 0);
+			int dropped = 0;
+			view.modify(piece_iter,
+				[this, &dropped](cached_piece_entry& e) { dropped = drop_v2_queue_entries(e); });
+			if (dropped > 0)
+				m_back_pressure.check_buffer_level(buffer_level());
+			m_flushing_cv.wait(l, [&piece_iter, &view, storage, piece] {
+				piece_iter = view.find(piece_location{storage, piece});
+				return piece_iter == view.end() || piece_iter->v2_pending == 0;
+			});
+			if (piece_iter == view.end())
+				continue;
+		}
 		view.modify(piece_iter,
 			[](cached_piece_entry& e) { e.flags &= ~cached_piece_entry::notify_hashed_flag; });
 	}
@@ -1297,7 +1305,7 @@ void disk_cache::check_invariant() const
 		++queue_counts[entry.piece];
 
 	// every queue entry must reference a cpe in the cache: clear_piece_impl
-	// and free_piece drop matching entries when a cpe is removed, so a
+	// drops matching entries and free_piece requires v2_pending == 0, so a
 	// queue entry without a cpe would mean a leak.
 	{
 		auto const& view0 = m_pieces.template get<0>();
@@ -1413,15 +1421,7 @@ void disk_cache::clear_piece_impl(cached_piece_entry& cpe, jobqueue_t& aborted)
 	// away.
 	if (cpe.hash_job) aborted.push_back(std::exchange(cpe.hash_job, nullptr));
 
-	// drop any queued v2 hash entries for this piece. The queue owns those
-	// buffers and they're released when the entries go out of scope. v2_pending
-	// is updated by the drain when it disposes in-flight entries, which is
-	// safe because those entries own their own buffer copy.
-	{
-		int const dropped = drop_v2_queue_entries(cpe.piece);
-		TORRENT_ASSERT(cpe.v2_pending >= dropped);
-		cpe.v2_pending -= static_cast<std::uint16_t>(dropped);
-	}
+	drop_v2_queue_entries(cpe);
 
 	bool const is_v1 = bool(cpe.flags & cached_piece_entry::v1_hashes_flag);
 	for (int idx = 0; idx < cpe.blocks_in_piece(); ++idx)
