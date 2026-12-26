@@ -251,6 +251,16 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	// flag is set, avoiding the cost of signalling.
 	static constexpr cached_piece_flags notify_flushed_flag = 7_bit;
 
+	// set when a flushed block's buffer was kept alive because a hasher
+	// holds a pointer to it. Only set while hashing_flag is set. When the
+	// hasher releases the piece, it moves the piece onto
+	// disk_cache::m_held_buffer_pieces, so flush_to_disk() can free the
+	// buffers without scanning every piece.
+	static constexpr cached_piece_flags held_buffers_flag = 8_bit;
+
+	// set while this piece is in disk_cache::m_held_buffer_pieces
+	static constexpr cached_piece_flags held_buffers_queued_flag = 9_bit;
+
 	// flags are protected by the main disk cache mutex and may only be
 	// accessed while holding it
 	cached_piece_flags flags{};
@@ -512,6 +522,7 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 					}
 				}
 			}
+			queue_held_buffers(view, piece_iter);
 			// a clear_piece is a fence job, and the fence waits for this hash
 			// job
 			TORRENT_ASSERT(piece_iter->clear_piece == nullptr);
@@ -695,6 +706,34 @@ private:
 
 	void free_piece(cached_piece_entry const& cpe);
 
+	// requires the mutex. Called when a hasher releases its pin on a piece,
+	// after it has freed the held buffers it advanced past
+	template <typename View, typename Iter>
+	void queue_held_buffers(View& view, Iter piece_iter)
+	{
+		TORRENT_ASSERT(!(piece_iter->flags & cached_piece_entry::hashing_flag));
+		if (!(piece_iter->flags & cached_piece_entry::held_buffers_flag))
+			return;
+		auto const blocks = piece_iter->get_blocks();
+		bool const any_held = std::any_of(
+			blocks.begin(), blocks.end(), [](cached_block_entry const& b) { return b.has_buf(); });
+		bool const queued = bool(piece_iter->flags & cached_piece_entry::held_buffers_queued_flag);
+		view.modify(piece_iter, [any_held](cached_piece_entry& e) {
+			e.flags &= ~cached_piece_entry::held_buffers_flag;
+			if (any_held)
+				e.flags |= cached_piece_entry::held_buffers_queued_flag;
+		});
+		if (queued || !any_held)
+			return;
+		// capacity is reserved in insert(), so this does not allocate
+		TORRENT_ASSERT(m_held_buffer_pieces.size() < m_held_buffer_pieces.capacity());
+		m_held_buffer_pieces.push_back(piece_iter->piece);
+	}
+
+	// requires the mutex. Removes cpe from m_held_buffer_pieces, but leaves
+	// held_buffers_queued_flag to the caller
+	void unqueue_held_buffers(cached_piece_entry const& cpe);
+
 	// remove every m_v2_hash_queue entry whose piece matches loc, releasing
 	// the buffers they own. Returns the count removed. Mutex must be held.
 	int drop_v2_queue_entries(piece_location loc);
@@ -779,6 +818,12 @@ private:
 	// this piece's outstanding entries (queued + in flight inside a drain
 	// batch) so a clear_piece can wait for them.
 	std::deque<v2_hash_queue_entry> m_v2_hash_queue;
+
+	// the pieces with held_buffers_queued_flag set. They may have flushed
+	// blocks whose buffers were kept alive for a hasher that has since
+	// released the piece. The capacity is kept above m_pieces.size(), so
+	// pushing never allocates.
+	std::vector<piece_location> m_held_buffer_pieces;
 };
 
 template <typename Fun>
@@ -877,6 +922,9 @@ void disk_cache::drain_v2_hash_queue(Fun store,
 					{
 						cbe2.write_state = disk_buffer_ref(std::move(entry.buf));
 						++m_blocks;
+						view.modify(piece_iter, [](cached_piece_entry& e) {
+							e.flags |= cached_piece_entry::held_buffers_flag;
+						});
 						// flush_piece_impl decremented m_num_unhashed when it
 						// transitioned the cbe to flushed-no-buf (v1/hybrid).
 						// Re-parking the buffer as held-alive makes this block
