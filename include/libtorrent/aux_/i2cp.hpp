@@ -43,8 +43,8 @@ private:
 
 TORRENT_EXTRA_EXPORT std::string encode_destination(std::string const& dest);
 TORRENT_EXTRA_EXPORT bool valid_destination(string_view dest);
-TORRENT_EXTRA_EXPORT std::string integer(std::uint64_t value, int bytes);
-TORRENT_EXTRA_EXPORT std::uint64_t read(string_view bytes);
+TORRENT_EXTRA_EXPORT std::string integer(std::uint64_t value, int size);
+TORRENT_EXTRA_EXPORT std::uint64_t read(string_view data);
 TORRENT_EXTRA_EXPORT std::string gzip(string_view payload, int from, int to, int protocol);
 TORRENT_EXTRA_EXPORT bool inflate(string_view message, std::vector<char>& payload);
 

@@ -14,6 +14,7 @@ see LICENSE file.
 #include "libtorrent/aux_/i2cp_session.hpp"
 #include "libtorrent/aux_/escape_string.hpp"
 #include "libtorrent/aux_/random.hpp"
+#include "libtorrent/aux_/string_util.hpp"
 #include "libtorrent/aux_/time.hpp"
 #include "libtorrent/i2p_stream.hpp"
 #include <cstring>
@@ -164,7 +165,7 @@ void i2cp_session::open(
 	m_deadline = now_ms() + 90000;
 	arm_timer();
 	m_resolver.async_resolve(host,
-		std::to_string(port).c_str(),
+		to_string(port).data(),
 		[this, self = shared_from_this()](error_code ec, tcp::resolver::results_type ips) {
 			if (m_stopped)
 				return;
