@@ -370,7 +370,9 @@ std::optional<router_message> i2cp_socket::parse_lease_request(
 		if (expires > 0xffffffff)
 			return {};
 		l.expires = std::uint32_t(expires);
-		latest = std::max(latest, expires);
+		// std::max() here crashes the MSVC 2026 compiler in release builds
+		if (expires > latest)
+			latest = expires;
 	}
 	// the lease set has a 16 bit field for the time until it expires
 	if (latest <= ret.new_leases.published || latest - ret.new_leases.published > 0xffff)
