@@ -121,6 +121,46 @@ TORRENT_TEST(i2cp_backpressure)
 	TEST_EQUAL(received, data.size());
 }
 
+TORRENT_TEST(i2cp_idle_gap)
+{
+	stream sender(1, 0), receiver(2, 0);
+	receiver.receive(sender.poll(0).at(0), 0);
+	sender.receive(receiver.poll(0).at(0), 1);
+	receiver.receive(sender.poll(1).at(0), 1);
+
+	// Lose the first packet and the selective ACK for the second.
+	std::string const data(2000, 'x');
+	sender.write(data);
+	auto const packets = sender.poll(2);
+	TEST_EQUAL(packets.size(), 2);
+	receiver.receive(packets.at(1), 2);
+	auto const ack = receiver.poll(252);
+	TEST_EQUAL(ack.at(0).ack, 2);
+	TEST_EQUAL(ack.at(0).nacks.size(), 1);
+	TEST_EQUAL(ack.at(0).nacks.at(0), 1);
+
+	// A silent peer gets only the normal keepalive until it retries.
+	int repeats = 0;
+	for (int now = 302; now < 60252; now += 50)
+		repeats += int(receiver.poll(now).size());
+	TEST_EQUAL(repeats, 0);
+	TEST_EQUAL(receiver.poll(60252).size(), 1);
+
+	auto const retry = sender.poll(60253);
+	TEST_EQUAL(retry.at(0).sequence, 1);
+	receiver.receive(retry.at(0), 60253);
+	TEST_CHECK(receiver.input == data);
+	auto const repaired = receiver.poll(60253);
+	TEST_EQUAL(repaired.at(0).ack, 2);
+	TEST_CHECK(repaired.at(0).nacks.empty());
+
+	receiver.input.resize(256 * 1024);
+	TEST_EQUAL(receiver.poll(60254).at(0).delay, 65535);
+	TEST_EQUAL(receiver.poll(65254).at(0).delay, 65535);
+	receiver.input.clear();
+	TEST_EQUAL(receiver.poll(65255).at(0).delay, 0);
+}
+
 TORRENT_TEST(i2cp_loss)
 {
 	std::mt19937 rng(9475);

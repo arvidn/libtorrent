@@ -250,9 +250,8 @@ std::vector<packet> stream::poll(tick now)
 		out.push_back(make_packet(m_next, i->second));
 		++m_next;
 	}
-	if (out.empty() && m_peer
-		&& (signal || (m_pending && now >= m_ack) || now - m_sent >= 60000
-			|| (!m_early.empty() && now - m_sent >= 1000)))
+	// Repeating a NACK during silence restarts i2pd's retransmission timer.
+	if (out.empty() && m_peer && (signal || (m_pending && now >= m_ack) || now - m_sent >= 60000))
 		out.push_back(make_packet(0, sent{}));
 	if (!out.empty())
 	{
