@@ -357,6 +357,9 @@ SOURCES = \
   http_connection.cpp             \
   http_parser.cpp                 \
   http_tracker_connection.cpp     \
+  i2cp.cpp                        \
+  i2cp_stream.cpp                 \
+  i2cp_session.cpp                \
   i2p_stream.cpp                  \
   identify_client.cpp             \
   instantiate_connection.cpp      \
@@ -589,6 +592,9 @@ HEADERS = \
   aux_/disk_job_fence.hpp           \
   aux_/disk_job_pool.hpp            \
   aux_/drive_info.hpp               \
+  aux_/i2cp.hpp                     \
+  aux_/i2cp_stream.hpp              \
+  aux_/i2cp_session.hpp             \
   aux_/ed25519.hpp                  \
   aux_/enum_net.hpp                 \
   aux_/escape_string.hpp            \
@@ -826,6 +832,7 @@ SIM_SOURCES = \
   test_error_handling.cpp \
   test_fast_extensions.cpp \
   test_http_connection.cpp \
+  test_i2cp.cpp \
   test_ip_filter.cpp \
   test_metadata_extension.cpp \
   test_optimistic_unchoke.cpp \
@@ -953,6 +960,7 @@ TEST_SOURCES = \
   test_heterogeneous_queue.cpp \
   test_http_connection.cpp \
   test_http_parser.cpp \
+  test_i2cp.cpp \
   test_i2p_connection.cpp \
   test_identify_client.cpp \
   test_info_hash.cpp \

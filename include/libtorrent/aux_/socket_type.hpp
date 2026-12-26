@@ -32,22 +32,25 @@ see LICENSE file.
 
 namespace libtorrent::aux {
 
-	using socket_type = polymorphic_socket<
-		tcp::socket
-		, socks5_stream
-		, http_stream
-		, utp_stream
+using socket_type = polymorphic_socket<tcp::socket,
+	socks5_stream,
+	http_stream,
+	utp_stream
 #if TORRENT_USE_I2P
-		, i2p_stream
+	,
+	i2p_stream,
+	i2cp_stream
 #endif
 #if TORRENT_USE_RTC
-		, rtc_stream
+	,
+	rtc_stream
 #endif
 #if TORRENT_USE_SSL
-		, ssl_stream<tcp::socket>
-		, ssl_stream<socks5_stream>
-		, ssl_stream<http_stream>
-		, ssl_stream<utp_stream>
+	,
+	ssl_stream<tcp::socket>,
+	ssl_stream<socks5_stream>,
+	ssl_stream<http_stream>,
+	ssl_stream<utp_stream>
 #endif
 	>;
 

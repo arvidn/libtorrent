@@ -32,6 +32,7 @@ project
 	;
 
 run test_pause.cpp ;
+run test_i2cp.cpp ;
 run test_socks5.cpp ;
 run test_checking.cpp ;
 run test_optimistic_unchoke.cpp ;

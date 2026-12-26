@@ -158,7 +158,7 @@ void http_connection::get(std::string const& url, time_duration timeout
 	bool const ssl = (protocol == "https");
 
 #if TORRENT_USE_I2P
-	// Keep .i2p requests on SAM, not the configured HTTP proxy.
+	// Keep .i2p requests on the I2P router.
 	bool const i2p = is_i2p_url(url);
 	if (i2p && i2p_conn == nullptr)
 	{
@@ -273,7 +273,7 @@ void http_connection::start(std::string const& hostname, int port
 		aux::proxy_settings i2p_proxy;
 		if (top_domain && top_domain == ".i2p"_sv && i2p_conn)
 		{
-			// this is an i2p name, we need to use the sam connection
+			// this is an i2p name, we need to use the router
 			// to do the name lookup
 			is_i2p = true;
 			m_i2p_conn = i2p_conn;
@@ -520,9 +520,20 @@ void http_connection::connect_i2p_tracker(char const* destination)
 #if TORRENT_USE_SSL
 	TORRENT_ASSERT(m_ssl == false);
 #endif
-	std::get<i2p_stream>(*m_sock).set_destination(destination);
-	std::get<i2p_stream>(*m_sock).set_command(i2p_stream::cmd_connect);
-	std::get<i2p_stream>(*m_sock).set_session_id(m_i2p_conn->session_id());
+	if (auto session = m_i2p_conn->i2cp())
+	{
+		string_view dest(destination);
+		if (aux::string_ends_with(dest, ".i2p"))
+			dest.remove_suffix(4);
+		m_sock->emplace<aux::i2cp_stream>(std::move(session), dest);
+	}
+	else
+	{
+		auto& s = std::get<i2p_stream>(*m_sock);
+		s.set_destination(destination);
+		s.set_command(i2p_stream::cmd_connect);
+		s.set_session_id(m_i2p_conn->session_id());
+	}
 	ADD_OUTSTANDING_ASYNC("http_connection::on_connect");
 	TORRENT_ASSERT(!m_connecting);
 	m_connecting = true;
