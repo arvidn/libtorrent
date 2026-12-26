@@ -3527,9 +3527,8 @@ retry:
 		// remove undead peers that only have this list as their reference keeping them alive
 		if (!m_undead_peers.empty())
 		{
-			auto const remove_it = std::remove_if(m_undead_peers.begin(), m_undead_peers.end()
-				, [](std::shared_ptr<peer_connection>& ptr) { return ptr.use_count() == 1; });
-			m_undead_peers.erase(remove_it, m_undead_peers.end());
+			std::erase_if(m_undead_peers,
+				[](std::shared_ptr<peer_connection> const& ptr) { return ptr.use_count() == 1; });
 			if (m_undead_peers.empty())
 			{
 				// we just removed our last "undead" peer (i.e. a peer connection
@@ -5594,8 +5593,7 @@ retry:
 			m_settings.get_str(settings_pack::listen_interfaces), ignore);
 		// these are the current interfaces we have, first remove all the SSL
 		// interfaces
-		current_ifaces.erase(std::remove_if(current_ifaces.begin(), current_ifaces.end()
-			, std::bind(&listen_interface_t::ssl, _1)), current_ifaces.end());
+		std::erase_if(current_ifaces, [](listen_interface_t const& i) { return i.ssl; });
 
 		int const ssl_listen_port = m_settings.get_int(settings_pack::ssl_listen);
 

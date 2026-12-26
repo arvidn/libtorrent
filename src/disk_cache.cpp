@@ -868,15 +868,8 @@ Iter disk_cache::flush_piece_impl(View& view,
 
 int disk_cache::drop_v2_queue_entries(piece_location const loc)
 {
-	int dropped = 0;
-	auto new_end = std::remove_if(
-		m_v2_hash_queue.begin(), m_v2_hash_queue.end(), [&](v2_hash_queue_entry const& e) {
-			if (!(e.piece == loc)) return false;
-			++dropped;
-			return true;
-		});
-	m_v2_hash_queue.erase(new_end, m_v2_hash_queue.end());
-	return dropped;
+	return int(std::erase_if(
+		m_v2_hash_queue, [&](v2_hash_queue_entry const& e) { return e.piece == loc; }));
 }
 
 void disk_cache::free_piece(cached_piece_entry const& cpe)

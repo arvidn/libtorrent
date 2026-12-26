@@ -637,10 +637,8 @@ void http_connection::on_resolve(error_code const& e
 	// only connect to addresses of the same family
 	if (m_bind_addr)
 	{
-		auto const new_end = std::remove_if(m_endpoints.begin(), m_endpoints.end()
-			, [&](tcp::endpoint const& ep) { return aux::is_v4(ep) != m_bind_addr->ip.is_v4(); });
-
-		m_endpoints.erase(new_end, m_endpoints.end());
+		std::erase_if(m_endpoints,
+			[&](tcp::endpoint const& ep) { return aux::is_v4(ep) != m_bind_addr->ip.is_v4(); });
 		if (m_endpoints.empty())
 		{
 			callback(error_code(boost::system::errc::address_family_not_supported, generic_category()));

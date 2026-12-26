@@ -254,7 +254,6 @@ void traversal_algorithm::add_entry(node_id const& id
 			m_sorted_results = aux::numeric_cast<std::int16_t>(100
 				+ std::count_if(first_dropped, m_results.begin() + m_sorted_results, in_flight));
 		}
-		// TODO: use std::erase_if() in C++20
 		m_results.erase(std::remove_if(first_dropped,
 							m_results.end(),
 							[&](observer_ptr const& ob) { return !in_flight(ob); }),

@@ -522,13 +522,10 @@ namespace libtorrent::aux {
 		{
 			if (f.first.event != event_t::stopped) drop(f);
 		}
-		m_followers.erase(
-			std::remove_if(m_followers.begin(),
-				m_followers.end(),
-				[](std::pair<tracker_request, std::weak_ptr<request_callback>> const& f) {
-					return f.first.event != event_t::stopped;
-				}),
-			m_followers.end());
+		std::erase_if(
+			m_followers, [](std::pair<tracker_request, std::weak_ptr<request_callback>> const& f) {
+				return f.first.event != event_t::stopped;
+			});
 	}
 
 	void http_tracker_connection::close()
@@ -641,13 +638,9 @@ namespace libtorrent::aux {
 		if (!tracker_req().filter) return;
 
 		// remove endpoints that are filtered by the IP filter
-		for (auto i = endpoints.begin(); i != endpoints.end();)
-		{
-			if (tracker_req().filter->access(i->address()) == ip_filter::blocked)
-				i = endpoints.erase(i);
-			else
-				++i;
-		}
+		std::erase_if(endpoints, [&](tcp::endpoint const& ep) {
+			return tracker_req().filter->access(ep.address()) == ip_filter::blocked;
+		});
 
 #ifndef TORRENT_DISABLE_LOGGING
 		std::shared_ptr<request_callback> cb = requester();

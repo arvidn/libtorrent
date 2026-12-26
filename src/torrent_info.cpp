@@ -51,6 +51,7 @@ see LICENSE file.
 #include <cstring>
 #include <ctime>
 #include <array>
+#include <memory>
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/functional/hash.hpp>
@@ -1489,10 +1490,10 @@ TORRENT_VERSION_NAMESPACE_4
 
 		// copy the info section
 		m_info_section_size = aux::numeric_cast<int>(section.size());
-		// use std::make_unique_for_overwrite() in C++ 20
-		char* ptr = new char[aux::numeric_cast<std::size_t>(m_info_section_size)];
-		std::memcpy(ptr, section.data(), aux::numeric_cast<std::size_t>(m_info_section_size));
-		m_info_section.reset(ptr);
+		auto const info_len = aux::numeric_cast<std::size_t>(m_info_section_size);
+		auto info_copy = std::make_unique_for_overwrite<char[]>(info_len);
+		std::ranges::copy(section, info_copy.get());
+		m_info_section.reset(info_copy.release());
 
 		// this is the offset from the start of the torrent file buffer to the
 		// info-dictionary (within the torrent file).
