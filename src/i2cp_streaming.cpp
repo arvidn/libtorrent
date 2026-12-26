@@ -283,6 +283,7 @@ void stream::acknowledge(packet const& p, tick now)
 		// it had no room for either
 		if (i->first + 1 >= m_choke_end)
 			m_choked = 0;
+		m_progress = now;
 		i = m_flight.erase(i);
 	}
 	auto const start = m_flight.empty() ? m_output_sent : m_flight.begin()->second.offset;
@@ -431,8 +432,9 @@ void stream::poll(tick const now, std::vector<packet>& out)
 	// Count only the ones that can actually elicit a reply.
 	auto const active = [this](auto const& entry) { return entry.second.time >= m_refill; };
 	auto const oldest = std::find_if(m_flight.begin(), m_flight.end(), active);
-	bool const probe =
-		oldest != m_flight.end() && now - oldest->second.time >= timeout(oldest->second);
+	// A missing packet is not silence, if the ones after it are acknowledged.
+	bool const probe = oldest != m_flight.end()
+		&& now - std::max(oldest->second.time, m_progress) >= timeout(oldest->second);
 	if (probe)
 		m_probe = now;
 

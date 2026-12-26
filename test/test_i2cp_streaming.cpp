@@ -747,6 +747,17 @@ TORRENT_TEST(long_round_trip)
 		TEST_CHECK(r.repeated <= 7);
 	}
 }
+
+// One missing packet that times out does not mean the network went silent, if
+// the ones after it are acknowledged. They must not be sent again.
+TORRENT_TEST(timeout_with_acks)
+{
+	for (int const latency : {500, 1500})
+	{
+		auto const r = transfer(latency, 200000, {34, 50});
+		TEST_EQUAL(r.repeated, 2);
+	}
+}
 #else
 TORRENT_TEST(dummy) {}
 #endif

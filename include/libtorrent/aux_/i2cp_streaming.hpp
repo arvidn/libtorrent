@@ -152,6 +152,8 @@ private:
 	// Allow for tunnel setup before we have a round trip measurement.
 	tick m_timeout = 7000;
 	tick m_received;
+	// the last time a packet was acknowledged
+	tick m_progress = 0;
 	tick m_sent;
 	tick m_ack = 0;
 	// If the peer asked us to stop sending, the time to try one packet. It may
