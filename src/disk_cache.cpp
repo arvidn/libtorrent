@@ -582,9 +582,7 @@ keep_going:
 	for (auto& cbe : piece_iter->get_blocks().subspan(piece_iter->hasher_cursor, count))
 	{
 		if (!cbe.has_buf()) continue;
-		to_free.add(cbe.take_buf());
-		TORRENT_ASSERT(m_blocks > 0);
-		--m_blocks;
+		release_retained(*piece_iter, cbe, to_free);
 	}
 
 	TORRENT_ASSERT(l.owns_lock());
@@ -822,7 +820,7 @@ Iter disk_cache::flush_piece_impl(View& view,
 			&& block_index >= hasher_cursor;
 		if (needed_by_hasher)
 		{
-			blk.write_state = std::move(ref);
+			retain_buffer(*piece_iter, blk, std::move(ref));
 		}
 		else
 		{
@@ -879,6 +877,28 @@ int disk_cache::drop_v2_queue_entries(piece_location const loc)
 	return dropped;
 }
 
+void disk_cache::retain_buffer(
+	cached_piece_entry const& piece, cached_block_entry& block, disk_buffer_ref&& buf)
+{
+	TORRENT_ASSERT(buf && !block.has_buf());
+	TORRENT_ASSERT(block.get_write_job() == nullptr);
+	block.write_state = std::move(buf);
+	++piece.retained_blocks;
+	++m_retained_blocks;
+}
+
+void disk_cache::release_retained(
+	cached_piece_entry const& piece, cached_block_entry& block, bulk_free_buffer& to_free)
+{
+	TORRENT_ASSERT(piece.retained_blocks > 0);
+	TORRENT_ASSERT(m_retained_blocks > 0);
+	TORRENT_ASSERT(m_blocks > 0);
+	to_free.add(block.take_buf());
+	--piece.retained_blocks;
+	--m_retained_blocks;
+	--m_blocks;
+}
+
 void disk_cache::free_piece(cached_piece_entry const& cpe)
 {
 #if TORRENT_USE_ASSERTS
@@ -917,8 +937,7 @@ void disk_cache::free_piece(cached_piece_entry const& cpe)
 				TORRENT_ASSERT(m_num_unhashed > 0);
 				--m_num_unhashed;
 			}
-			--m_blocks;
-			to_free.add(blk.take_buf());
+			release_retained(cpe, blk, to_free);
 		}
 		TORRENT_ASSERT(!blk.has_buf() || idx >= cpe.hasher_cursor);
 		TORRENT_ASSERT(blk.get_write_job() == nullptr);
@@ -1044,42 +1063,42 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 	// inserting more writes (back-pressure observers waiting for
 	// on_disk()) the cache can never drop below the low watermark and
 	// the back-pressure observer is never notified.
-	auto& view3 = m_pieces.template get<0>();
-	for (auto piece_iter = view3.begin(); piece_iter != view3.end();)
+	// The mutex stays locked throughout this pass. Skip it altogether
+	// when there are no retained buffers, even if dirty writes remain.
+	for (auto const& piece : m_pieces)
 	{
+		if (m_retained_blocks == 0)
+			break;
+
 		// safety net pass: exit only on the actual level. See the comment
 		// in the cheap pass above for why we don't subtract the concurrent
 		// flushing count from this check.
 		if (buffer_level() <= target_blocks)
 			return;
 
-		// skip pieces a hasher or another flush is currently using
-		if (piece_iter->flags
-			& (cached_piece_entry::flushing_flag | cached_piece_entry::hashing_flag))
-		{
-			++piece_iter;
+		if (piece.retained_blocks == 0)
 			continue;
-		}
+		if (piece.flags & (cached_piece_entry::flushing_flag | cached_piece_entry::hashing_flag))
+			continue;
 
 		TORRENT_ASSERT(m_allocator);
 		bulk_free_buffer to_free(*m_allocator);
-		int const hasher_cursor = piece_iter->hasher_cursor;
-		bool const is_v1 = bool(piece_iter->flags & cached_piece_entry::v1_hashes_flag);
-		span<cached_block_entry> const blocks = piece_iter->get_blocks();
+		bool const is_v1 = bool(piece.flags & cached_piece_entry::v1_hashes_flag);
+		span<cached_block_entry> const blocks = piece.get_blocks();
 		for (int i = 0; i < int(blocks.size()); ++i)
 		{
 			auto& blk = blocks[i];
 			if (!blk.has_buf()) continue;
-			to_free.add(blk.take_buf());
-			TORRENT_ASSERT(m_blocks > 0);
-			--m_blocks;
-			if (is_v1 && i >= hasher_cursor)
+			release_retained(piece, blk, to_free);
+			if (is_v1 && i >= piece.hasher_cursor)
 			{
 				TORRENT_ASSERT(m_num_unhashed > 0);
 				--m_num_unhashed;
 			}
+			if (piece.retained_blocks == 0)
+				break;
 		}
-		++piece_iter;
+		TORRENT_ASSERT(piece.retained_blocks == 0);
 	}
 
 	// we may still need to flush blocks at this point, even though we
@@ -1336,6 +1355,7 @@ void disk_cache::check_invariant() const
 		}
 		total_v2_pending += int(piece_entry.v2_pending);
 
+		int retained = 0;
 		int idx = 0;
 		for (auto& be : blocks)
 		{
@@ -1348,7 +1368,8 @@ void disk_cache::check_invariant() const
 				// in cache.
 				if (bool(wj.buf)) ++dirty_blocks;
 			}
-			if (be.has_buf()) ++flushed_blocks;
+			if (be.has_buf())
+				++retained;
 
 			if (!(piece_entry.flags & cached_piece_entry::flushing_flag))
 			{
@@ -1382,10 +1403,13 @@ void disk_cache::check_invariant() const
 
 			++idx;
 		}
+		TORRENT_ASSERT(retained == piece_entry.retained_blocks);
+		flushed_blocks += retained;
 	}
 	// if one or more blocks are being flushed, we cannot know how many blocks
 	// are in flight. We just know the limit
 	TORRENT_ASSERT(dirty_blocks <= m_blocks);
+	TORRENT_ASSERT(flushed_blocks == m_retained_blocks);
 	TORRENT_ASSERT(dirty_blocks + flushed_blocks == m_blocks);
 	TORRENT_ASSERT(unhashed_blocks == m_num_unhashed);
 
@@ -1445,11 +1469,7 @@ void disk_cache::clear_piece_impl(cached_piece_entry& cpe, jobqueue_t& aborted)
 		}
 
 		if (cbe.has_buf())
-		{
-			to_free.add(cbe.take_buf());
-			TORRENT_ASSERT(m_blocks > 0);
-			--m_blocks;
-		}
+			release_retained(cpe, cbe, to_free);
 		// reset any null disk_buffer_ref back to monostate so that
 		// flushed_cursor=0 is consistent after we reset it below
 		if (cbe.is_flushed())
