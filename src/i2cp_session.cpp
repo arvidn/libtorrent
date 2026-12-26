@@ -38,6 +38,12 @@ constexpr std::size_t send_queue_limit = 1024;
 
 // Give the router one extra second to deliver its 15 second lookup result.
 constexpr int lookup_timeout = 16000;
+
+// The peer may need to hear again that we received everything.
+constexpr int linger_timeout = 60000;
+
+// how long to try to deliver what was written to a stream before closing it
+constexpr int flush_timeout = 300000;
 }
 
 struct i2cp_channel
@@ -449,6 +455,8 @@ void i2cp_session::tick()
 	{
 		auto& c = *i->second;
 		poll(c);
+		if (c.expires && c.state.flushed())
+			c.expires = std::min(c.expires, now + linger_timeout);
 		if (c.error || (c.expires && now >= c.expires))
 			i = m_channels.erase(i);
 		else
@@ -537,7 +545,7 @@ void i2cp_stream::close()
 	if (!m_channel || m_channel->expires)
 		return;
 	cancel();
-	m_channel->expires = now_ms() + 60000;
+	m_channel->expires = now_ms() + flush_timeout;
 	m_channel->state.close();
 	if (m_channel->state.connected())
 		m_session->poll(*m_channel);

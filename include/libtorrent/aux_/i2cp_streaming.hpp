@@ -95,6 +95,8 @@ struct TORRENT_EXTRA_EXPORT stream
 	// what has been written is still sent, but nothing more is received
 	void close();
 	bool connected() const { return m_peer && !m_flight.count(0) && m_next > 0; }
+	// closed, and the peer has received everything
+	bool flushed() const { return m_sent_close && m_flight.empty(); }
 	bool dead() const { return m_dead; }
 	bool eof() const { return m_eof; }
 	std::uint32_t peer_id() const { return m_peer; }

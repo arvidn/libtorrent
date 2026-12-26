@@ -624,6 +624,63 @@ TORRENT_TEST(i2cp_repeated_close)
 	TEST_EQUAL(acks, 3);
 }
 
+// What was written before closing the stream is still delivered, even if that
+// takes longer than a minute.
+TORRENT_TEST(i2cp_close_pending)
+{
+	sim::default_config cfg;
+	sim::simulation sim(cfg);
+	asio::io_context r(sim, addr("60.0.0.1")), a(sim, addr("50.0.0.1"));
+	router server(r, false);
+	bool online = true;
+	bool closed = false;
+	int late_packets = 0;
+	std::map<std::uint32_t, std::ptrdiff_t> received;
+	server.remote = [&](client& c, packet const& p) {
+		if (closed)
+			++late_packets;
+		if (!online)
+			return;
+		packet reply;
+		reply.to = p.from;
+		reply.from = 77;
+		if (p.flags & packet::syn)
+			reply.flags = packet::syn;
+		received[p.sequence] = p.payload.size();
+		closed |= (p.flags & packet::close) != 0;
+		reply.ack = received.rbegin()->first;
+		for (std::uint32_t i = 0; i < reply.ack; ++i)
+			if (!received.count(i))
+				reply.nacks.push_back(i);
+		server.send_packet(c, reply);
+	};
+
+	auto session = std::make_shared<lt::aux::i2cp_session>(a);
+	lt::aux::i2cp_stream peer(
+		session, lt::aux::i2cp::encode_destination(server.remote_keys.dest()));
+	bytes const data(50000, 'x');
+	session->open("60.0.0.1", 7654, {}, [&](error_code ec) {
+		TEST_CHECK(!ec);
+		peer.async_connect({}, [&](error_code e) {
+			TEST_CHECK(!e);
+			online = false;
+			TEST_EQUAL(peer.write_some(asio::buffer(data), e), data.size());
+			TEST_CHECK(!e);
+			peer.close();
+		});
+	});
+	sim::timer resume(sim, lt::seconds(65), [&](error_code) { online = true; });
+	sim::timer stop(sim, lt::seconds(400), [&](error_code) { session->close(); });
+	sim.run();
+	TEST_CHECK(closed);
+	std::ptrdiff_t size = 0;
+	for (auto const& p : received)
+		size += p.second;
+	TEST_EQUAL(size, std::ptrdiff_t(data.size()));
+	// and then it's gone, it doesn't send a keepalive every minute
+	TEST_CHECK(late_packets <= 1);
+}
+
 TORRENT_TEST(i2cp_stream_errors)
 {
 	sim::default_config cfg;
