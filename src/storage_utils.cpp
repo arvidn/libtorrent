@@ -30,10 +30,76 @@ see LICENSE file.
 #include "libtorrent/aux_/file_descriptor.hpp"
 #endif
 
+#ifdef TORRENT_WINDOWS
+#include "libtorrent/aux_/win_file_handle.hpp"
+#else
+#include <cstdlib> // for realpath()
+#endif
+
 #include <set>
 #include <algorithm>
+#include <memory>
 
 namespace libtorrent { namespace aux {
+
+// Inode numbers are not compared since overlayfs and some network
+// filesystems reuse them across distinct directories
+bool same_directory(std::string const& lhs, std::string const& rhs)
+{
+	if (path_equal(lhs, rhs))
+		return true;
+#ifdef TORRENT_WINDOWS
+	// the normalized final path has the case stored on disk, so it's compared
+	// exactly. A directory may be case sensitive
+	auto const canonical = [](std::string const& p) {
+		std::wstring ret;
+		native_path_string const native = convert_to_native_path_string(p);
+#ifdef TORRENT_WINRT
+		CREATEFILE2_EXTENDED_PARAMETERS params{};
+		params.dwSize = sizeof(params);
+		params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
+		win_file_handle const h = ::CreateFile2(native.c_str(),
+			FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			OPEN_EXISTING,
+			&params);
+#else
+		win_file_handle const h = ::CreateFileW(native.c_str(),
+			FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS,
+			nullptr);
+#endif
+		if (h.handle() == INVALID_HANDLE_VALUE)
+			return ret;
+		DWORD const size =
+			::GetFinalPathNameByHandleW(h.handle(), nullptr, 0, FILE_NAME_NORMALIZED);
+		if (size == 0)
+			return ret;
+		ret.resize(size);
+		DWORD const len =
+			::GetFinalPathNameByHandleW(h.handle(), &ret[0], size, FILE_NAME_NORMALIZED);
+		ret.resize(len < size ? len : 0);
+		return ret;
+	};
+	std::wstring const l = canonical(lhs);
+	if (l.empty())
+		return false;
+	return l == canonical(rhs);
+#else
+	auto const canonical = [](std::string const& p) {
+		return std::unique_ptr<char, decltype(&std::free)>(
+			::realpath(p.c_str(), nullptr), &std::free);
+	};
+	auto const l = canonical(lhs);
+	if (!l)
+		return false;
+	auto const r = canonical(rhs);
+	return r && string_view(l.get()) == string_view(r.get());
+#endif
+}
 
 	std::pair<status_t, std::string> move_storage(filenames const& f
 		, std::string save_path
@@ -41,8 +107,18 @@ namespace libtorrent { namespace aux {
 		, std::function<void(std::string const&, error_code&)> const& move_partfile
 		, move_flags_t const flags, storage_error& ec)
 	{
+		TORRENT_ASSERT(flags == move_flags_t::always_replace_files
+			|| flags == move_flags_t::fail_if_exist || flags == move_flags_t::dont_replace
+			|| flags == move_flags_t::reset_save_path
+			|| flags == move_flags_t::reset_save_path_unchecked);
+
 		status_t ret{};
 		std::string const new_save_path = complete(destination_save_path);
+
+		// every file is already in place. Moving them onto themselves would make
+		// fail_if_exist fail and dont_replace request a full check
+		if (flags != move_flags_t::reset_save_path && same_directory(save_path, new_save_path))
+			return {status_t{}, new_save_path};
 
 		// check to see if any of the files exist
 		if (flags == move_flags_t::fail_if_exist)
