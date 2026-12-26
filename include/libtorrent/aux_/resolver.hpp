@@ -38,6 +38,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <boost/asio/ip/tcp.hpp>
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 
+#include <memory>
 #include <unordered_map>
 #include <vector>
 #include <map>
@@ -70,7 +71,11 @@ private:
 	struct dns_cache_entry
 	{
 		time_point last_seen;
-		std::vector<address> addresses;
+
+		// shared with queued handlers of cache hits, to avoid a copy per
+		// lookup. Replaced, never mutated, since those handlers may still
+		// refer to it
+		std::shared_ptr<std::vector<address> const> addresses;
 	};
 
 	struct failed_dns_cache_entry
