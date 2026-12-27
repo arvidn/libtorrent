@@ -841,7 +841,7 @@ TORRENT_TEST(repeated_nack)
 		connect(s);
 		s.write(bytes(5 * 1812, 'x'));
 		auto ack = make_packet(0);
-		ack.nacks = {1};
+		ack.nacks.push_back(1);
 		std::vector<int> sent;
 		std::map<int, std::uint32_t> arrivals;
 		int now = 100;
