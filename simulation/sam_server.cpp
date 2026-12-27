@@ -8,6 +8,7 @@ see LICENSE file.
 */
 
 #include "sam_server.hpp"
+#include "infrastructure_scope.hpp"
 
 #include "libtorrent/hasher.hpp"
 #include "libtorrent/random.hpp"
@@ -124,6 +125,7 @@ sam_server::sam_server(asio::io_context& ios, unsigned short const listen_port)
 
 void sam_server::on_accept(error_code const& ec)
 {
+	infrastructure_scope const scope;
 	if (ec == asio::error::operation_aborted)
 		return;
 	if (ec)
@@ -187,6 +189,7 @@ void sam_connection::read()
 
 void sam_connection::on_read(error_code const& ec, std::size_t const bytes_transferred)
 {
+	infrastructure_scope const scope;
 	if (ec)
 	{
 		close(ec.message().c_str());
@@ -364,6 +367,7 @@ void sam_connection::connect_tunnel(asio::ip::tcp::endpoint const& target)
 	tunnel->m_socket.open(target.protocol());
 	tunnel->m_socket.async_connect(
 		target, [self = shared_from_this(), tunnel](error_code const& ec) {
+			infrastructure_scope const scope;
 			if (self->m_conn_state != state_t::waiting)
 			{
 				tunnel->close("connector gone");
@@ -430,6 +434,7 @@ void sam_connection::do_write()
 	asio::async_write(m_socket,
 		asio::buffer(m_send_queue.front()),
 		[self = shared_from_this()](error_code const& ec, std::size_t) {
+			infrastructure_scope const scope;
 			self->m_send_queue.pop_front();
 			if (ec)
 			{

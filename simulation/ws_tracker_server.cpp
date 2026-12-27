@@ -8,6 +8,7 @@ see LICENSE file.
 */
 
 #include "ws_tracker_server.hpp"
+#include "infrastructure_scope.hpp"
 
 #if TORRENT_USE_RTC
 
@@ -25,9 +26,11 @@ sim_ws_tracker::sim_ws_tracker(sim::asio::io_context& ios, int port)
 	m_acceptor.listen(1, ec);
 
 	m_acceptor.async_accept(m_ws.next_layer(), [this](boost::system::error_code const& accept_ec) {
+		infrastructure_scope const scope;
 		if (accept_ec)
 			return;
 		m_ws.async_accept([this](boost::system::error_code const& handshake_ec) {
+			infrastructure_scope const scope;
 			if (handshake_ec)
 				return;
 			read_next();
@@ -52,6 +55,7 @@ void sim_ws_tracker::read_next()
 {
 	m_buffer.consume(m_buffer.size());
 	m_ws.async_read(m_buffer, [this](boost::system::error_code const& ec, std::size_t) {
+		infrastructure_scope const scope;
 		if (ec)
 			return;
 
@@ -66,6 +70,7 @@ void sim_ws_tracker::read_next()
 			"{\"info_hash\":\"" + m_received.front() + "\",\"interval\":120,\"min_interval\":60}";
 		m_ws.async_write(
 			boost::asio::buffer(m_response), [this](boost::system::error_code const&, std::size_t) {
+				infrastructure_scope const scope;
 				boost::system::error_code ignore;
 				m_ws.next_layer().close(ignore);
 			});

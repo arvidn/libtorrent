@@ -18,6 +18,7 @@ All rights reserved.
 
 #include "simulator/simulator.hpp"
 #include "socks_server.hpp"
+#include "infrastructure_scope.hpp"
 
 #include <functional>
 #include <cstdint>
@@ -65,6 +66,7 @@ socks_server::socks_server(io_context& ios,
 
 void socks_server::on_accept(error_code const& ec)
 {
+	infrastructure_scope const scope;
 	if (ec == asio::error::operation_aborted)
 		return;
 
@@ -143,6 +145,7 @@ void socks_connection::start()
 
 void socks_connection::on_handshake1(error_code const& ec, size_t bytes_transferred)
 {
+	infrastructure_scope const scope;
 	if (ec || bytes_transferred != 2)
 	{
 		std::printf("socks_connection::on_handshake1: (%d) %s\n", ec.value(), ec.message().c_str());
@@ -171,6 +174,7 @@ void socks_connection::on_handshake1(error_code const& ec, size_t bytes_transfer
 
 void socks_connection::on_handshake2(error_code const& ec, size_t bytes_transferred)
 {
+	infrastructure_scope const scope;
 	if (ec)
 	{
 		std::printf("socks_connection::on_handshake2: (%d) %s\n", ec.value(), ec.message().c_str());
@@ -199,6 +203,7 @@ void socks_connection::on_handshake2(error_code const& ec, size_t bytes_transfer
 
 void socks_connection::on_handshake3(error_code const& ec, size_t bytes_transferred)
 {
+	infrastructure_scope const scope;
 	if (ec || bytes_transferred != 2)
 	{
 		std::printf("socks_connection::on_handshake3: (%d) %s\n", ec.value(), ec.message().c_str());
@@ -216,6 +221,7 @@ void socks_connection::on_handshake3(error_code const& ec, size_t bytes_transfer
 
 void socks_connection::on_request1(error_code const& ec, size_t bytes_transferred)
 {
+	infrastructure_scope const scope;
 	size_t const expected = m_version == 4 ? 9 : 10;
 	if (ec || bytes_transferred != expected)
 	{
@@ -404,6 +410,7 @@ void socks_connection::on_request1(error_code const& ec, size_t bytes_transferre
 
 void socks_connection::on_request_domain_name(error_code const& ec, size_t bytes_transferred)
 {
+	infrastructure_scope const scope;
 	if (ec)
 	{
 		std::printf("socks_connection::on_request_domain_name(%s): (%d) %s\n",
@@ -439,6 +446,7 @@ void socks_connection::on_request_domain_name(error_code const& ec, size_t bytes
 void socks_connection::on_request_domain_lookup(
 	boost::system::error_code const& ec, asio::ip::tcp::resolver::results_type const ips)
 {
+	infrastructure_scope const scope;
 	if (ec || ips.empty())
 	{
 		if (ec)
@@ -471,7 +479,10 @@ void socks_connection::on_request_domain_lookup(
 		auto self = shared_from_this();
 		asio::async_write(m_client_connection,
 			asio::buffer(&m_in_buffer[0], 10),
-			[=](boost::system::error_code const&, size_t) { self->close_connection(); });
+			[=](boost::system::error_code const&, size_t) {
+				infrastructure_scope const scope;
+				self->close_connection();
+			});
 		return;
 	}
 
@@ -528,7 +539,10 @@ void socks_connection::bind_connection(const asio::ip::tcp::endpoint& target)
 
 		asio::async_write(m_client_connection,
 			asio::buffer(&m_in_buffer[0], len),
-			[=](boost::system::error_code const&, size_t) { self->close_connection(); });
+			[=](boost::system::error_code const&, size_t) {
+				infrastructure_scope const scope;
+				self->close_connection();
+			});
 		return;
 	}
 
@@ -588,7 +602,10 @@ void socks_connection::udp_associate(const asio::ip::tcp::endpoint& target)
 
 		asio::async_write(m_client_connection,
 			asio::buffer(&m_in_buffer[0], len),
-			[=](boost::system::error_code const&, size_t) { self->close_connection(); });
+			[=](boost::system::error_code const&, size_t) {
+				infrastructure_scope const scope;
+				self->close_connection();
+			});
 		return;
 	}
 
@@ -603,6 +620,7 @@ void socks_connection::udp_associate(const asio::ip::tcp::endpoint& target)
 
 void socks_connection::wait_for_eof(boost::system::error_code const& ec, std::size_t)
 {
+	infrastructure_scope const scope;
 	if (ec)
 	{
 		std::printf("socks_connection::wait_for_eof: %s\n", ec.message().c_str());
@@ -629,6 +647,7 @@ void socks_connection::wait_for_eof(boost::system::error_code const& ec, std::si
 void socks_connection::on_read_udp(
 	boost::system::error_code const& ec, std::size_t bytes_transferred)
 {
+	infrastructure_scope const scope;
 	std::printf("socks_connection::on_read_udp\n");
 	if (ec)
 	{
@@ -694,6 +713,7 @@ void socks_connection::on_read_udp(
 				std::to_string(port).c_str(),
 				[buf = std::move(forward_buffer), hostname, this](
 					error_code const& ec, asio::ip::udp::resolver::results_type ips) {
+					infrastructure_scope const scope;
 					if (ec)
 					{
 						std::printf("resolve failed: %s\n", ec.message().c_str());
@@ -808,6 +828,7 @@ void socks_connection::on_read_udp(
 
 void socks_connection::start_accept(boost::system::error_code const& ec)
 {
+	infrastructure_scope const scope;
 	if (ec)
 	{
 		std::printf("socks_connection(%s): error writing to client: (%d) %s\n",
@@ -909,6 +930,7 @@ int socks_connection::format_hostname_response(
 
 void socks_connection::on_connected(boost::system::error_code const& ec)
 {
+	infrastructure_scope const scope;
 	std::printf(
 		"socks_connection(%s): on_connect: (%d) %s\n", command(), ec.value(), ec.message().c_str());
 
@@ -942,7 +964,10 @@ void socks_connection::on_connected(boost::system::error_code const& ec)
 
 		asio::async_write(m_client_connection,
 			asio::buffer(&m_in_buffer[0], len),
-			[=](boost::system::error_code const&, size_t) { self->close_connection(); });
+			[=](boost::system::error_code const&, size_t) {
+				infrastructure_scope const scope;
+				self->close_connection();
+			});
 		return;
 	}
 
@@ -951,6 +976,7 @@ void socks_connection::on_connected(boost::system::error_code const& ec)
 	asio::async_write(m_client_connection,
 		asio::buffer(&m_in_buffer[0], len),
 		[this, self](boost::system::error_code const& ec, size_t) {
+			infrastructure_scope const scope;
 			if (ec)
 			{
 				std::printf("socks_connection(%s): error writing to client: (%d) %s\n",
@@ -978,6 +1004,7 @@ void socks_connection::on_connected(boost::system::error_code const& ec)
 void socks_connection::on_client_receive(
 	boost::system::error_code const& ec, std::size_t bytes_transferred)
 {
+	infrastructure_scope const scope;
 	// bad file descriptor means the socket has been closed. Whoever closed
 	// the socket will have opened a new one, we cannot call
 	// close_connection()
@@ -1003,6 +1030,7 @@ void socks_connection::on_client_receive(
 
 void socks_connection::on_client_forward(error_code const& ec, size_t /* bytes_transferred */)
 {
+	infrastructure_scope const scope;
 	if (ec)
 	{
 		std::printf("socks_connection(%s): error writing to server: (%d) %s\n",
@@ -1024,6 +1052,7 @@ void socks_connection::on_client_forward(error_code const& ec, size_t /* bytes_t
 void socks_connection::on_server_receive(
 	boost::system::error_code const& ec, std::size_t bytes_transferred)
 {
+	infrastructure_scope const scope;
 	if (ec)
 	{
 		std::printf("socks_connection(%s): error reading from server: (%d) %s\n",
@@ -1044,6 +1073,7 @@ void socks_connection::on_server_receive(
 
 void socks_connection::on_server_forward(error_code const& ec, size_t /* bytes_transferred */)
 {
+	infrastructure_scope const scope;
 	if (ec)
 	{
 		std::printf("socks_connection(%s): error writing to client: (%d) %s\n",
