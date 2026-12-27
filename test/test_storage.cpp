@@ -44,7 +44,9 @@ see LICENSE file.
 #include "libtorrent/aux_/readwrite.hpp"
 #include "libtorrent/load_torrent.hpp"
 
+#include <algorithm> // for transform(), replace()
 #include <array>
+#include <cctype> // for toupper()
 #include <atomic>
 #include <memory>
 #include <functional> // for bind
@@ -2837,7 +2839,7 @@ TORRENT_TEST(move_storage_rollback_preserves_missing_source_files)
 }
 
 template <typename StorageType>
-void test_move_storage_to_self()
+void test_move_storage_to_self(move_flags_t const flags, std::string const& suffix)
 {
 	// call move_storage with the path to the existing storage. should be a no-op
 	std::string const save_path = current_working_directory();
@@ -2859,8 +2861,10 @@ void test_move_storage_to_self()
 	TEST_CHECK(exists(combine_path(test_path, combine_path("_folder3", "test4.tmp"))));
 	TEST_EQUAL(se.ec, boost::system::errc::success);
 
-	s->move_storage(save_path, move_flags_t::always_replace_files, se);
+	std::string const new_path = save_path + suffix;
+	status_t const ret = s->move_storage(new_path, flags, se).first;
 	TEST_EQUAL(se.ec, boost::system::errc::success);
+	TEST_CHECK(ret == status_t{});
 	if (se.ec)
 	{
 		std::cerr << "file: " << se.file() << '\n';
@@ -2872,6 +2876,31 @@ void test_move_storage_to_self()
 
 	TEST_CHECK(exists(combine_path(test_path, combine_path("folder2", "test3.tmp"))));
 	TEST_CHECK(exists(combine_path(test_path, combine_path("_folder3", "test4.tmp"))));
+}
+
+template <typename StorageType>
+void test_move_storage_to_self()
+{
+	for (auto const flags : {move_flags_t::always_replace_files,
+			 move_flags_t::fail_if_exist,
+			 move_flags_t::dont_replace})
+	{
+		test_move_storage_to_self<StorageType>(flags, "");
+		test_move_storage_to_self<StorageType>(flags, "/");
+#ifndef TORRENT_WINDOWS
+		test_move_storage_to_self<StorageType>(flags, "/./");
+		test_move_storage_to_self<StorageType>(flags, "/temp_storage/..");
+#endif
+#if TORRENT_HAS_SYMLINK && !defined TORRENT_WINDOWS
+		error_code ec;
+		remove("self_link", ec);
+		storage_error se;
+		aux::create_symlink(".", complete("self_link"), se);
+		TEST_CHECK(!se);
+		test_move_storage_to_self<StorageType>(flags, "/self_link");
+		remove("self_link", ec);
+#endif
+	}
 }
 
 template <typename StorageType>
@@ -2997,6 +3026,85 @@ TORRENT_TEST(move_pread_storage_reset)
 {
 	test_move_storage_reset<pread_storage>(move_flags_t::reset_save_path);
 	test_move_storage_reset<pread_storage>(move_flags_t::reset_save_path_unchecked);
+}
+
+TORRENT_TEST(same_directory)
+{
+	std::string const root = complete("same_directory");
+	std::string const a = combine_path(root, "a");
+	std::string const b = combine_path(root, "b");
+	delete_dirs(root);
+	error_code ec;
+	create_directories(combine_path(a, "sub"), ec);
+	TEST_CHECK(!ec);
+	create_directories(b, ec);
+	TEST_CHECK(!ec);
+
+	TEST_CHECK(aux::same_directory(a, a));
+	TEST_CHECK(aux::same_directory(a, a + "/"));
+	TEST_CHECK(!aux::same_directory(a, b));
+	TEST_CHECK(!aux::same_directory(a, combine_path(a, "sub")));
+
+	// a path that doesn't exist only matches its own spelling
+	std::string const missing = combine_path(root, "missing");
+	TEST_CHECK(aux::same_directory(missing, missing));
+	TEST_CHECK(!aux::same_directory(missing, missing + "/."));
+	TEST_CHECK(!aux::same_directory(a, missing));
+	TEST_CHECK(!aux::same_directory(missing, a));
+
+#ifdef TORRENT_WINDOWS
+	auto const upper = [](std::string p) {
+		std::transform(p.begin(), p.end(), p.begin(), [](char const c) {
+			return char(std::toupper(static_cast<unsigned char>(c)));
+		});
+		return p;
+	};
+	auto const forward_slashes = [](std::string p) {
+		std::replace(p.begin(), p.end(), '\\', '/');
+		return p;
+	};
+	TEST_CHECK(aux::same_directory(a, upper(a)));
+	TEST_CHECK(aux::same_directory(upper(a), a));
+	TEST_CHECK(!aux::same_directory(upper(a), b));
+	TEST_CHECK(!aux::same_directory(a, upper(b)));
+	TEST_CHECK(aux::same_directory(a, forward_slashes(a)));
+	TEST_CHECK(aux::same_directory(forward_slashes(a), a));
+	TEST_CHECK(aux::same_directory(a, a + "\\"));
+	TEST_CHECK(aux::same_directory(a, forward_slashes(a) + "\\"));
+	TEST_CHECK(aux::same_directory(upper(forward_slashes(a)) + "/", a));
+	TEST_CHECK(!aux::same_directory(a, forward_slashes(combine_path(a, "sub"))));
+
+	// a reserved DOS name is an ordinary directory under a "\\?\" path
+	std::string const con = combine_path(root, "con");
+	create_directories(con, ec);
+	TEST_CHECK(!ec);
+	TEST_CHECK(aux::same_directory(con, upper(con)));
+	TEST_CHECK(!aux::same_directory(con, a));
+
+	// it doesn't exist, so differing case isn't resolved
+	TEST_CHECK(!aux::same_directory(missing, upper(missing)));
+	TEST_CHECK(!aux::same_directory(missing, forward_slashes(missing)));
+#else
+	TEST_CHECK(aux::same_directory(a, a + "/."));
+	TEST_CHECK(aux::same_directory(combine_path(combine_path(a, "sub"), ".."), a));
+	TEST_CHECK(!aux::same_directory(combine_path(combine_path(a, "sub"), ".."), b));
+#endif
+
+#if TORRENT_HAS_SYMLINK
+	storage_error se;
+	aux::create_symlink("a", combine_path(root, "link_a"), se);
+	TEST_CHECK(!se);
+	TEST_CHECK(aux::same_directory(a, combine_path(root, "link_a")));
+	TEST_CHECK(aux::same_directory(combine_path(root, "link_a"), a));
+	TEST_CHECK(!aux::same_directory(b, combine_path(root, "link_a")));
+	TEST_CHECK(aux::same_directory(
+		combine_path(a, "sub"), combine_path(combine_path(root, "link_a"), "sub")));
+
+	// a dangling link doesn't name any directory
+	aux::create_symlink("missing", combine_path(root, "dangling"), se);
+	TEST_CHECK(!se);
+	TEST_CHECK(!aux::same_directory(missing, combine_path(root, "dangling")));
+#endif
 }
 
 TORRENT_TEST(storage_paths_string_pooling)

@@ -972,11 +972,16 @@ namespace merkle_bench {
 		}));
 
 		int const leaf_idx = lt::merkle_first_leaf(padded_leafs);
-		results.emplace_back("merkle: create proof 16 times", analyze([&] {
-			for (int i = 0; i < 16; ++i)
+		results.emplace_back("merkle: create proof 64 times", analyze([&] {
+			// the uncle hashes go to a sink rather than a vector, so the
+			// allocator doesn't dominate the cost
+			for (int i = 0; i < 64; ++i)
 			{
-				auto const proof = make_proof(tree, leaf_idx);
-				do_not_optimize(proof);
+				for (int cursor = leaf_idx; cursor != 0; cursor = lt::merkle_get_parent(cursor))
+				{
+					sha256_hash const sink = tree[std::size_t(lt::merkle_get_sibling(cursor))];
+					do_not_optimize(sink);
+				}
 			}
 		}));
 

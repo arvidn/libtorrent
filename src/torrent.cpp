@@ -2027,6 +2027,16 @@ bool is_i2p_torrent(add_torrent_params const& p)
 #ifdef TORRENT_SSL_PEERS
 			init_ssl(cert);
 #endif
+			// a magnet link only learns that it's an SSL torrent from the
+			// metadata, peers connected before then were never authenticated
+			disconnect_all(errors::requires_ssl_connection, operation_t::bittorrent);
+#if TORRENT_USE_RTC
+			if (m_rtc_signaling)
+			{
+				m_rtc_signaling->close();
+				m_rtc_signaling.reset();
+			}
+#endif
 		}
 
 		if (m_torrent_file->num_pieces() > piece_picker::max_pieces)
