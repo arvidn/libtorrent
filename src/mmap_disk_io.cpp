@@ -304,6 +304,13 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		// the torrent is stopped by now, and the stop fence waited for all
 		// writes to complete
 		TORRENT_ASSERT(!m_store_buffer.has_storage(idx));
+#if TORRENT_USE_ASSERTS
+		if (auto const st = m_torrents.find(idx))
+		{
+			TORRENT_ASSERT(st->num_outstanding_jobs() == 0);
+			TORRENT_ASSERT(!st->has_fence());
+		}
+#endif
 		m_torrents.remove(idx);
 	}
 
