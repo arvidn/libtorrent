@@ -753,6 +753,7 @@ namespace aux {
 			char const* i2p_session() const override { return m_i2p_conn.session_id(); }
 			std::string const& local_i2p_endpoint() const override { return m_i2p_conn.local_endpoint(); }
 
+			void open_i2p_bridge();
 			void on_i2p_open(error_code const& ec);
 			void open_new_incoming_i2p_connection();
 			void on_i2p_accept(error_code const& e, string_view session_id);

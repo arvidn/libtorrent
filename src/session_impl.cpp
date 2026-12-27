@@ -2726,6 +2726,13 @@ retry:
 			m_i2p_conn.close(ec);
 			return;
 		}
+		open_i2p_bridge();
+#endif
+	}
+
+#if TORRENT_USE_I2P
+	void session_impl::open_i2p_bridge()
+	{
 		TORRENT_ASSERT(!m_abort);
 		i2p_session_options session_options{
 			m_settings.get_int(settings_pack::i2p_inbound_quantity)
@@ -2735,12 +2742,12 @@ retry:
 			, m_settings.get_int(settings_pack::i2p_inbound_length_variance)
 			, m_settings.get_int(settings_pack::i2p_outbound_length_variance)
 		};
-		m_i2p_conn.open(m_settings.get_str(settings_pack::i2p_hostname)
-			, m_settings.get_int(settings_pack::i2p_port)
-			, session_options
-			, std::bind(&session_impl::on_i2p_open, this, _1));
-#endif
+		m_i2p_conn.open(m_settings.get_str(settings_pack::i2p_hostname),
+			m_settings.get_int(settings_pack::i2p_port),
+			session_options,
+			std::bind(&session_impl::on_i2p_open, this, _1));
 	}
+#endif
 
 #ifndef TORRENT_DISABLE_DHT
 	int session_impl::external_udp_port(address const& local_address) const
@@ -2908,8 +2915,8 @@ retry:
 			session_log("attempting i2p reconnection");
 #endif
 
-		// Attempt to reconnect
-		update_i2p_bridge();
+		m_i2p_reconnecting = false;
+		open_i2p_bridge();
 	}
 #endif
 

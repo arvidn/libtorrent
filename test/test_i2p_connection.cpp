@@ -589,6 +589,30 @@ bool serve_sam_accept(io_context& ios, tcp::acceptor& sam, tcp::socket& s)
 
 } // anonymous namespace
 
+// a bridge that drops each connection should be retried after 1s, then 2s
+TORRENT_TEST(sam_reconnect_backoff)
+{
+	io_context ios;
+	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
+
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "127.0.0.1:0");
+	pack.set_str(settings_pack::i2p_hostname, "127.0.0.1");
+	pack.set_int(settings_pack::i2p_port, sam.local_endpoint().port());
+	lt::session ses(pack);
+
+	for (int i = 0; i < 2; ++i)
+	{
+		tcp::socket s(ios);
+		TEST_CHECK(accept_sam(ios, sam, s));
+	}
+
+	auto const start = std::chrono::steady_clock::now();
+	tcp::socket retry(ios);
+	TEST_CHECK(accept_sam(ios, sam, retry));
+	TEST_CHECK(std::chrono::steady_clock::now() - start >= 1900ms);
+}
+
 // when the SAM bridge goes away (e.g. the i2p router is restarted), the
 // pending STREAM ACCEPT fails. Once the session is pointed at the bridge
 // again, it must accept incoming connections on the new SAM session
