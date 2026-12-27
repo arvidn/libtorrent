@@ -848,6 +848,39 @@ TORRENT_TEST(repeated_nack)
 	}
 }
 
+// An ACK for an old retransmission must not bring back the timeout of an
+// outage, once we know the round trip time again.
+TORRENT_TEST(late_ack_after_outage)
+{
+	stream s(1, 0);
+	connect(s);
+	s.write(bytes(2 * 1812, 'x'));
+	int now = 100;
+	for (; now < 63200; now += 50)
+		poll(s, now);
+	auto ack = make_packet(0);
+	ack.ack = 2;
+	ack.nacks = {1};
+	s.receive(ack, now);
+	s.write(bytes(1, 'x'));
+	TEST_EQUAL(poll(s, now).back().sequence, 3);
+	now += 100;
+	ack.ack = 3;
+	s.receive(ack, now);
+	poll(s, now);
+	now += 100;
+	ack.nacks.clear();
+	s.receive(ack, now);
+
+	s.write(bytes(1, 'x'));
+	TEST_EQUAL(poll(s, now).size(), 1);
+	int const sent = now;
+	do
+		now += 50;
+	while (now < sent + 60000 && poll(s, now).empty());
+	TEST_EQUAL(now - sent, 1000);
+}
+
 // A reply to one of the probes doesn't make the others wait longer
 TORRENT_TEST(partial_probe_ack)
 {

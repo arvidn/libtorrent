@@ -157,6 +157,8 @@ private:
 	tick m_shrunk = 0;
 	tick m_rtt = 0;
 	tick m_variance = 0;
+	// when the last packet that gave us a measurement was sent
+	tick m_sampled = 0;
 	// Allow for tunnel setup before we have a round trip measurement.
 	static constexpr tick initial_timeout = 7000;
 	tick m_timeout = initial_timeout;

@@ -275,10 +275,13 @@ void stream::acknowledge(packet const& p, tick now)
 		}
 		// Retransmissions make the RTT sample ambiguous.
 		if (item.tries == 1)
+		{
 			sample = std::max<tick>(1, now - item.time);
+			m_sampled = std::max(m_sampled, item.time);
+		}
 		// Keep the longer timeout until there is a sample. If the round trip
 		// takes longer than m_timeout, there would never be one.
-		else
+		else if (item.time > m_sampled)
 			m_timeout = std::max(m_timeout, item.timeout);
 		// CUBIC grows back to the previous peak in elapsed time. A linear
 		// increase per RTT can take minutes over long tunnels.
