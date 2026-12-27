@@ -755,7 +755,7 @@ namespace aux {
 
 			void on_i2p_open(error_code const& ec);
 			void open_new_incoming_i2p_connection();
-			void on_i2p_accept(error_code const& e);
+			void on_i2p_accept(error_code const& e, string_view session_id);
 			void schedule_i2p_reconnect();
 			void on_i2p_reconnect_timer(error_code const& ec);
 #endif
