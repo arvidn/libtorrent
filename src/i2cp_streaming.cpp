@@ -19,6 +19,7 @@ see LICENSE file.
 #include <array>
 #include <cmath>
 #include <iterator>
+#include <utility>
 
 namespace libtorrent::aux::i2cp {
 namespace {
@@ -211,12 +212,13 @@ void byte_queue::pop_front(std::size_t const bytes)
 	}
 }
 
-void byte_queue::reset()
+byte_queue& byte_queue::operator=(byte_queue&& rhs) noexcept
 {
-	// swap, because the debug mode of libstdc++ still reports the old capacity
-	// after a move assignment
-	std::vector<char>().swap(m_buffer);
-	m_consumed = 0;
+	std::vector<char> old;
+	old.swap(m_buffer);
+	m_buffer.swap(rhs.m_buffer);
+	m_consumed = std::exchange(rhs.m_consumed, std::size_t(0));
+	return *this;
 }
 
 stream::stream(std::uint32_t id, tick now)
@@ -240,7 +242,7 @@ std::size_t stream::write(span<char const> const data)
 void stream::close()
 {
 	m_closing = true;
-	input.reset();
+	input = {};
 	for (auto& entry : m_early)
 		entry.second.data = {};
 }
@@ -445,7 +447,7 @@ void stream::poll(tick const now, std::vector<packet>& out)
 		return;
 	// All that's left is to have the CLOSE acknowledged.
 	if (m_closing && m_output.empty())
-		m_output.reset();
+		m_output = {};
 	// Advertise backpressure halfway to the hard limit to leave room for
 	// packets already in flight.
 	bool const full = input.size() >= 256 * 1024;

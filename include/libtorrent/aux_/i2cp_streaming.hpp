@@ -70,14 +70,17 @@ struct TORRENT_EXTRA_EXPORT packet
 // a contiguous FIFO buffer
 struct TORRENT_EXTRA_EXPORT byte_queue
 {
+	byte_queue() = default;
+	byte_queue(byte_queue&&) = default;
+	// This swaps, because the debug mode of libstdc++ still reports the old
+	// capacity after moving into a vector.
+	byte_queue& operator=(byte_queue&& rhs) noexcept;
 	std::size_t size() const { return m_buffer.size() - m_consumed; }
 	bool empty() const { return size() == 0; }
 	std::size_t capacity() const { return m_buffer.capacity(); }
 	span<char const> data() const;
 	void append(span<char const> bytes);
 	void pop_front(std::size_t bytes);
-	// drop everything and free the memory
-	void reset();
 
 private:
 	std::vector<char> m_buffer;
