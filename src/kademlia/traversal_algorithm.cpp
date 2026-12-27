@@ -302,6 +302,10 @@ void traversal_algorithm::traverse(node_id const& id, udp::endpoint const& addr)
 
 bool traversal_algorithm::filtered(udp::endpoint const& addr) const
 {
+	// a request to port 0 fails immediately, such entries would only take up
+	// slots in the result list without ever being queried
+	if (addr.port() == 0)
+		return true;
 	if (m_node.observer() == nullptr)
 		return false;
 	if (!m_node.settings().get_bool(settings_pack::apply_filter_to_dht))
