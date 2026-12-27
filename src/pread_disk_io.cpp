@@ -414,6 +414,13 @@ storage_holder pread_disk_io::new_torrent(storage_params const& params
 
 void pread_disk_io::remove_torrent(storage_index_t const idx)
 {
+#if TORRENT_USE_ASSERTS
+	if (auto const st = m_torrents.find(idx))
+	{
+		TORRENT_ASSERT(st->num_outstanding_jobs() == 0);
+		TORRENT_ASSERT(!st->has_fence());
+	}
+#endif
 	if (!m_torrents.remove(idx))
 		return;
 

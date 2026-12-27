@@ -669,8 +669,11 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 	void wait_for_hashing(storage_index_t storage);
 
 	// called when a storage index is removed, so leftover entries cannot
-	// collide with a future torrent that reuses the index. Any still-attached
-	// jobs (none expected) are moved into `aborted` for the caller to finish.
+	// collide with a future torrent that reuses the index. The storage must
+	// not have any outstanding jobs (see disk_interface::remove_torrent()), so
+	// no thread is flushing or hashing any of its pieces and no job is still
+	// attached. Any that are anyway are moved into `aborted` for the caller to
+	// finish.
 	void remove_storage(storage_index_t storage, jobqueue_t& aborted);
 
 	std::size_t size() const;
