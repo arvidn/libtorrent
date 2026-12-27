@@ -6,6 +6,7 @@
 	* fix data race adding a session plugin while another thread pops alerts
 	* reject IPv4-mapped IPv6 UPnP device hosts that resolve to the local host
 	* fix incoming i2p connections after the SAM bridge restarts
+	* reconnect when the i2p SAM bridge restarts on the same port
 	* fix per socket-type peer counters for SSL peers, SSL uTP peers were counted as half-open
 	* also treat torrents added with i2p trackers in add_torrent_params::trackers as i2p torrents
 	* add allow_i2p_peers and allow_clearnet_peers torrent flags, to control peer networks per torrent
