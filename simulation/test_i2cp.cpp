@@ -624,6 +624,37 @@ TORRENT_TEST(i2cp_repeated_close)
 	TEST_EQUAL(acks, 3);
 }
 
+// It takes the peer more than a minute to confirm an incoming stream
+TORRENT_TEST(i2cp_slow_accept)
+{
+	sim::default_config cfg;
+	sim::simulation sim(cfg);
+	asio::io_context r(sim, addr("60.0.0.1")), a(sim, addr("50.0.0.1"));
+	router server(r, false);
+	packet reply;
+	reply.from = 77;
+	server.remote = [&](client&, packet const& p) { reply.to = p.from; };
+
+	int accepted = 0;
+	auto session = std::make_shared<lt::aux::i2cp_session>(a);
+	session->incoming = [&](lt::aux::i2cp_stream) { ++accepted; };
+	session->open("60.0.0.1", 7654, {}, [&](error_code ec) { TEST_CHECK(!ec); });
+	sim::timer syn(sim, lt::seconds(5), [&](error_code) {
+		packet p;
+		p.from = reply.from;
+		p.flags = packet::syn | packet::no_ack;
+		server.send_packet(server.clients.front(), p);
+	});
+	sim::timer ack(sim, lt::seconds(75), [&](error_code) {
+		TEST_CHECK(reply.to != 0);
+		TEST_EQUAL(accepted, 0);
+		server.send_packet(server.clients.front(), reply);
+	});
+	sim::timer stop(sim, lt::seconds(80), [&](error_code) { session->close(); });
+	sim.run();
+	TEST_EQUAL(accepted, 1);
+}
+
 // What was written before closing the stream is still delivered, even if that
 // takes longer than a minute.
 TORRENT_TEST(i2cp_close_pending)

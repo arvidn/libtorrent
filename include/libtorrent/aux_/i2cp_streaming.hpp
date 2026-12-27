@@ -136,6 +136,7 @@ private:
 	};
 	packet make_packet(std::uint32_t seq, sent const& item) const;
 	tick base_timeout() const;
+	tick max_timeout() const;
 	tick backoff(sent const& item) const;
 	tick timeout(sent const& item) const
 	{

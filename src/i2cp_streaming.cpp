@@ -25,7 +25,6 @@ namespace libtorrent::aux::i2cp {
 namespace {
 // A long tunnel stall should cost a few probes, not an entire window.
 // Bound the wait so the stream can resume when a new tunnel is built.
-constexpr stream::tick max_timeout = 45000;
 constexpr int probes = 3;
 
 // the IDs, sequence number, ACK, NACK count, resend delay, flags and options size
@@ -249,8 +248,16 @@ void stream::close()
 
 stream::tick stream::base_timeout() const
 {
-	return m_rtt ? std::clamp<tick>(m_rtt + 4 * m_variance + 250, 1000, max_timeout)
+	return m_rtt ? std::clamp<tick>(m_rtt + 4 * m_variance + 250, 1000, max_timeout())
 				 : initial_timeout;
+}
+
+// Try again at least every 45 seconds during an outage. Two slow tunnels can
+// make a round trip take a minute though, and that may be the reason for the
+// silence as long as there is no measurement.
+stream::tick stream::max_timeout() const
+{
+	return m_rtt ? std::max<tick>(45000, m_rtt * 3 / 2) : 90000;
 }
 
 // After two retries, back off. The rest should not run out in a second just
@@ -258,7 +265,7 @@ stream::tick stream::base_timeout() const
 // be backed off already.
 stream::tick stream::backoff(sent const& item) const
 {
-	return std::min(max_timeout, base_timeout() << std::max(0, item.tries - 3));
+	return std::min(max_timeout(), base_timeout() << std::max(0, item.tries - 3));
 }
 
 void stream::acknowledge(packet const& p, tick now)
@@ -474,7 +481,7 @@ void stream::poll(tick const now, std::vector<packet>& out)
 	// One NACK is enough once the packet has had time to arrive.
 	// Reordered ACKs must not use up the retransmit budget in a burst.
 	auto const patience =
-		m_rtt ? std::clamp<tick>(m_rtt + 6 * m_variance, 100, max_timeout) : m_timeout;
+		m_rtt ? std::clamp<tick>(m_rtt + 6 * m_variance, 100, max_timeout()) : m_timeout;
 	auto const retry_delay = [&](sent const& item) {
 		return item.tries < 3 ? patience : std::max(patience, backoff(item));
 	};
@@ -519,7 +526,7 @@ void stream::poll(tick const now, std::vector<packet>& out)
 			m_window = m_threshold;
 		}
 		if (probe)
-			item.timeout = std::min(max_timeout, 2 * expired);
+			item.timeout = std::min(max_timeout(), 2 * expired);
 		item.time = now;
 		item.missing = false;
 		item.lost = false;

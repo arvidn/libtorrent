@@ -40,6 +40,10 @@ constexpr std::size_t send_queue_limit = 1024;
 // Give the router one extra second to deliver its 15 second lookup result.
 constexpr int lookup_timeout = 16000;
 
+// How long an incoming stream may take to be confirmed. That's a round trip, or
+// more if packets are lost.
+constexpr int accept_timeout = 180000;
+
 // The peer may need to hear again that we received everything.
 constexpr int linger_timeout = 60000;
 
@@ -372,7 +376,7 @@ std::shared_ptr<i2cp_channel> i2cp_session::accept_channel(
 	c->local_port = msg.to_port;
 	c->remote_port = msg.from_port;
 	c->accepting = true;
-	c->expires = now_ms() + 60000;
+	c->expires = now_ms() + accept_timeout;
 	m_channels.emplace(c->local_id, c);
 	arm_timer();
 	return c;

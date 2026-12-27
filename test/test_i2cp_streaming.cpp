@@ -650,9 +650,10 @@ TORRENT_TEST(blackout)
 TORRENT_TEST(backoff)
 {
 	// Without a reply the SYN starts at seven seconds and backs off even
-	// though the congestion window has already been reduced.
+	// though the congestion window has already been reduced. The round trip may
+	// be what takes so long, so it goes up to 90 seconds.
 	stream a(1, 0);
-	for (int const due : {0, 7000, 21000, 49000, 94000, 139000})
+	for (int const due : {0, 7000, 21000, 49000, 105000, 195000})
 	{
 		if (due > 0)
 			TEST_CHECK(poll(a, due - 1).empty());
@@ -756,7 +757,7 @@ transfer_result transfer(int const latency,
 // time.
 TORRENT_TEST(long_round_trip)
 {
-	for (int const latency : {3600, 5000, 15000})
+	for (int const latency : {3600, 5000, 15000, 30000})
 	{
 		auto const r = transfer(latency, 100 * 1024, {});
 		TEST_CHECK(r.duration < 20 * latency);
