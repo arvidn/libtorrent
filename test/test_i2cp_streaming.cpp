@@ -881,6 +881,61 @@ TORRENT_TEST(late_ack_after_outage)
 	TEST_EQUAL(now - sent, 1000);
 }
 
+// When the network responds again, only packets that had timed out are lost
+TORRENT_TEST(refill_overdue)
+{
+	stream s(1, 0);
+	connect(s);
+	s.write(bytes(1812, 'x'));
+	TEST_EQUAL(poll(s, 100).size(), 1);
+	s.write(bytes(4 * 1812, 'x'));
+	TEST_EQUAL(poll(s, 1050).size(), 4);
+	auto const probe = poll(s, 1100);
+	TEST_EQUAL(probe.size(), 1);
+	TEST_EQUAL(probe.at(0).sequence, 1);
+	auto ack = make_packet(0);
+	ack.ack = 1;
+	s.receive(ack, 1200);
+	for (int now = 1200; now < 2050; now += 50)
+		TEST_CHECK(poll(s, now).empty());
+}
+
+// Each packet has its own timeout. Packets that are overdue when the peer falls
+// silent don't have to wait for another one, even if there are too many to probe.
+TORRENT_TEST(refill_mixed_timeouts)
+{
+	stream s(1, 0);
+	connect(s);
+	s.write(bytes(2 * 1812, 'x'));
+	auto ack = make_packet(0);
+	ack.nacks = {1};
+	std::set<std::uint32_t> resent;
+	for (int now = 100; now < 4500; now += 50)
+	{
+		if (now == 1600)
+			s.write(bytes(1, 'x'));
+		if (now == 2200)
+			s.write(bytes(4 * 1812, 'x'));
+		if (now == 200)
+			ack.ack = 2;
+		if (now == 1700)
+			ack.ack = 3;
+		// the reply to the probes
+		if (now == 3900)
+		{
+			ack.ack = 5;
+			ack.nacks.clear();
+			s.receive(ack, now);
+		}
+		if (now >= 200 && now < 2200)
+			s.receive(ack, now);
+		for (auto const& p : poll(s, now))
+			if (now > 2200)
+				resent.insert(p.sequence);
+	}
+	TEST_CHECK(resent == (std::set<std::uint32_t>{1, 4, 5, 6, 7}));
+}
+
 // A reply to one of the probes doesn't make the others wait longer
 TORRENT_TEST(partial_probe_ack)
 {

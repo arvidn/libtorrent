@@ -117,6 +117,8 @@ private:
 		tick timeout = 0;
 		int tries = 1;
 		bool missing = false;
+		// timed out, but not sent again yet
+		bool lost = false;
 	};
 	// a packet received ahead of a missing one
 	struct early
@@ -175,8 +177,7 @@ private:
 	int m_pending = 0;
 	// During silence only probe the front of the window. Once an ACK
 	// advances, refill the rest without waiting for each packet to time out.
-	tick m_probe = 0;
-	tick m_refill = 0;
+	bool m_probe = false;
 	bool m_closing = false;
 	bool m_sent_close = false;
 	bool m_eof = false;

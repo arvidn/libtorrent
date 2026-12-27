@@ -268,11 +268,7 @@ void stream::acknowledge(packet const& p, tick now)
 			++i;
 			continue;
 		}
-		if (m_probe)
-		{
-			m_refill = m_probe;
-			m_probe = 0;
-		}
+		m_probe = false;
 		// Retransmissions make the RTT sample ambiguous.
 		if (item.tries == 1)
 		{
@@ -451,22 +447,15 @@ void stream::poll(tick const now, std::vector<packet>& out)
 	m_full = full;
 	// Packets still waiting for a refill slot are no longer on the wire.
 	// Count only the ones that can actually elicit a reply.
-	auto const active = [this](auto const& entry) { return entry.second.time >= m_refill; };
+	auto const active = [](auto const& entry) { return !entry.second.lost; };
 	auto const oldest = std::find_if(m_flight.begin(), m_flight.end(), active);
 	// A missing packet is not silence, if the ones after it are acknowledged.
 	bool const probe = oldest != m_flight.end()
 		&& now - std::max(oldest->second.time, m_progress) >= timeout(oldest->second);
 	if (probe)
-		m_probe = now;
+		m_probe = true;
 
-	int room = 0;
-	if (m_refill && !m_probe)
-	{
-		int const count = int(std::count_if(m_flight.begin(), m_flight.end(), active));
-		if (count == int(m_flight.size()))
-			m_refill = 0;
-		room = int(m_window) - count;
-	}
+	int room = int(m_window) - int(std::count_if(m_flight.begin(), m_flight.end(), active));
 	// One NACK is enough once the packet has had time to arrive.
 	// Reordered ACKs must not use up the retransmit budget in a burst.
 	auto const patience =
@@ -479,12 +468,17 @@ void stream::poll(tick const now, std::vector<packet>& out)
 		auto& item = entry.second;
 		if (m_probe)
 		{
-			if (!probe || out.size() >= probes)
+			if (!probe)
 				break;
-			if (!active(entry) || now - item.time < timeout(item))
+			if (item.lost || now - item.time < timeout(item))
 				continue;
+			if (out.size() >= probes)
+			{
+				item.lost = true;
+				continue;
+			}
 		}
-		else if (!active(entry))
+		else if (item.lost)
 		{
 			if (room <= 0)
 				continue;
@@ -513,6 +507,7 @@ void stream::poll(tick const now, std::vector<packet>& out)
 			item.timeout = std::min(max_timeout, 2 * expired);
 		item.time = now;
 		item.missing = false;
+		item.lost = false;
 		out.push_back(make_packet(entry.first, item));
 		// Pace the refill across polls so one stream cannot monopolize the router.
 		if (out.size() >= 8)
