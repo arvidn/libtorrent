@@ -413,6 +413,13 @@ namespace libtorrent {
 
 		if (action == action_t::error)
 		{
+			// the tracker may have rejected our connection ID. This must happen
+			// before fail(), which may update m_target
+			{
+				std::lock_guard<std::mutex> l(m_cache_mutex);
+				m_connection_cache.erase(key());
+			}
+
 			// the failure message follows the header
 			fail(error_code(errors::tracker_failure),
 				operation_t::bittorrent,
