@@ -211,6 +211,14 @@ void byte_queue::pop_front(std::size_t const bytes)
 	}
 }
 
+void byte_queue::reset()
+{
+	// swap, because the debug mode of libstdc++ still reports the old capacity
+	// after a move assignment
+	std::vector<char>().swap(m_buffer);
+	m_consumed = 0;
+}
+
 stream::stream(std::uint32_t id, tick now)
 	: m_id(id)
 	, m_received(now)
@@ -232,7 +240,7 @@ std::size_t stream::write(span<char const> const data)
 void stream::close()
 {
 	m_closing = true;
-	input = {};
+	input.reset();
 	for (auto& entry : m_early)
 		entry.second.data = {};
 }
@@ -437,7 +445,7 @@ void stream::poll(tick const now, std::vector<packet>& out)
 		return;
 	// All that's left is to have the CLOSE acknowledged.
 	if (m_closing && m_output.empty())
-		m_output = {};
+		m_output.reset();
 	// Advertise backpressure halfway to the hard limit to leave room for
 	// packets already in flight.
 	bool const full = input.size() >= 256 * 1024;

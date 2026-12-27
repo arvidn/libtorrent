@@ -76,6 +76,8 @@ struct TORRENT_EXTRA_EXPORT byte_queue
 	span<char const> data() const;
 	void append(span<char const> bytes);
 	void pop_front(std::size_t bytes);
+	// drop everything and free the memory
+	void reset();
 
 private:
 	std::vector<char> m_buffer;
