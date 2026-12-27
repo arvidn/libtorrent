@@ -46,6 +46,7 @@ struct TORRENT_EXTRA_EXPORT i2cp_stream
 	bool is_open() const;
 	std::size_t available() const;
 	std::size_t available(error_code&) const { return available(); }
+	std::size_t send_buffer_size() const;
 	tcp::endpoint local_endpoint() const
 	{
 		error_code ec;

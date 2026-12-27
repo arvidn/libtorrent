@@ -72,6 +72,7 @@ struct TORRENT_EXTRA_EXPORT byte_queue
 {
 	std::size_t size() const { return m_buffer.size() - m_consumed; }
 	bool empty() const { return size() == 0; }
+	std::size_t capacity() const { return m_buffer.capacity(); }
 	span<char const> data() const;
 	void append(span<char const> bytes);
 	void pop_front(std::size_t bytes);
@@ -98,6 +99,8 @@ struct TORRENT_EXTRA_EXPORT stream
 	bool connected() const { return m_peer && !m_flight.count(0) && m_next > 0; }
 	// closed, and the peer has received everything
 	bool flushed() const { return m_sent_close && m_flight.empty(); }
+	// the memory held for data the peer hasn't acknowledged
+	std::size_t send_buffer_size() const { return m_output.capacity(); }
 	bool dead() const { return m_dead; }
 	bool eof() const { return m_eof; }
 	std::uint32_t peer_id() const { return m_peer; }

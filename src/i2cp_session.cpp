@@ -22,6 +22,7 @@ see LICENSE file.
 #include "libtorrent/i2p_stream.hpp"
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace libtorrent::aux {
@@ -44,6 +45,8 @@ constexpr int linger_timeout = 60000;
 
 // how long to try to deliver what was written to a stream before closing it
 constexpr int flush_timeout = 300000;
+// If closed streams hold more than this, drop the ones that closed first.
+constexpr std::size_t max_closing_bytes = 16 * 1024 * 1024;
 }
 
 struct i2cp_channel
@@ -452,6 +455,12 @@ void i2cp_session::tick()
 			[h = std::move(i->second.handler)] { h(boost::asio::error::timed_out, nullptr); });
 		i = m_lookups.erase(i);
 	}
+	std::size_t closing = 0;
+	auto const drop = [&](auto const i) {
+		// the user may still have the channel
+		i->second->state = i2cp::stream(i->second->local_id, now);
+		return m_channels.erase(i);
+	};
 	for (auto i = m_channels.begin(); i != m_channels.end();)
 	{
 		auto& c = *i->second;
@@ -462,9 +471,27 @@ void i2cp_session::tick()
 			c.expires = now + linger_timeout;
 		}
 		if (c.error || (c.expires && now >= c.expires))
-			i = m_channels.erase(i);
-		else
-			++i;
+		{
+			i = drop(i);
+			continue;
+		}
+		if (c.expires)
+			closing += c.state.send_buffer_size();
+		++i;
+	}
+	while (closing > max_closing_bytes)
+	{
+		auto const age = [](auto const& entry) {
+			auto const& c = *entry.second;
+			return c.expires && c.state.send_buffer_size()
+				? c.expires
+				: std::numeric_limits<std::int64_t>::max();
+		};
+		auto const oldest = std::min_element(m_channels.begin(),
+			m_channels.end(),
+			[&](auto const& a, auto const& b) { return age(a) < age(b); });
+		closing -= oldest->second->state.send_buffer_size();
+		drop(oldest);
 	}
 	if (!m_ready || !m_channels.empty() || !m_lookups.empty())
 		arm_timer();
@@ -516,6 +543,7 @@ tcp::endpoint i2cp_stream::local_endpoint(error_code& ec) const
 	return m_session->m_socket.next_layer().local_endpoint(ec);
 }
 std::size_t i2cp_stream::available() const { return m_channel->state.input.size(); }
+std::size_t i2cp_stream::send_buffer_size() const { return m_channel->state.send_buffer_size(); }
 bool i2cp_stream::is_open() const
 {
 	return m_channel && !m_channel->error && !m_channel->expires && m_channel->state.connected();

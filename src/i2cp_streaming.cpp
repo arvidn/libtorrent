@@ -435,6 +435,9 @@ void stream::poll(tick const now, std::vector<packet>& out)
 		m_dead = true;
 	if (m_dead)
 		return;
+	// All that's left is to have the CLOSE acknowledged.
+	if (m_closing && m_output.empty())
+		m_output = {};
 	// Advertise backpressure halfway to the hard limit to leave room for
 	// packets already in flight.
 	bool const full = input.size() >= 256 * 1024;

@@ -732,6 +732,91 @@ TORRENT_TEST(i2cp_linger)
 	TEST_EQUAL(acks, 2);
 }
 
+// When the network goes away, closed streams don't keep an unlimited amount of
+// data for later, not even if the user still has the stream object. Streams that
+// failed don't count.
+TORRENT_TEST(i2cp_close_many)
+{
+	sim::default_config cfg;
+	sim::simulation sim(cfg);
+	asio::io_context r(sim, addr("60.0.0.1")), a(sim, addr("50.0.0.1"));
+	router server(r, false);
+	client* local = nullptr;
+	std::vector<std::uint32_t> ids;
+	auto const send = [&](std::uint32_t const to, int const flags) {
+		packet p;
+		p.to = to;
+		p.from = 77;
+		p.flags = flags;
+		p.sequence = flags == packet::close;
+		server.send_packet(*local, p);
+	};
+	server.remote = [&](client& c, packet const& p) {
+		local = &c;
+		if (!(p.flags & packet::syn))
+			return;
+		ids.push_back(p.from);
+		send(p.from, packet::syn);
+	};
+
+	auto session = std::make_shared<lt::aux::i2cp_session>(a);
+	std::vector<std::unique_ptr<lt::aux::i2cp_stream>> peers;
+	bytes const data(128 * 1024, 'x');
+	std::array<char, 1> buffer;
+	std::size_t const limit = 16 * 1024 * 1024;
+	asio::high_resolution_timer soon(a);
+	auto const close = [&](std::size_t const first, std::size_t const last) {
+		for (auto i = first; i < last; ++i)
+			peers[i]->close();
+	};
+	auto const memory = [&](std::size_t const first, std::size_t const last) {
+		std::size_t ret = 0;
+		for (auto i = first; i < last; ++i)
+			ret += peers[i]->send_buffer_size();
+		return ret;
+	};
+	std::function<void()> const connect = [&] {
+		peers.push_back(std::make_unique<lt::aux::i2cp_stream>(
+			session, lt::aux::i2cp::encode_destination(server.remote_keys.dest())));
+		peers.back()->async_connect({}, [&](error_code e) {
+			TEST_CHECK(!e);
+			TEST_EQUAL(peers.back()->write_some(asio::buffer(data), e), data.size());
+			// a few seconds before the next hundred
+			if (peers.size() == 200)
+				close(0, 100);
+			if (peers.size() < 300)
+				return connect();
+			close(100, 200);
+			// all of the excess is freed at once
+			soon.expires_after(lt::milliseconds(100));
+			soon.async_wait([&](error_code) { TEST_CHECK(memory(0, 200) <= limit); });
+			// closes the others
+			peers.back()->async_read_some(
+				asio::buffer(buffer), [&](error_code, std::size_t) { close(200, 300); });
+		});
+	};
+	session->open("60.0.0.1", 7654, {}, [&](error_code ec) {
+		TEST_CHECK(!ec);
+		connect();
+	});
+	sim::timer fail(sim, lt::seconds(90), [&](error_code) {
+		TEST_EQUAL(peers.size(), 300);
+		TEST_CHECK(memory(0, 200) > limit - 2 * data.size());
+		TEST_CHECK(memory(0, 200) <= limit);
+		// the ones that closed first are dropped first
+		TEST_CHECK(memory(100, 200) >= 100 * data.size());
+		for (std::size_t i = 0; i < 200; ++i)
+			send(ids[i], packet::reset);
+		send(ids.back(), packet::close);
+	});
+	sim::timer check(sim, lt::seconds(91), [&](error_code) {
+		TEST_EQUAL(memory(0, 200), 0);
+		TEST_CHECK(memory(200, 300) >= 100 * data.size());
+		session->close();
+	});
+	sim.run();
+}
+
 TORRENT_TEST(i2cp_stream_errors)
 {
 	sim::default_config cfg;

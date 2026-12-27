@@ -1072,6 +1072,29 @@ TORRENT_TEST(unchoke_with_ack)
 	}
 }
 
+// Don't hold on to the memory when only the CLOSE is left to be acknowledged
+TORRENT_TEST(close_releases_buffer)
+{
+	for (bool const close_first : {false, true})
+	{
+		stream s(1, 0);
+		connect(s);
+		s.write(bytes(1000, 'x'));
+		TEST_EQUAL(poll(s, 100).size(), 1);
+		TEST_CHECK(s.send_buffer_size() >= 1000);
+		auto ack = make_packet(0);
+		ack.ack = 1;
+		if (!close_first)
+			s.receive(ack, 200);
+		s.close();
+		TEST_EQUAL(poll(s, 200).size(), 1);
+		if (close_first)
+			s.receive(ack, 200);
+		poll(s, 250);
+		TEST_CHECK(!s.flushed());
+		TEST_EQUAL(s.send_buffer_size(), 0);
+	}
+}
 #else
 TORRENT_TEST(dummy) {}
 #endif
