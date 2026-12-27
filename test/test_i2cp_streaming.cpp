@@ -18,6 +18,7 @@ see LICENSE file.
 #include <map>
 #include <random>
 #include <set>
+#include <utility>
 
 using namespace lt::aux::i2cp;
 
@@ -602,8 +603,10 @@ TORRENT_TEST(blackout)
 	std::size_t pos = 0;
 	std::multimap<int, in_flight> network;
 	int probes = 0;
+	int now = 0;
+	int recovered = 0;
 	// the retries are up to 45 seconds apart
-	for (int now = 0; now < 62000 + 45000 && !b.eof(); now += 25)
+	for (; now < 62000 + 45000 && !b.eof(); now += 25)
 	{
 		if (now == 2000)
 		{
@@ -624,6 +627,9 @@ TORRENT_TEST(blackout)
 					++probes;
 				else
 					network.emplace(now + 250, p);
+				// the first probe that gets through
+				if (s == &a && now >= 62000 && p.sequence && !recovered)
+					recovered = now;
 			}
 		}
 		while (!network.empty() && network.begin()->first <= now)
@@ -633,6 +639,8 @@ TORRENT_TEST(blackout)
 			network.erase(network.begin());
 		}
 	}
+	// and then it takes at most four round trips
+	TEST_CHECK(now - recovered <= 2000);
 	TEST_CHECK(probes > 0 && probes < 32);
 	TEST_CHECK(!a.dead() && !b.dead());
 	TEST_CHECK(b.eof());
@@ -679,19 +687,24 @@ namespace {
 struct transfer_result
 {
 	int duration = 0;
-	// the number of data packets sent more than once
+	// the number of retransmissions
 	int repeated = 0;
 };
 
-// Send ``size`` bytes over a network with a constant latency. It loses the first
-// transmission of the packets in ``lost``.
-transfer_result transfer(int const latency, std::size_t const size, std::set<std::uint32_t> lost)
+// Send ``size`` bytes over a network with a constant latency, until the sender
+// knows that they arrived. It loses the first transmission of the packets in
+// ``lost``, and the first ACK for the end of the stream if ``lose_last_ack`` is
+// set.
+transfer_result transfer(int const latency,
+	std::size_t const size,
+	std::set<std::uint32_t> lost,
+	bool lose_last_ack = false)
 {
 	stream a(1, 0), b(2, 0);
 	bytes const data(size, 'x');
 	std::size_t pos = 0;
 	std::multimap<int, in_flight> network;
-	std::map<std::uint32_t, int> sent;
+	std::set<std::uint32_t> sent;
 	transfer_result ret;
 	int now = 0;
 	auto const send = [&](stream& s) {
@@ -707,15 +720,16 @@ transfer_result transfer(int const latency, std::size_t const size, std::set<std
 		{
 			if (&s == &a && p.sequence)
 			{
-				if (++sent[p.sequence] == 2)
-					++ret.repeated;
+				ret.repeated += !sent.insert(p.sequence).second;
 				if (lost.erase(p.sequence))
 					continue;
 			}
+			if (&s == &b && b.eof() && std::exchange(lose_last_ack, false))
+				continue;
 			network.emplace(now + latency, p);
 		}
 	};
-	for (; now < 1000000 && !b.eof(); now += 50)
+	for (; now < 1000000 && !a.flushed(); now += 50)
 	{
 		while (!network.empty() && network.begin()->first <= now)
 		{
@@ -729,6 +743,8 @@ transfer_result transfer(int const latency, std::size_t const size, std::set<std
 		send(b);
 	}
 	ret.duration = now;
+	TEST_CHECK(a.flushed());
+	TEST_CHECK(lost.empty() && !lose_last_ack);
 	TEST_CHECK(b.eof());
 	TEST_CHECK(b.input.data() == lt::span<char const>(data));
 	return ret;
@@ -758,6 +774,21 @@ TORRENT_TEST(timeout_with_acks)
 		auto const r = transfer(latency, 200000, {34, 50});
 		TEST_EQUAL(r.repeated, 2);
 	}
+}
+
+// the packets with no others before or after them to reveal the loss
+TORRENT_TEST(lose_first_or_last)
+{
+	// 111 packets
+	for (std::uint32_t const lost : {1u, 111u})
+	{
+		auto const r = transfer(100, 200000, {lost});
+		TEST_EQUAL(r.repeated, 1);
+		TEST_CHECK(r.duration < 4000);
+	}
+	auto const r = transfer(100, 200000, {}, true);
+	TEST_CHECK(r.repeated >= 1 && r.repeated <= 3);
+	TEST_CHECK(r.duration < 4000);
 }
 
 // One ACK for a whole window is one measurement of the round trip time, not one
