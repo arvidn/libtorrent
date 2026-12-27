@@ -681,6 +681,57 @@ TORRENT_TEST(i2cp_close_pending)
 	TEST_CHECK(late_packets <= 1);
 }
 
+// It takes the peer almost five minutes to receive the last packet. It still
+// gets a minute to close its end, and to do so again if the ACK is lost.
+TORRENT_TEST(i2cp_linger)
+{
+	sim::default_config cfg;
+	sim::simulation sim(cfg);
+	asio::io_context r(sim, addr("60.0.0.1")), a(sim, addr("50.0.0.1"));
+	router server(r, false);
+	client* local = nullptr;
+	packet reply;
+	reply.from = 77;
+	bool busy = true;
+	int acks = 0;
+	server.remote = [&](client& c, packet const& p) {
+		local = &c;
+		reply.to = p.from;
+		reply.flags = (p.flags & packet::syn) ? packet::syn : packet::delay_included;
+		reply.delay = 61000;
+		if (busy)
+			server.send_packet(c, reply);
+		else
+			acks += p.ack == 1;
+	};
+
+	auto session = std::make_shared<lt::aux::i2cp_session>(a);
+	lt::aux::i2cp_stream peer(
+		session, lt::aux::i2cp::encode_destination(server.remote_keys.dest()));
+	session->open("60.0.0.1", 7654, {}, [&](error_code ec) {
+		TEST_CHECK(!ec);
+		peer.async_connect({}, [&](error_code e) {
+			TEST_CHECK(!e);
+			peer.close();
+		});
+	});
+	auto const close = [&](error_code) {
+		busy = false;
+		reply.flags = packet::close;
+		reply.sequence = 1;
+		reply.ack = 1;
+		server.send_packet(*local, reply);
+	};
+	sim::timer first(sim, lt::seconds(295), close);
+	sim::timer second(sim, lt::seconds(350), close);
+	sim::timer check(sim, lt::seconds(351), [&](error_code) { TEST_EQUAL(acks, 2); });
+	// the stream is gone at some point
+	sim::timer last(sim, lt::seconds(370), close);
+	sim::timer stop(sim, lt::seconds(380), [&](error_code) { session->close(); });
+	sim.run();
+	TEST_EQUAL(acks, 2);
+}
+
 TORRENT_TEST(i2cp_stream_errors)
 {
 	sim::default_config cfg;

@@ -129,6 +129,7 @@ struct i2cp_channel
 	int remote_port = 0;
 	bool accepting = false;
 	std::int64_t expires = 0;
+	bool lingering = false;
 	error_code error;
 	i2cp_session::open_handler connect_handler;
 	i2cp_stream::handler reader, writer;
@@ -455,8 +456,11 @@ void i2cp_session::tick()
 	{
 		auto& c = *i->second;
 		poll(c);
-		if (c.expires && c.state.flushed())
-			c.expires = std::min(c.expires, now + linger_timeout);
+		if (c.expires && !c.lingering && c.state.flushed())
+		{
+			c.lingering = true;
+			c.expires = now + linger_timeout;
+		}
 		if (c.error || (c.expires && now >= c.expires))
 			i = m_channels.erase(i);
 		else
