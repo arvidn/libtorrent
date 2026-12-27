@@ -439,10 +439,114 @@ void test_write_exact_chunk_boundary()
 	sig2->close();
 }
 
+
+void test_incoming_offer_construction_failure()
+{
+	session_mock ses1(io_context);
+	aux::torrent tor1(ses1,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+
+	session_mock ses2(io_context);
+	ses2.mutable_settings().set_int(settings_pack::max_webtorrent_offers, 1);
+	aux::torrent tor2(ses2,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+
+	using udp = boost::asio::ip::udp;
+	udp::socket occupied(
+		io_context, udp::endpoint(boost::asio::ip::make_address_v4("127.0.0.1"), 0));
+	auto const port = occupied.local_endpoint().port();
+
+	auto sig1 = std::make_shared<rtc_signaling>(io_context, &tor1, [](rtc_stream_init) {});
+	rtc_signaling::rtc_configuration configuration;
+	configuration.bind_address = "127.0.0.1";
+	configuration.port_range_begin = port;
+	configuration.port_range_end = port;
+	auto sig2 =
+		std::make_shared<rtc_signaling>(io_context, &tor2, [](rtc_stream_init) {}, configuration);
+
+	success = false;
+	sig1->generate_offers(2, [&](error_code const& ec, std::vector<rtc_offer> offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 2);
+		if (offers.size() != 2)
+			return;
+
+		// This offer fails during PeerConnection construction. It must not
+		// consume the receiver's single incoming-connection slot.
+		sig2->process_offer(offers[0]);
+
+		// Free the only configured UDP port. The second construction must
+		// succeed on the same signaling instance, proving the failed first
+		// construction did not consume its incoming-connection slot.
+		occupied.close();
+		auto offer = std::move(offers[1]);
+		offer.answer_callback = [&](peer_id const&, rtc_answer const&) { success = true; };
+		sig2->process_offer(offer);
+	});
+
+	run_test();
+
+	sig1->close();
+	sig2->close();
+}
+
+void test_offer_udp_port_exhaustion_recovery()
+{
+	using udp = boost::asio::ip::udp;
+	udp::socket occupied(
+		io_context, udp::endpoint(boost::asio::ip::make_address_v4("127.0.0.1"), 0));
+	auto const port = occupied.local_endpoint().port();
+	session_mock ses(io_context);
+	aux::torrent tor(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	rtc_signaling::rtc_configuration configuration;
+	configuration.bind_address = "127.0.0.1";
+	configuration.port_range_begin = port;
+	configuration.port_range_end = port;
+	auto sig =
+		std::make_shared<rtc_signaling>(io_context, &tor, [](rtc_stream_init) {}, configuration);
+	int callbacks = 0;
+	success = false;
+	sig->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		++callbacks;
+		TEST_CHECK(ec);
+		TEST_CHECK(offers.empty());
+		success = true;
+	});
+	if (!success)
+		run_test();
+	TEST_EQUAL(callbacks, 1);
+
+	occupied.close();
+	success = false;
+	sig->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		++callbacks;
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 1);
+		success = true;
+	});
+	if (!success)
+		run_test();
+	TEST_EQUAL(callbacks, 2);
+	sig->close();
+}
+
 } // namespace
 
 TORRENT_TEST(parse_endpoint) { test_parse_endpoint(); }
 TORRENT_TEST(signaling_offers) { test_offers(); }
+TORRENT_TEST(signaling_incoming_offer_construction_failure)
+{
+	test_incoming_offer_construction_failure();
+}
+
+TORRENT_TEST(signaling_offer_udp_port_exhaustion_recovery)
+{
+	test_offer_udp_port_exhaustion_recovery();
+}
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }
 TORRENT_TEST(write_exact_chunk_boundary) { test_write_exact_chunk_boundary(); }

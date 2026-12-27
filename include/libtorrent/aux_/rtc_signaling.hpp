@@ -27,6 +27,8 @@ see LICENSE file.
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <string>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -76,7 +78,22 @@ struct TORRENT_EXTRA_EXPORT rtc_signaling final : std::enable_shared_from_this<r
 	using offers_handler = std::function<void(error_code const&, std::vector<rtc_offer> const&)>;
 	using rtc_stream_handler = std::function<void(rtc_stream_init)>;
 
-	explicit rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler handler);
+	struct rtc_configuration
+	{
+		rtc_configuration()
+			: port_range_begin(0)
+			, port_range_end(0)
+		{}
+
+		std::string bind_address;
+		std::uint16_t port_range_begin;
+		std::uint16_t port_range_end;
+	};
+
+	explicit rtc_signaling(io_context& ioc,
+		torrent* t,
+		rtc_stream_handler handler,
+		rtc_configuration configuration = {});
 	~rtc_signaling();
 	rtc_signaling& operator=(rtc_signaling const&) = delete;
 	rtc_signaling(rtc_signaling const&) = delete;
@@ -138,6 +155,7 @@ private:
 	io_context& m_io_context;
 	torrent* m_torrent;
 	rtc_stream_handler m_rtc_stream_handler;
+	rtc_configuration m_rtc_configuration;
 
 	std::unordered_map<rtc_offer_id, connection, boost::hash<rtc_offer_id>> m_connections;
 	int m_num_incoming_connections = 0;
