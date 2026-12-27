@@ -1010,14 +1010,21 @@ namespace {
 		// if we already have the complete tree, we shouldn't be allocating it
 		// again.
 		TORRENT_ASSERT(m_mode != mode_t::block_layer);
-		m_tree = aux::vector<sha256_hash>(build_vector());
-		m_mode = mode_t::full_tree;
-		m_block_verified.resize(m_num_blocks, false);
+		TORRENT_ASSERT(m_block_verified.empty());
+
+		// allocate everything before modifying any member, to leave the tree
+		// unchanged if an allocation fails
+		aux::vector<sha256_hash> tree(build_vector());
+		bitfield verified(m_num_blocks, false);
 
 		// a single block equals the root hash, so it's implicitly verified,
 		// an invariant check_invariant() relies on.
 		if (m_num_blocks == 1)
-			m_block_verified.set_bit(0);
+			verified.set_bit(0);
+
+		m_tree = std::move(tree);
+		m_block_verified = std::move(verified);
+		m_mode = mode_t::full_tree;
 	}
 
 	void merkle_tree::optimize_storage()
