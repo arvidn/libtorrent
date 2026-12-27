@@ -799,34 +799,92 @@ TORRENT_TEST(late_packet)
 	TEST_CHECK(resent());
 }
 
-// If nothing we send gets through, but the peer keeps sending, every packet from
-// it says again what's missing. That must not use up the retries in a second.
+// One packet never arrives, while the ones after it are acknowledged. Every
+// packet from the peer says again what's missing. That must not use up the
+// retries in a second, and neither may silence after some of them.
 TORRENT_TEST(repeated_nack)
+{
+	for (std::size_t const silent_after : {3u, 9u, 100u})
+	{
+		stream s(1, 0);
+		connect(s);
+		s.write(bytes(5 * 1812, 'x'));
+		auto ack = make_packet(0);
+		ack.nacks = {1};
+		std::vector<int> sent;
+		std::map<int, std::uint32_t> arrivals;
+		int now = 100;
+		for (; now < 200000 && !s.dead(); now += 50)
+		{
+			while (!arrivals.empty() && arrivals.begin()->first <= now)
+			{
+				ack.ack = arrivals.begin()->second;
+				arrivals.erase(arrivals.begin());
+			}
+			if (ack.ack > 0 && sent.size() < silent_after)
+				s.receive(ack, now);
+			if (now % 800 == 0)
+				s.write(bytes(1, 'x'));
+			for (auto const& p : poll(s, now))
+			{
+				if (p.sequence == 1)
+					sent.push_back(now);
+				else if (p.sequence)
+					arrivals[now + 100] = std::max(ack.ack, p.sequence);
+			}
+		}
+		TEST_CHECK(s.dead());
+		sent.push_back(now);
+		// two quick ones, then the timeout doubles, up to 45 seconds
+		std::vector<int> const delays{350, 350, 1000, 2000, 4000, 8000, 16000, 32000, 45000};
+		TEST_EQUAL(sent.size(), delays.size() + 1);
+		if (sent.size() != delays.size() + 1)
+			continue;
+		for (std::size_t i = 0; i < delays.size(); ++i)
+		{
+			int const delay = sent[i + 1] - sent[i];
+			TEST_CHECK(delay >= delays[i] - 100 && delay <= delays[i] + 50);
+		}
+	}
+}
+
+// A reply to one of the probes doesn't make the others wait longer
+TORRENT_TEST(partial_probe_ack)
 {
 	stream s(1, 0);
 	connect(s);
-	s.write(bytes(10000, 'x'));
-	auto ack = make_packet(0);
-	ack.ack = poll(s, 100).back().sequence;
-	ack.nacks = {1};
-	std::vector<int> sent;
-	for (int now = 200; now < 30000; now += 50)
+	s.write(bytes(2 * 1812, 'x'));
+	TEST_EQUAL(poll(s, 100).size(), 2);
+	for (int const due : {1100, 3100, 7100, 15100})
 	{
-		s.receive(ack, now);
-		for (auto const& p : poll(s, now))
-			if (p.sequence == 1)
-				sent.push_back(now);
+		TEST_CHECK(poll(s, due - 1).empty());
+		TEST_EQUAL(poll(s, due).size(), 2);
 	}
-	TEST_CHECK(!s.dead());
-	// the first one is quick
-	TEST_CHECK(!sent.empty() && sent.front() <= 500);
-	TEST_CHECK(sent.size() < 9);
-
-	ack.nacks.clear();
-	s.receive(ack, 30000);
-	s.write(bytes(1, 'x'));
-	TEST_EQUAL(poll(s, 30000).size(), 1);
+	auto ack = make_packet(0);
+	ack.ack = 1;
+	s.receive(ack, 15200);
+	TEST_CHECK(poll(s, 31199).empty());
+	auto const out = poll(s, 31200);
+	TEST_EQUAL(out.size(), 1);
+	TEST_EQUAL(out.at(0).sequence, 2);
 }
+
+// The retransmit timer has a limit, however much the round trip time varies
+TORRENT_TEST(nack_delay_limit)
+{
+	stream s(1, 0);
+	TEST_EQUAL(poll(s, 0).size(), 1);
+	s.receive(make_packet(0, packet::syn), 20000);
+	s.write(bytes(2 * 1812, 'x'));
+	TEST_EQUAL(poll(s, 20000).size(), 2);
+	auto ack = make_packet(0);
+	ack.ack = 2;
+	ack.nacks = {1};
+	s.receive(ack, 60000);
+	TEST_CHECK(poll(s, 64999).empty());
+	TEST_EQUAL(poll(s, 65000).size(), 1);
+}
+
 #else
 TORRENT_TEST(dummy) {}
 #endif

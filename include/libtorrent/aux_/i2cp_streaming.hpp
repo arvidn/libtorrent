@@ -16,6 +16,7 @@ see LICENSE file.
 
 #include "libtorrent/aux_/i2cp_identity.hpp"
 #include "libtorrent/span.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -124,7 +125,12 @@ private:
 		bool close;
 	};
 	packet make_packet(std::uint32_t seq, sent const& item) const;
-	tick timeout(sent const& item) const { return item.timeout ? item.timeout : m_timeout; }
+	tick base_timeout() const;
+	tick backoff(sent const& item) const;
+	tick timeout(sent const& item) const
+	{
+		return std::max(item.timeout ? item.timeout : m_timeout, backoff(item));
+	}
 	void acknowledge(packet const& p, tick now);
 	void deliver(span<char const> data, bool close);
 	std::map<std::uint32_t, sent> m_flight;
@@ -152,7 +158,8 @@ private:
 	tick m_rtt = 0;
 	tick m_variance = 0;
 	// Allow for tunnel setup before we have a round trip measurement.
-	tick m_timeout = 7000;
+	static constexpr tick initial_timeout = 7000;
+	tick m_timeout = initial_timeout;
 	tick m_received;
 	// the last time a packet was acknowledged
 	tick m_progress = 0;

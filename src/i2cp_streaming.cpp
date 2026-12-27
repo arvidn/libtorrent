@@ -237,6 +237,20 @@ void stream::close()
 		entry.second.data = {};
 }
 
+stream::tick stream::base_timeout() const
+{
+	return m_rtt ? std::clamp<tick>(m_rtt + 4 * m_variance + 250, 1000, max_timeout)
+				 : initial_timeout;
+}
+
+// After two retries, back off. The rest should not run out in a second just
+// because the peer keeps telling us that the packet is missing. m_timeout may
+// be backed off already.
+stream::tick stream::backoff(sent const& item) const
+{
+	return std::min(max_timeout, base_timeout() << std::max(0, item.tries - 3));
+}
+
 void stream::acknowledge(packet const& p, tick now)
 {
 	// a peer that doesn't know our ID hasn't received anything
@@ -288,7 +302,7 @@ void stream::acknowledge(packet const& p, tick now)
 	{
 		m_variance = m_rtt ? (3 * m_variance + std::abs(m_rtt - sample)) / 4 : sample / 2;
 		m_rtt = m_rtt ? (7 * m_rtt + sample) / 8 : sample;
-		m_timeout = std::clamp<tick>(m_rtt + 4 * m_variance + 250, 1000, max_timeout);
+		m_timeout = base_timeout();
 	}
 	auto const start = m_flight.empty() ? m_output_sent : m_flight.begin()->second.offset;
 	m_output.pop_front(std::size_t(start - m_output_start));
@@ -452,13 +466,10 @@ void stream::poll(tick const now, std::vector<packet>& out)
 	}
 	// One NACK is enough once the packet has had time to arrive.
 	// Reordered ACKs must not use up the retransmit budget in a burst.
-	auto const patience = m_rtt ? std::max<tick>(100, m_rtt + 6 * m_variance) : m_timeout;
-	// After two of those, back off. The retries should not run out in a second
-	// just because the peer keeps telling us that the packet is missing.
+	auto const patience =
+		m_rtt ? std::clamp<tick>(m_rtt + 6 * m_variance, 100, max_timeout) : m_timeout;
 	auto const retry_delay = [&](sent const& item) {
-		return item.tries < 3
-			? patience
-			: std::min(max_timeout, std::max(patience, m_timeout) << (item.tries - 3));
+		return item.tries < 3 ? patience : std::max(patience, backoff(item));
 	};
 	for (auto& entry : m_flight)
 	{
@@ -478,6 +489,7 @@ void stream::poll(tick const now, std::vector<packet>& out)
 		}
 		else if (!item.missing || now - item.time < retry_delay(item))
 			continue;
+		auto const expired = timeout(item);
 		// Eight retries leave several chances for a new tunnel to take over.
 		if (++item.tries > 9)
 		{
@@ -495,7 +507,7 @@ void stream::poll(tick const now, std::vector<packet>& out)
 			m_window = m_threshold;
 		}
 		if (probe)
-			item.timeout = std::min(max_timeout, 2 * timeout(item));
+			item.timeout = std::min(max_timeout, 2 * expired);
 		item.time = now;
 		item.missing = false;
 		out.push_back(make_packet(entry.first, item));
