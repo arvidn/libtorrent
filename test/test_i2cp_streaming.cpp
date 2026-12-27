@@ -434,6 +434,40 @@ TORRENT_TEST(ack_delay)
 	TEST_CHECK(poll(s, 9000).empty());
 }
 
+// Java I2P retransmits a packet once three ACKs call it missing. Packets that
+// tunnels merely reordered must not get that many NACKs before they arrive.
+TORRENT_TEST(reordered_nacks)
+{
+	stream s(1, 0);
+	TEST_EQUAL(poll(s, 0).size(), 1);
+	s.receive(make_packet(0, packet::syn), 1000);
+	TEST_EQUAL(poll(s, 1000).size(), 1);
+
+	// Sent 5 ms apart, with up to 50 ms of jitter. Java asks for prompt ACKs.
+	std::multimap<int, std::uint32_t> arrivals;
+	for (int i = 1; i <= 120; ++i)
+		arrivals.emplace(2000 + i * 5 + i * 37 % 50, std::uint32_t(i));
+	std::map<std::uint32_t, int> reports;
+	int acks = 0;
+	for (int now = 2000; now < 4000; ++now)
+	{
+		auto const range = arrivals.equal_range(now);
+		for (auto i = range.first; i != range.second; ++i)
+			s.receive(make_packet(i->second, packet::delay_included, 0), now);
+		for (auto const& p : poll(s, now))
+		{
+			++acks;
+			TEST_CHECK(now < 3000 || p.nacks.empty());
+			for (auto const n : p.nacks)
+				++reports[n];
+		}
+	}
+	for (auto const& r : reports)
+		TEST_CHECK(r.second < 3);
+	TEST_CHECK(acks >= 4);
+	TEST_CHECK(acks < 40);
+}
+
 TORRENT_TEST(syn_close)
 {
 	stream s(1, 0);
