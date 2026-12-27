@@ -2690,13 +2690,6 @@ namespace {
 		}
 		else
 		{
-			// increase the allowed fast set counter
-			if (fast_idx != -1)
-				++m_accept_fast_piece_cnt[fast_idx];
-
-			if (m_requests.empty())
-				m_counters.inc_stats_counter(counters::num_peers_up_requests);
-
 			TORRENT_ASSERT(m_ti->is_valid());
 			TORRENT_ASSERT(r.piece >= piece_index_t(0));
 			TORRENT_ASSERT(r.piece < m_ti->end_piece());
@@ -2704,7 +2697,15 @@ namespace {
 			TORRENT_ASSERT(r.length > 0);
 			TORRENT_ASSERT(!m_iterating_requests);
 
+			bool const first_request = m_requests.empty();
 			m_requests.push_back(r);
+
+			if (first_request)
+				m_counters.inc_stats_counter(counters::num_peers_up_requests);
+
+			// increase the allowed fast set counter
+			if (fast_idx != -1)
+				++m_accept_fast_piece_cnt[fast_idx];
 
 			if (m_alerts.should_post<incoming_request_alert>())
 			{
@@ -2805,6 +2806,13 @@ namespace {
 		// if we're disconnecting, we shouldn't add pieces
 		if (!in_req_queue && !m_disconnecting)
 		{
+			// insert before touching the request queue or the counter, since
+			// a block taken off the request queue must end up here
+			bool const first_download = m_download_queue.empty();
+			m_download_queue.insert(m_download_queue.begin(), b);
+			if (first_download)
+				m_counters.inc_stats_counter(counters::num_peers_down_requests);
+
 			for (auto i = m_request_queue.begin()
 				, end(m_request_queue.end()); i != end; ++i)
 			{
@@ -2816,10 +2824,6 @@ namespace {
 				break;
 			}
 
-			if (m_download_queue.empty())
-				m_counters.inc_stats_counter(counters::num_peers_down_requests);
-
-			m_download_queue.insert(m_download_queue.begin(), b);
 			if (!in_req_queue)
 			{
 				if (m_alerts.should_post<unwanted_block_alert>())
@@ -4153,6 +4157,12 @@ namespace {
 		if (int(m_download_queue.size()) >= m_desired_queue_size
 			|| (t->flags() & torrent_internal_flags::effective_upload_mode))
 			return;
+
+		// a block taken off the request queue below that doesn't make it into
+		// the download queue would never be returned to the piece picker
+		std::size_t const max_queue = m_download_queue.size() + m_request_queue.size();
+		if (max_queue > m_download_queue.capacity())
+			m_download_queue.reserve(std::max(max_queue, m_download_queue.capacity() * 2));
 
 		bool const empty_download_queue = m_download_queue.empty();
 
