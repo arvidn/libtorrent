@@ -1003,11 +1003,14 @@ namespace aux {
 		renamed_files get_renamed_files() const;
 #if TORRENT_ABI_VERSION < 4
 		// torrent_file_with_hashes() returns a *copy* of the internal
-		// torrent_info and piece layer hashes (if it's a v2 torrent). The piece
-		// layers will only be included if they are available. If this torrent
-		// was added from a .torrent file with piece layers or if it's seeding,
-		// the piece layers are available. This function is more expensive than
-		// torrent_file() since it needs to make copies of this information.
+		// torrent_info and piece layer hashes (if it's a v2 torrent). It returns
+		// a null pointer if the torrent doesn't have metadata yet, or if the
+		// piece layer of a v2 file larger than one piece is missing or
+		// incomplete. If this torrent was added from a .torrent file with piece
+		// layers or if it's seeding, the piece layers are available. A magnet
+		// download is missing them until peers have sent them. This function is
+		// more expensive than torrent_file() since it needs to make copies of
+		// this information.
 		//
 		// The torrent_file_with_hashes() is here for backwards compatibility
 		// when constructing a create_torrent object from a torrent_info that's

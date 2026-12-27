@@ -393,6 +393,30 @@ TORRENT_TEST(disable_v1_hashes_bad_v1_enabled)
 TORRENT_TEST(disable_v1_hashes_bad_v1_disabled)
 { run_disable_v1_hashes_test(false); }
 
+#if TORRENT_ABI_VERSION < 4
+// right after a v2 magnet download received its metadata, no peer has sent any
+// hashes yet. A copy of the torrent without piece layers is not valid
+TORRENT_TEST(v2_magnet_torrent_file_with_hashes)
+{
+	bool checked = false;
+	run_test(
+		no_init,
+		[&](lt::session&, lt::alert const* a) {
+			auto const* ma = alert_cast<metadata_received_alert>(a);
+			if (!ma)
+				return;
+			checked = true;
+			TEST_CHECK(!ma->handle.torrent_file_with_hashes());
+		},
+		[&](std::shared_ptr<lt::session> ses[2]) {
+			TEST_CHECK(checked);
+			TEST_EQUAL(is_seed(*ses[0]), true);
+			TEST_CHECK(ses[0]->get_torrents()[0].torrent_file_with_hashes());
+		},
+		tx::v2_only | tx::magnet_download);
+}
+#endif
+
 TORRENT_TEST(is_finished)
 {
 	bool prioritized = false;
