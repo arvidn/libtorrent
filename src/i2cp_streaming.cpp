@@ -453,6 +453,13 @@ void stream::poll(tick const now, std::vector<packet>& out)
 	// One NACK is enough once the packet has had time to arrive.
 	// Reordered ACKs must not use up the retransmit budget in a burst.
 	auto const patience = m_rtt ? std::max<tick>(100, m_rtt + 6 * m_variance) : m_timeout;
+	// After two of those, back off. The retries should not run out in a second
+	// just because the peer keeps telling us that the packet is missing.
+	auto const retry_delay = [&](sent const& item) {
+		return item.tries < 3
+			? patience
+			: std::min(max_timeout, std::max(patience, m_timeout) << (item.tries - 3));
+	};
 	for (auto& entry : m_flight)
 	{
 		auto& item = entry.second;
@@ -469,7 +476,7 @@ void stream::poll(tick const now, std::vector<packet>& out)
 				continue;
 			--room;
 		}
-		else if (!item.missing || now - item.time < patience)
+		else if (!item.missing || now - item.time < retry_delay(item))
 			continue;
 		// Eight retries leave several chances for a new tunnel to take over.
 		if (++item.tries > 9)

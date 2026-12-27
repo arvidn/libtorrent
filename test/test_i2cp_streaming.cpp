@@ -798,6 +798,35 @@ TORRENT_TEST(late_packet)
 	now += 600;
 	TEST_CHECK(resent());
 }
+
+// If nothing we send gets through, but the peer keeps sending, every packet from
+// it says again what's missing. That must not use up the retries in a second.
+TORRENT_TEST(repeated_nack)
+{
+	stream s(1, 0);
+	connect(s);
+	s.write(bytes(10000, 'x'));
+	auto ack = make_packet(0);
+	ack.ack = poll(s, 100).back().sequence;
+	ack.nacks = {1};
+	std::vector<int> sent;
+	for (int now = 200; now < 30000; now += 50)
+	{
+		s.receive(ack, now);
+		for (auto const& p : poll(s, now))
+			if (p.sequence == 1)
+				sent.push_back(now);
+	}
+	TEST_CHECK(!s.dead());
+	// the first one is quick
+	TEST_CHECK(!sent.empty() && sent.front() <= 500);
+	TEST_CHECK(sent.size() < 9);
+
+	ack.nacks.clear();
+	s.receive(ack, 30000);
+	s.write(bytes(1, 'x'));
+	TEST_EQUAL(poll(s, 30000).size(), 1);
+}
 #else
 TORRENT_TEST(dummy) {}
 #endif
