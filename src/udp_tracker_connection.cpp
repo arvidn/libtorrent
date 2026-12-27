@@ -58,7 +58,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 namespace libtorrent {
 
-	std::map<std::pair<std::string, udp::endpoint>
+	std::map<udp_tracker_connection::cache_key
 		, udp_tracker_connection::connection_cache_entry>
 		udp_tracker_connection::m_connection_cache;
 
@@ -281,10 +281,16 @@ namespace libtorrent {
 		start_announce();
 	}
 
+	udp_tracker_connection::cache_key udp_tracker_connection::key() const
+	{
+		if (m_hostname.empty()) return m_target;
+		return std::make_pair(m_hostname, m_target.port());
+	}
+
 	void udp_tracker_connection::start_announce()
 	{
 		std::unique_lock<std::mutex> l(m_cache_mutex);
-		auto const cc = m_connection_cache.find({m_hostname, m_target});
+		auto const cc = m_connection_cache.find(key());
 		if (cc != m_connection_cache.end())
 		{
 			// we found a cached entry! Now, we can only
@@ -470,7 +476,7 @@ namespace libtorrent {
 		std::int64_t const connection_id = aux::read_int64(buf);
 
 		std::lock_guard<std::mutex> l(m_cache_mutex);
-		connection_cache_entry& cce = m_connection_cache[{m_hostname, m_target}];
+		connection_cache_entry& cce = m_connection_cache[key()];
 		cce.connection_id = connection_id;
 		cce.expires = aux::time_now() + seconds(m_man.settings().get_int(settings_pack::udp_tracker_token_expiry));
 
@@ -553,7 +559,7 @@ namespace libtorrent {
 	{
 		if (m_abort) return;
 
-		auto const i = m_connection_cache.find({m_hostname, m_target});
+		auto const i = m_connection_cache.find(key());
 		// this isn't really supposed to happen
 		TORRENT_ASSERT(i != m_connection_cache.end());
 		if (i == m_connection_cache.end()) return;
@@ -732,7 +738,7 @@ namespace libtorrent {
 		tracker_request const& req = tracker_req();
 		aux::session_settings const& settings = m_man.settings();
 
-		auto const i = m_connection_cache.find({m_hostname, m_target});
+		auto const i = m_connection_cache.find(key());
 		// this isn't really supposed to happen
 		TORRENT_ASSERT(i != m_connection_cache.end());
 		if (i == m_connection_cache.end()) return;
