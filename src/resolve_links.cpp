@@ -10,7 +10,6 @@ see LICENSE file.
 
 #include "libtorrent/aux_/resolve_links.hpp"
 #include "libtorrent/torrent_info.hpp"
-#include "libtorrent/aux_/numeric_cast.hpp"
 #include "libtorrent/aux_/ceil_div.hpp"
 
 namespace libtorrent::aux {
@@ -43,7 +42,6 @@ resolve_links::resolve_links(std::shared_ptr<torrent_info const> ti)
 	bool const v2 = m_torrent_file->v2();
 
 	file_storage const& fs = m_torrent_file->layout();
-	m_file_sizes.reserve(aux::numeric_cast<std::size_t>(fs.num_files()));
 	for (auto const i : fs.file_range())
 	{
 		// don't match pad-files, and don't match files that aren't aligned to
