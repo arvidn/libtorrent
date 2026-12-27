@@ -515,12 +515,13 @@ bool traversal_algorithm::add_requests()
 	// limits the number of outstanding requests, this limits the
 	// number of good outstanding requests. It will use more traffic,
 	// but is intended to speed up lookups
-	for (auto i = m_results.begin()
-		, end(m_results.end()); i != end
-		&& results_target > 0
-		&& (agg ? outstanding < m_branch_factor
-			: m_invoke_count < m_branch_factor);
-		++i)
+	// in aggressive mode, outstanding only counts requests at the top of
+	// the results list, requests that fall further behind still count
+	// towards m_invoke_count, which must be capped explicitly
+	for (auto i = m_results.begin(), end(m_results.end());
+		 i != end && results_target > 0 && m_invoke_count < std::numeric_limits<std::int8_t>::max()
+		 && (agg ? outstanding < m_branch_factor : m_invoke_count < m_branch_factor);
+		 ++i)
 	{
 		observer* o = i->get();
 		if (o->flags & observer::flag_alive)
