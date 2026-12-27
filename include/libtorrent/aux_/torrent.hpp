@@ -1291,9 +1291,12 @@ namespace libtorrent::aux {
 		std::shared_ptr<torrent_info const> torrent_file_ptr() const { return m_torrent_file; }
 
 		hash_request pick_hashes(peer_connection* peer);
+		void update_wanted_hashes(
+			aux::vector<download_priority_t, file_index_t> const& old_priority);
 		std::vector<sha256_hash> get_hashes(hash_request const& req) const;
 		bool add_hashes(hash_request const& req, span<sha256_hash> hashes);
 		void hashes_rejected(hash_request const& req);
+		void send_hash_requests();
 		void verify_block_hashes(piece_index_t index);
 
 		std::shared_ptr<const torrent_info> get_torrent_file() const;
