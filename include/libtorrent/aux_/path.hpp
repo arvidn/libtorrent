@@ -80,6 +80,11 @@ namespace libtorrent {
 	TORRENT_EXTRA_EXPORT void remove(std::string const& f, error_code& ec);
 	TORRENT_EXTRA_EXPORT bool exists(
 		std::string const& f, error_code& ec, file_status_flag_t flags = {});
+	// returns true if both paths exist and resolve to the exact same directory
+	// entry on disk (without following final symlinks), e.g. differing only in
+	// case on a case-insensitive filesystem. Distinct hard links to the same
+	// underlying file return false.
+	TORRENT_EXTRA_EXPORT bool same_file_entry(std::string const& lhs, std::string const& rhs);
 	TORRENT_EXTRA_EXPORT bool is_directory(std::string const& f
 		, error_code& ec);
 

@@ -166,6 +166,46 @@ namespace {
 		fill_file_status(s, file_size, file_attributes, to_file_time(creation_time), to_file_time(last_access), to_file_time(last_write));
 	}
 #endif
+#if defined(TORRENT_WINRT) || !defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0600
+	std::wstring final_path_name(native_path_string const& path)
+	{
+#ifdef TORRENT_WINRT
+		CREATEFILE2_EXTENDED_PARAMETERS extended{
+			sizeof(CREATEFILE2_EXTENDED_PARAMETERS),
+			0, // no file attributes
+			FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+		};
+		HANDLE const h = CreateFile2(path.c_str(), 0,
+			FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+			OPEN_EXISTING, &extended);
+#else
+		HANDLE const h = CreateFileW(path.c_str(), 0,
+			FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+			nullptr, OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+#endif
+		if (h == INVALID_HANDLE_VALUE)
+			return {};
+
+		std::wstring buf(MAX_PATH, L'\0');
+		for (int attempt = 0; attempt < 4; ++attempt)
+		{
+			DWORD const len = GetFinalPathNameByHandleW(
+				h, &buf[0], static_cast<DWORD>(buf.size()), VOLUME_NAME_NT);
+			if (len == 0)
+				break;
+			if (len < buf.size())
+			{
+				CloseHandle(h);
+				buf.resize(len);
+				return buf;
+			}
+			buf.resize(std::size_t(len) + 1);
+		}
+		CloseHandle(h);
+		return {};
+	}
+#endif
 #endif
 } // anonymous namespace
 
@@ -930,6 +970,88 @@ namespace {
 			return false;
 		}
 		return true;
+	}
+
+	bool same_file_entry(std::string const& lhs, std::string const& rhs)
+	{
+		native_path_string const f1 = convert_to_native_path_string(lhs);
+		native_path_string const f2 = convert_to_native_path_string(rhs);
+#ifdef TORRENT_WINDOWS
+#if defined(TORRENT_WINRT) || !defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0600
+		std::wstring const final1 = final_path_name(f1);
+		if (final1.empty())
+			return false;
+		if (f1 == f2)
+			return true;
+		std::wstring const final2 = final_path_name(f2);
+		return !final2.empty() && final1 == final2;
+#else
+		if (f1 == f2)
+		{
+			error_code ec;
+			return exists(lhs, ec, dont_follow_links);
+		}
+		return false;
+#endif
+#else
+		struct ::stat st1{};
+		if (::lstat(f1.c_str(), &st1) < 0)
+			return false;
+		if (f1 == f2)
+			return true;
+
+		struct ::stat st2{};
+		if (::lstat(f2.c_str(), &st2) < 0)
+			return false;
+		if (st1.st_dev != st2.st_dev || st1.st_ino != st2.st_ino)
+			return false;
+
+		// If the inode only has a single directory entry on the filesystem,
+		// both paths must have resolved to that same entry.
+		if (st1.st_nlink <= nlink_t{1})
+			return true;
+
+		// With multiple hard links, verify both paths sit in the same parent
+		// directory and do not name two distinct entries inside it.
+		std::string dir1 = parent_path(f1);
+		std::string dir2 = parent_path(f2);
+		if (dir1.empty())
+			dir1 = ".";
+		if (dir2.empty())
+			dir2 = ".";
+
+		struct ::stat p1{};
+		struct ::stat p2{};
+		if (::stat(dir1.c_str(), &p1) < 0 || ::stat(dir2.c_str(), &p2) < 0)
+			return false;
+		if (p1.st_dev != p2.st_dev || p1.st_ino != p2.st_ino)
+			return false;
+
+		if (filename(f1) == filename(f2))
+			return true;
+
+		// opendir() on some platforms rejects a trailing '/' (except root "/")
+		if (dir1.size() > 1 && dir1.back() == '/')
+			dir1.pop_back();
+
+		DIR* const d = ::opendir(dir1.c_str());
+		if (d == nullptr)
+			return false;
+
+		int matches = 0;
+		while (auto const* const ent = ::readdir(d))
+		{
+			if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0)
+				continue;
+			if (ent->d_ino == st1.st_ino)
+			{
+				if (++matches > 1)
+					break;
+			}
+		}
+		::closedir(d);
+		return matches == 1;
+#endif
 	}
 
 	void remove(std::string const& inf, error_code& ec)
