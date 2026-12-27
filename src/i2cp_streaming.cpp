@@ -343,24 +343,26 @@ void stream::receive(packet const& p, tick now)
 	if (!m_peer)
 		return;
 	m_received = now;
+	bool const choked = m_choked != 0;
 	acknowledge(p, now);
+	bool const choke = (p.flags & packet::delay_included) && p.delay >= min_choke_delay;
 	if (p.flags & packet::delay_included)
 	{
-		bool const choke = p.delay >= min_choke_delay;
-		if (choke || m_choked)
-		{
-			// The network didn't lose these packets, the peer had no room for
-			// them. Don't give up on it, and try again once it has.
-			for (auto& entry : m_flight)
-			{
-				auto& item = entry.second;
-				item.tries = std::min(item.tries, 2);
-				if (!choke)
-					item.timeout = 0;
-			}
-		}
 		m_choked = choke ? now + m_timeout : 0;
 		m_choke_end = m_next;
+	}
+	if (choke || (choked && !m_choked))
+	{
+		// The network didn't lose these packets, the peer had no room for
+		// them. Don't give up on it, and try again once it has. Until then,
+		// keep backing off.
+		for (auto& entry : m_flight)
+		{
+			auto& item = entry.second;
+			item.tries = std::min(item.tries, choke ? 6 : 2);
+			if (!choke)
+				item.timeout = 0;
+		}
 	}
 	if (!p.sequence && !(p.flags & packet::syn))
 		return;

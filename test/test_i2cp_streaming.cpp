@@ -973,6 +973,74 @@ TORRENT_TEST(nack_delay_limit)
 	TEST_EQUAL(poll(s, 65000).size(), 1);
 }
 
+// A peer that keeps asking us to stop is alive, but that's no reason to send
+// it the same packet all the time
+TORRENT_TEST(choked_nack)
+{
+	stream s(1, 0);
+	connect(s);
+	s.write(bytes(10000, 'x'));
+	auto ack = make_packet(0, packet::delay_included, 61000);
+	ack.ack = poll(s, 100).back().sequence;
+	ack.nacks = {1};
+	int sent = 0;
+	int now = 200;
+	for (; now < 600000; now += 50)
+	{
+		s.receive(ack, now);
+		for (auto const& p : poll(s, now))
+			sent += p.sequence == 1;
+	}
+	TEST_CHECK(!s.dead());
+	// 63 seconds of increasing delays, then one every 45 seconds
+	TEST_CHECK(sent >= 15 && sent <= 20);
+
+	// it has room again
+	ack.delay = 0;
+	std::vector<packet> out;
+	for (int const end = now + 500; now < end && out.empty(); now += 50)
+	{
+		s.receive(ack, now);
+		out = poll(s, now);
+	}
+	TEST_CHECK(!out.empty() && out.front().sequence == 1);
+}
+
+// The packet telling us to resume may acknowledge everything after the missing
+// packet as well, or come after one that does
+TORRENT_TEST(unchoke_with_ack)
+{
+	for (bool const separate : {false, true})
+	{
+		stream s(1, 0);
+		connect(s);
+		s.write(bytes(2 * 1812, 'x'));
+		auto ack = make_packet(0, packet::delay_included, 61000);
+		int now = 100;
+		for (; now < 63200; now += 50)
+		{
+			poll(s, now);
+			s.receive(ack, now);
+		}
+		ack.ack = 2;
+		ack.nacks = {1};
+		if (separate)
+		{
+			ack.flags = 0;
+			s.receive(ack, now);
+			TEST_CHECK(poll(s, now).empty());
+			now += 50;
+			ack.flags = packet::delay_included;
+		}
+		ack.delay = 0;
+		s.receive(ack, now);
+		auto out = poll(s, now);
+		for (int const end = now + 1000; now < end && out.empty(); now += 50)
+			out = poll(s, now);
+		TEST_CHECK(!out.empty() && out.front().sequence == 1);
+	}
+}
+
 #else
 TORRENT_TEST(dummy) {}
 #endif
