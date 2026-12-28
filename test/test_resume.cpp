@@ -1989,7 +1989,15 @@ TORRENT_TEST(resume_data_have_pieces)
 	auto const* rs = static_cast<save_resume_data_alert const*>(
 		wait_for_alert(ses, save_resume_data_alert::alert_type));
 	TEST_CHECK(rs != nullptr);
-	TEST_EQUAL(rs->params.unfinished_pieces.size(), 1);
+	if (rs == nullptr)
+		return;
+
+	// the disk threads may or may not have written the piece by the time the
+	// resume data is generated. We only have the piece once it's been written,
+	// until then it must be saved as unfinished
+	auto const& have = rs->params.have_pieces;
+	bool const written = !have.empty() && have.get_bit(0_piece);
+	TEST_EQUAL(rs->params.unfinished_pieces.size(), written ? 0u : 1u);
 }
 #endif
 
