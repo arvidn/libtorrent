@@ -34,6 +34,8 @@ see LICENSE file.
 #include <map>
 #include <set>
 #include <atomic>
+#include <array>
+#include <optional>
 
 #if defined(TORRENT_WINDOWS) || defined(TORRENT_OS2)
 #define TORRENT_SEPARATOR '\\'
@@ -1160,6 +1162,55 @@ namespace {
 		}
 
 		return crc.checksum();
+	}
+
+	aux::vector<std::uint32_t, file_index_t> file_storage::file_path_hashes() const
+	{
+		using crc32c = boost::crc_optimal<32, 0x1EDC6F41, 0xFFFFFFFF, 0xFFFFFFFF, true, true>;
+
+		// the crc state after each directory in m_paths, computed on first use.
+		// Files with no_root_dir set don't include m_name in their path, so
+		// they need a separate set of states
+		std::array<aux::vector<std::optional<crc32c>, aux::path_index_t>, 2> dirs;
+		for (auto& d : dirs)
+			d.resize(m_paths.size());
+
+		aux::vector<std::uint32_t, file_index_t> ret;
+		ret.reserve(m_files.size());
+
+		for (aux::file_entry const& fe : m_files)
+		{
+			crc32c crc;
+			if (fe.path_index != aux::file_entry::path_is_absolute
+				&& fe.path_index != aux::file_entry::no_path)
+			{
+				auto& dir = dirs[fe.no_root_dir][fe.path_index];
+				if (!dir)
+				{
+					if (!fe.no_root_dir)
+					{
+						process_string_lowercase(crc, m_name);
+						TORRENT_ASSERT(m_name.size() > 0);
+						TORRENT_ASSERT(m_name[m_name.size() - 1] != TORRENT_SEPARATOR);
+						crc.process_byte(TORRENT_SEPARATOR);
+					}
+
+					std::string const& p = m_paths[fe.path_index];
+					if (!p.empty())
+					{
+						process_string_lowercase(crc, p);
+						TORRENT_ASSERT(p[p.size() - 1] != TORRENT_SEPARATOR);
+						crc.process_byte(TORRENT_SEPARATOR);
+					}
+					dir = crc;
+				}
+				crc = *dir;
+			}
+			process_string_lowercase(crc, fe.filename());
+			ret.push_back(crc.checksum());
+		}
+
+		return ret;
 	}
 
 	std::string file_storage::file_path(file_index_t const index, std::string const& save_path) const

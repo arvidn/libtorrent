@@ -8,6 +8,9 @@ see LICENSE file.
 */
 
 #include <map>
+#include <set>
+#include <vector>
+#include <utility>
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/crc.hpp>
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
@@ -17,12 +20,11 @@ see LICENSE file.
 #include "libtorrent/file_storage.hpp"
 #include "libtorrent/aux_/string_util.hpp"
 #include "libtorrent/aux_/resolve_duplicate_filenames.hpp"
-#include "libtorrent/aux_/numeric_cast.hpp"
+#include "libtorrent/aux_/vector.hpp"
 #include "libtorrent/aux_/path.hpp"
 
-// file_storage::paths(), all_path_hashes() and file_path_hash() are
-// deprecated as public API but are still called internally while
-// resolving duplicate filenames.
+// file_storage::paths() is deprecated as public API but is still called
+// internally while resolving duplicate filenames.
 #include "libtorrent/aux_/disable_deprecation_warnings_push.hpp"
 
 #if defined(TORRENT_WINDOWS) || defined(TORRENT_OS2)
@@ -48,52 +50,56 @@ namespace {
 		int length;
 	};
 
-	std::map<file_index_t, std::string> resolve_duplicate_filenames_slow(
-		file_storage const& fs
-		, int const max_duplicate_filenames
-		, error_code& ec)
+	// the hash of every directory, at every depth
+	std::vector<std::pair<std::uint32_t, name_entry>> directory_hashes(file_storage const& fs)
+	{
+		std::vector<std::pair<std::uint32_t, name_entry>> ret;
+		boost::crc_optimal<32, 0x1EDC6F41, 0xFFFFFFFF, 0xFFFFFFFF, true, true> crc;
+		if (!fs.name().empty())
+		{
+			process_string_lowercase(crc, fs.name());
+		}
+		file_index_t path_index{-1};
+		for (auto const& path : fs.paths())
+		{
+			auto local_crc = crc;
+			if (!path.empty())
+				local_crc.process_byte(TORRENT_SEPARATOR);
+			int count = 0;
+			for (char const c : path)
+			{
+				if (c == TORRENT_SEPARATOR)
+					ret.push_back({local_crc.checksum(), {path_index, count}});
+				local_crc.process_byte(aux::to_lower(c) & 0xff);
+				++count;
+			}
+			ret.push_back({local_crc.checksum(), {path_index, int(path.size())}});
+			--path_index;
+		}
+		return ret;
+	}
+
+	std::map<file_index_t, std::string> resolve_duplicate_filenames_slow(file_storage const& fs,
+		std::vector<std::pair<std::uint32_t, name_entry>> const& dirs,
+		aux::vector<std::uint32_t, file_index_t> const& file_hashes,
+		int const max_duplicate_filenames,
+		error_code& ec)
 	{
 		// maps filename hash to file index
-		// or, if the file_index is negative, maps into the paths vector
-		std::unordered_multimap<std::uint32_t, name_entry> files;
+		// or, if the file_index is negative, maps into the paths vector.
+		// It starts out with all directories, so no file may collide with one
+		std::multimap<std::uint32_t, name_entry> files(dirs.begin(), dirs.end());
 
 		std::map<file_index_t, std::string> ret;
 
 		std::vector<std::string> const& paths = fs.paths();
-		files.reserve(paths.size() + aux::numeric_cast<std::size_t>(fs.num_files()));
-
-		// insert all directories first, to make sure no files
-		// are allowed to collied with them
-		{
-			boost::crc_optimal<32, 0x1EDC6F41, 0xFFFFFFFF, 0xFFFFFFFF, true, true> crc;
-			if (!fs.name().empty())
-			{
-				process_string_lowercase(crc, fs.name());
-			}
-			file_index_t path_index{-1};
-			for (auto const& path : paths)
-			{
-				auto local_crc = crc;
-				if (!path.empty()) local_crc.process_byte(TORRENT_SEPARATOR);
-				int count = 0;
-				for (char const c : path)
-				{
-					if (c == TORRENT_SEPARATOR)
-						files.insert({local_crc.checksum(), {path_index, count}});
-					local_crc.process_byte(aux::to_lower(c) & 0xff);
-					++count;
-				}
-				files.insert({local_crc.checksum(), {path_index, int(path.size())}});
-				--path_index;
-			}
-		}
 
 		// keep track of the total number of name collisions. If there are too
 		// many, it's probably a malicious torrent and we should just fail
 		int num_collisions = 0;
 
-		// bounds the total cost of scanning a hash bucket for a real match,
-		// whether or not one is found.
+		// bounds the total cost of scanning entries with the same hash for a
+		// real match, whether or not one is found.
 		std::int64_t const max_bucket_scan = std::int64_t(fs.num_files()) * 16;
 		std::int64_t bucket_scan_cost = 0;
 
@@ -101,7 +107,7 @@ namespace {
 		{
 			// as long as this file already exists
 			// increase the counter
-			std::uint32_t const hash = fs.file_path_hash(i, "");
+			std::uint32_t const hash = file_hashes[i];
 			auto range = files.equal_range(hash);
 			if (range.first == range.second)
 			{
@@ -192,24 +198,23 @@ namespace {
 		, error_code& ec)
 	{
 		// TODO: this can be more efficient for v2 torrents
-		std::unordered_set<std::uint32_t> files;
-
-		std::string const empty_str;
+		auto const dirs = directory_hashes(fs);
+		auto const file_hashes = fs.file_path_hashes();
 
 		// insert all directories first, to make sure no files
 		// are allowed to collied with them
-		fs.all_path_hashes(files);
-		for (auto const i : fs.file_range())
+		std::set<std::uint32_t> files;
+		for (auto const& d : dirs)
+			files.insert(d.first);
+		for (std::uint32_t const h : file_hashes)
 		{
-			// as long as this file already exists
-			// increase the counter
-			std::uint32_t const h = fs.file_path_hash(i, empty_str);
 			if (!files.insert(h).second)
 			{
 				// This filename appears to already exist!
 				// If this happens, just start over and do it the slow way,
 				// comparing full file names and come up with new names
-				return resolve_duplicate_filenames_slow(fs, max_duplicate_filenames, ec);
+				return resolve_duplicate_filenames_slow(
+					fs, dirs, file_hashes, max_duplicate_filenames, ec);
 			}
 		}
 		return {};
