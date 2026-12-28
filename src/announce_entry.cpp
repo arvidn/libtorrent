@@ -238,12 +238,7 @@ namespace aux {
 		if (!stop_pending)
 			return false;
 		stop_pending = false;
-		if (!start_sent)
-			return false;
-
-		// A stop doesn't have to wait for the announce interval or retry delay.
-		next_announce = min_announce = aux::time_now32();
-		return true;
+		return start_sent;
 	}
 
 	void announce_infohash::failed(int const backoff_ratio, seconds32 const retry_interval)
