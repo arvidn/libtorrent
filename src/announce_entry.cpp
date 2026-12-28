@@ -225,9 +225,25 @@ namespace aux {
 
 	void announce_infohash::reset()
 	{
-		start_sent = false;
+		// Cancelling a deferred stop leaves us registered with the tracker.
+		if (!stop_pending)
+			start_sent = false;
+		stop_pending = false;
 		next_announce = time_point32::min();
 		min_announce = time_point32::min();
+	}
+
+	bool announce_infohash::take_pending_stop()
+	{
+		if (!stop_pending)
+			return false;
+		stop_pending = false;
+		if (!start_sent)
+			return false;
+
+		// A stop doesn't have to wait for the announce interval or retry delay.
+		next_announce = min_announce = aux::time_now32();
+		return true;
 	}
 
 	void announce_infohash::failed(int const backoff_ratio, seconds32 const retry_interval)

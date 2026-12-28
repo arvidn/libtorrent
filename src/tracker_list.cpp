@@ -463,6 +463,7 @@ void tracker_list::stop_announcing(time_point32 const now)
 		{
 			for (auto& a : aep.info_hashes)
 			{
+				a.stop_pending = a.updating;
 				a.next_announce = now;
 				a.min_announce = now;
 			}
