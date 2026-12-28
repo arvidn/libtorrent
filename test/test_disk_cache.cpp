@@ -859,6 +859,43 @@ TORRENT_TEST(flush_storage_after_hash_piece_with_monostate_block)
 	TEST_EQUAL(f.alloc.live, 0);
 }
 
+// Flushing during hash_piece() pins the snapshot. The hole at block 1
+// keeps the flushed cursor from reaching the last two buffers.
+TORRENT_TEST(reclaim_sparse_snapshot_buffers)
+{
+	for (auto const mode : {test_mode::v1, test_mode::v1 | test_mode::v2})
+	{
+		cache_fixture f(8, mode);
+		f.insert(1_piece, 0);
+		f.insert(1_piece, 2, false, 'a');
+		f.insert(1_piece, 5, false, 'b');
+
+		pread_disk_job hash_job;
+		hash_job.action = job::hash{{}, 1_piece, span<sha256_hash>{}, sha1_hash{}};
+		auto const result = f.cache.hash_piece(f.loc(1_piece),
+			&hash_job,
+			[&](aux::piece_hasher*, std::uint16_t, span<char const*> const blocks) {
+				TEST_EQUAL(f.flush(), 3);
+				// For hybrid pieces the v2 queue now hands the buffers back.
+				f.kick_hashers();
+				TEST_EQUAL(f.flush(), 0);
+				TEST_EQUAL(f.alloc.live, 3);
+				TEST_CHECK(blocks[2] && blocks[2][0] == 'a');
+				TEST_CHECK(blocks[5] && blocks[5][0] == 'b');
+			});
+		TEST_CHECK(result == disk_cache::hash_piece_result::completed);
+		TEST_EQUAL(f.alloc.live, 2);
+
+		// Reclaim both flushed buffers before writing an unrelated dirty block.
+		f.insert(0_piece, 3);
+		f.kick_hashers();
+		TEST_EQUAL(f.flush(1), 0);
+		TEST_EQUAL(f.alloc.live, 1);
+		TEST_EQUAL(f.flush(), 1);
+		TEST_EQUAL(f.alloc.live, 0);
+	}
+}
+
 // Two threads calling flush_storage() concurrently for the same storage must
 // not both wait on the same in-flight flush of a piece. notify_flushed_flag
 // records only that *a* waiter exists, not which thread, so a second waiter
