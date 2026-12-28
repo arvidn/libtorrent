@@ -571,6 +571,11 @@ TORRENT_VERSION_NAMESPACE_4
 			file_index_t index, std::string const& save_path) const;
 
 		// internal
+		// returns file_path_hash(i, "") for every file in the torrent.
+		// There's no need for clients to call it.
+		TORRENT_UNEXPORT aux::vector<std::uint32_t, file_index_t> file_path_hashes() const;
+
+		// internal
 		// this will add the CRC32 hash of all directory entries to the table. No
 		// filename will be included, just directories. Every depth of directories
 		// are added separately to allow test for collisions with files at all

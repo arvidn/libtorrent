@@ -273,6 +273,37 @@ TORRENT_TEST(file_path_hash)
 	TEST_EQUAL(file_hash0, file_hash1);
 }
 
+TORRENT_TEST(file_path_hashes)
+{
+	// file_path_hashes() must agree with file_path_hash() for every file,
+	// including files sharing a directory and files that don't live under
+	// the root directory
+	file_storage fs;
+	fs.set_piece_length(512);
+	fs.add_file(combine_path("temp_storage", "Foo"), 17);
+	fs.add_file(combine_path("temp_storage", "foo"), 612);
+	fs.add_file(combine_path("temp_storage", combine_path("A", "foo")), 1);
+	fs.add_file(combine_path("temp_storage", combine_path("a", combine_path("b", "foo"))), 2);
+	fs.add_file(combine_path("temp_storage", combine_path("A", "bar")), 3);
+	// these are not under the root directory, but share a path entry with
+	// files that are
+	fs.add_file(combine_path("A", "foo"), 4);
+	fs.add_file(combine_path("A", "bar"), 5);
+
+	auto const hashes = fs.file_path_hashes();
+	TEST_EQUAL(hashes.end_index(), fs.end_file());
+	for (auto const i : fs.file_range())
+		TEST_EQUAL(hashes[i], fs.file_path_hash(i, ""));
+
+	// a single file torrent has no directory at all
+	file_storage single;
+	single.set_piece_length(512);
+	single.add_file("Foo", 17);
+	auto const single_hashes = single.file_path_hashes();
+	TEST_EQUAL(single_hashes.end_index(), single.end_file());
+	TEST_EQUAL(single_hashes[0_file], single.file_path_hash(0_file, ""));
+}
+
 #if TORRENT_ABI_VERSION < 4
 // make sure every file is tail padded
 TORRENT_TEST(canonicalize_pad)
