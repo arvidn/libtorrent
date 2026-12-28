@@ -551,27 +551,11 @@ namespace {
 			// item lifetime must >= 120 minutes.
 			if (lifetime < minutes(120)) lifetime = minutes(120);
 
-			for (auto i = m_immutable_table.begin(); i != m_immutable_table.end();)
-			{
-				if (i->second.last_seen + lifetime > now)
-				{
-					++i;
-					continue;
-				}
-				i = m_immutable_table.erase(i);
-				m_counters.immutable_data -= 1;
-			}
-
-			for (auto i = m_mutable_table.begin(); i != m_mutable_table.end();)
-			{
-				if (i->second.last_seen + lifetime > now)
-				{
-					++i;
-					continue;
-				}
-				i = m_mutable_table.erase(i);
-				m_counters.mutable_data -= 1;
-			}
+			auto const expired = [&](auto const& e) {
+				return e.second.last_seen + lifetime <= now;
+			};
+			m_counters.immutable_data -= std::int32_t(std::erase_if(m_immutable_table, expired));
+			m_counters.mutable_data -= std::int32_t(std::erase_if(m_mutable_table, expired));
 		}
 
 		dht_storage_counters counters() const override
@@ -593,14 +577,8 @@ namespace {
 		void purge_peers(std::vector<peer_entry>& peers)
 		{
 			auto now = aux::time_now();
-			auto new_end = std::remove_if(peers.begin(), peers.end()
-				, [=](peer_entry const& e)
-			{
-				return e.added + announce_interval * 3 / 2 < now;
-			});
-
-			m_counters.peers -= std::int32_t(std::distance(new_end, peers.end()));
-			peers.erase(new_end, peers.end());
+			m_counters.peers -= std::int32_t(std::erase_if(peers,
+				[=](peer_entry const& e) { return e.added + announce_interval * 3 / 2 < now; }));
 			// if we're using less than 1/4 of the capacity free up the excess
 			if (!peers.empty() && peers.capacity() / peers.size() >= 4U)
 				peers.shrink_to_fit();

@@ -1299,10 +1299,8 @@ namespace {
 
 		if (!m_recv_buffer.packet_finished()) return;
 
-		auto new_end = std::remove(m_hash_requests.begin(), m_hash_requests.end(), hr);
-		if (new_end == m_hash_requests.end())
+		if (std::erase(m_hash_requests, hr) == 0)
 			return;
-		m_hash_requests.erase(new_end, m_hash_requests.end());
 
 		std::vector<sha256_hash> hashes;
 		while (ptr != recv_buffer.end())
@@ -1381,9 +1379,8 @@ namespace {
 		}
 #endif
 
-		auto new_end = std::remove(m_hash_requests.begin(), m_hash_requests.end(), hr);
-		if (new_end == m_hash_requests.end()) return;
-		m_hash_requests.erase(new_end, m_hash_requests.end());
+		if (std::erase(m_hash_requests, hr) == 0)
+			return;
 
 		t->hashes_rejected(hr);
 
@@ -1557,6 +1554,9 @@ namespace {
 			// IPv6 address
 			if (int(recv_buffer.size()) < 2 + 16 + 2) return;
 			ep = aux::read_v6_endpoint<tcp::endpoint>(ptr);
+			// the peer_list and IPv4 connections know v4-mapped peers by their
+			// IPv4 address, ep must be in the same form to match them
+			ep.address(aux::normalize_address(ep.address()));
 		}
 		else
 		{

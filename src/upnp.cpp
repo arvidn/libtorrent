@@ -214,10 +214,8 @@ namespace {
 
 	void filter_upnp_endpoints(aux::http_connection&, std::vector<tcp::endpoint>& endpoints)
 	{
-		auto const end = std::remove_if(endpoints.begin(),
-			endpoints.end(),
-			[](tcp::endpoint const& ep) { return invalid_upnp_address(ep.address()); });
-		endpoints.erase(end, endpoints.end());
+		std::erase_if(
+			endpoints, [](tcp::endpoint const& ep) { return invalid_upnp_address(ep.address()); });
 	}
 }
 

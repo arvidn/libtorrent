@@ -8,7 +8,8 @@ You may use, distribute and modify this code under the terms of the BSD license,
 see LICENSE file.
 */
 
-#include <cstring> // for memcpy
+#include <array>
+#include <bit>
 #include <iterator> // for next
 
 #include "libtorrent/ip_filter.hpp"
@@ -26,13 +27,8 @@ namespace {
 // are held in registers
 aux::ipv6_int to_int(address_v6 const& addr)
 {
-	auto const bytes = addr.to_bytes();
-	// TODO: use std::bit_cast instead of memcpy() once this is merged into master
-	std::uint64_t high;
-	std::uint64_t low;
-	std::memcpy(&high, bytes.data(), sizeof(high));
-	std::memcpy(&low, bytes.data() + sizeof(high), sizeof(low));
-	return {aux::big_endian_to_host(high), aux::big_endian_to_host(low)};
+	auto const halves = std::bit_cast<std::array<std::uint64_t, 2>>(addr.to_bytes());
+	return {aux::big_endian_to_host(halves[0]), aux::big_endian_to_host(halves[1])};
 }
 
 constexpr aux::ipv6_int v4_mapped_first{0, 0xffff00000000};

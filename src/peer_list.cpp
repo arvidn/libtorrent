@@ -1444,13 +1444,9 @@ namespace libtorrent::aux {
 
 		// clear out any peers from the cache that no longer
 		// are connection candidates
-		for (auto i = m_candidate_cache.begin(); i != m_candidate_cache.end();)
-		{
-			if (!is_connect_candidate(**i) || deferred_i2p_peer(**i, *state))
-				i = m_candidate_cache.erase(i);
-			else
-				++i;
-		}
+		std::erase_if(m_candidate_cache, [&](torrent_peer const* p) {
+			return !is_connect_candidate(*p) || deferred_i2p_peer(*p, *state);
+		});
 
 		if (m_candidate_cache.empty())
 		{

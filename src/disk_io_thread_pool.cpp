@@ -124,18 +124,17 @@ namespace libtorrent::aux {
 			std::unique_lock<std::mutex> l(m_mutex);
 			if (!m_abort)
 			{
-				auto new_end = std::remove_if(m_threads.begin(), m_threads.end()
-					, [id](std::thread& t)
-				{
-					if (t.get_id() == id)
-					{
+				// TODO: mutating the element from the predicate is formally UB, it
+				// relies on each element being tested once, before it's moved. Use
+				// find_if(), detach() and erase() instead
+				[[maybe_unused]] auto const removed =
+					std::erase_if(m_threads, [id](std::thread& t) {
+						if (t.get_id() != id)
+							return false;
 						t.detach();
 						return true;
-					}
-					return false;
-				});
-				TORRENT_ASSERT(new_end != m_threads.end());
-				m_threads.erase(new_end, m_threads.end());
+					});
+				TORRENT_ASSERT(removed > 0);
 				if (m_threads.empty()) m_idle_timer.cancel();
 			}
 		}

@@ -766,16 +766,11 @@ namespace {
 		// now that we know how many pieces there are
 		// remove any invalid allowed_fast and suggest pieces
 		// now that we know what the number of pieces are
-		m_allowed_fast.erase(std::remove_if(m_allowed_fast.begin(), m_allowed_fast.end()
-			, [=](piece_index_t const p) { return p >= limit; })
-			, m_allowed_fast.end());
+		std::erase_if(m_allowed_fast, [=](piece_index_t const p) { return p >= limit; });
 
 		// remove any piece suggested to us whose index is invalid
 		// now that we know how many pieces there are
-		m_suggested_pieces.erase(
-			std::remove_if(m_suggested_pieces.begin(), m_suggested_pieces.end()
-				, [=](piece_index_t const p) { return p >= limit; })
-			, m_suggested_pieces.end());
+		std::erase_if(m_suggested_pieces, [=](piece_index_t const p) { return p >= limit; });
 
 		on_metadata();
 		if (m_disconnecting) return;

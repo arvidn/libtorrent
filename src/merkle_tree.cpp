@@ -15,6 +15,7 @@ see LICENSE file.
 #include "libtorrent/aux_/invariant_check.hpp"
 
 #include <bit>
+#include <functional> // for identity
 
 namespace libtorrent::aux {
 
@@ -83,15 +84,6 @@ merkle_tree::merkle_tree(int const num_blocks, int const blocks_per_piece, char 
 		m_mode = mode_t::empty_tree;
 	}
 
-namespace {
-
-	// TODO: in C++20, use std::identity
-	struct identity
-	{
-		bool operator()(bool b) const { return b; }
-	};
-}
-
 	void merkle_tree::load_sparse_tree(span<sha256_hash const> t
 		, bitfield const& mask
 		, bitfield const& verified)
@@ -124,10 +116,11 @@ namespace {
 		// if the mask covers all blocks, go straight to block_layer
 		// mode, and validate
 		if ((first_block < mask_size) && (end_block <= mask_size)
-			&& std::all_of(mask.begin() + first_block, mask.begin() + end_block, identity()))
+			&& std::all_of(mask.begin() + first_block, mask.begin() + end_block, std::identity{}))
 		{
 			// the index in t that points to first_block
-			auto const block_index = std::count_if(mask.begin(), mask.begin() + first_block, identity());
+			auto const block_index =
+				std::count_if(mask.begin(), mask.begin() + first_block, std::identity{});
 
 			// discrepancy
 			if (t.size() < block_index + m_num_blocks)
@@ -157,11 +150,14 @@ namespace {
 			// if the mask covers all pieces, and nothing below that layer, go
 			// straight to piece_layer mode and validate
 			if ((first_piece < mask_size) && (end_piece <= mask_size)
-				&& std::all_of(mask.begin() + first_piece, mask.begin() + end_piece, identity())
-				&& std::all_of(mask.begin() + end_piece, mask.begin() + mask_size, std::logical_not<>()))
+				&& std::all_of(
+					mask.begin() + first_piece, mask.begin() + end_piece, std::identity{})
+				&& std::all_of(
+					mask.begin() + end_piece, mask.begin() + mask_size, std::logical_not<>()))
 			{
 				// the index in t that points to first_piece
-				auto const piece_index = std::count_if(mask.begin(), mask.begin() + first_piece, identity());
+				auto const piece_index =
+					std::count_if(mask.begin(), mask.begin() + first_piece, std::identity{});
 				// discrepancy
 				if (t.size() < piece_index + piece_count)
 					return clear();
@@ -182,7 +178,7 @@ namespace {
 		}
 
 		// if the mask has only zeros, go straight to empty tree mode
-		if (t.empty() || std::none_of(mask.begin(), mask.begin() + mask_size, identity()))
+		if (t.empty() || std::none_of(mask.begin(), mask.begin() + mask_size, std::identity{}))
 			return clear();
 
 		allocate_full();

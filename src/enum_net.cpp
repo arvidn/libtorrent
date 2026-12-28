@@ -30,6 +30,7 @@ see LICENSE file.
 #include <cstdlib> // for wcstombscstombs
 #include <optional>
 #include <cerrno>
+#include <cstddef>
 #include <vector>
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
@@ -541,7 +542,8 @@ static_assert(rt_sa_size(28) == (rt_sa_align == 4 ? 28 : 32), "sockaddr_in6 padd
 bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 {
 	sockaddr* rti_info[RTAX_MAX];
-	auto* sa = reinterpret_cast<sockaddr*>(rtm + 1);
+	char* const msg_end = reinterpret_cast<char*>(rtm) + rtm->rtm_msglen;
+	char* ptr = reinterpret_cast<char*>(rtm + 1);
 	for (int i = 0; i < RTAX_MAX; ++i)
 	{
 		if ((rtm->rtm_addrs & (1 << i)) == 0)
@@ -549,11 +551,17 @@ bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 			rti_info[i] = nullptr;
 			continue;
 		}
-		rti_info[i] = sa;
-		sa = reinterpret_cast<sockaddr*>(reinterpret_cast<char*>(sa) + rt_sa_size(sa->sa_len));
+		// rt_sa_align covers sa_len and sa_family
+		if (msg_end - ptr < std::ptrdiff_t(rt_sa_align))
+			return false;
+		auto* const addr = reinterpret_cast<sockaddr*>(ptr);
+		if (msg_end - ptr < std::ptrdiff_t(rt_sa_size(addr->sa_len)))
+			return false;
+		rti_info[i] = addr;
+		ptr += rt_sa_size(addr->sa_len);
 	}
 
-	sa = rti_info[RTAX_GATEWAY];
+	sockaddr const* const sa = rti_info[RTAX_GATEWAY];
 	if (sa == nullptr || rti_info[RTAX_DST] == nullptr || rti_info[RTAX_NETMASK] == nullptr
 		|| !valid_addr_family(sa->sa_family))
 		return false;
@@ -1243,7 +1251,14 @@ bool parse_route(int, rt_msghdr* rtm, ip_route* rt_info)
 	rt_msghdr* rtm;
 	for (char* next = buf.get(); next < end; next += rtm->rtm_msglen)
 	{
+		if (end - next < std::ptrdiff_t(sizeof(rt_msghdr)))
+			break;
 		rtm = reinterpret_cast<rt_msghdr*>(next);
+		// a length that isn't a multiple of the header alignment would leave
+		// the next header misaligned
+		if (std::size_t(rtm->rtm_msglen) < sizeof(rt_msghdr) || rtm->rtm_msglen > end - next
+			|| rtm->rtm_msglen % alignof(rt_msghdr) != 0)
+			break;
 		if (rtm->rtm_version != RTM_VERSION
 			|| (rtm->rtm_type != RTM_ADD
 			&& rtm->rtm_type != RTM_GET))
