@@ -89,10 +89,12 @@ static rtc_log_appender appender;
 
 }
 
-rtc_signaling::rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler handler)
+rtc_signaling::rtc_signaling(
+	io_context& ioc, torrent* t, rtc_stream_handler handler, rtc_configuration configuration)
 	: m_io_context(ioc)
 	, m_torrent(t)
 	, m_rtc_stream_handler(std::move(handler))
+	, m_rtc_configuration(std::move(configuration))
 {
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling created");
@@ -163,42 +165,57 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 		rtc_offer_id offer_id = generate_offer_id();
 		peer_id pid = m_torrent->pid();
 
-		auto& conn = create_connection(offer_id, [weak_this = weak_from_this(), offer_id, pid]
-			(error_code const& ec, std::string sdp)
+		try
 		{
-			auto self = weak_this.lock();
-			if (!self) return;
+			auto& conn = create_connection(offer_id,
+				[weak_this = weak_from_this(), offer_id, pid](
+					error_code const& ec, std::string sdp) {
+					auto self = weak_this.lock();
+					if (!self)
+						return;
 
-			auto& io_context = self->m_io_context;
-			rtc_offer offer{std::move(offer_id), std::move(pid), std::move(sdp), {}};
-			post(io_context, std::bind(&rtc_signaling::on_generated_offer
-				, std::move(self)
-				, ec
-				, std::move(offer)
-			));
-		});
+					auto& io_context = self->m_io_context;
+					rtc_offer offer{std::move(offer_id), std::move(pid), std::move(sdp), {}};
+					post(io_context,
+						std::bind(&rtc_signaling::on_generated_offer,
+							std::move(self),
+							ec,
+							std::move(offer)));
+				});
 
-		conn.batch = batch;
+			conn.batch = batch;
 
-		auto dc = conn.peer_connection->createDataChannel("webtorrent");
-		dc->onOpen([weak_this = weak_from_this(), offer_id, weak_dc = make_weak_ptr(dc)]()
+			auto dc = conn.peer_connection->createDataChannel("webtorrent");
+			dc->onOpen([weak_this = weak_from_this(), offer_id, weak_dc = make_weak_ptr(dc)]() {
+				// Warning: this is called from another thread
+				auto self = weak_this.lock();
+				auto dc_ = weak_dc.lock();
+				if (!self || !dc_)
+					return;
+
+				auto& io_context = self->m_io_context;
+				post(io_context,
+					std::bind(&rtc_signaling::on_data_channel,
+						std::move(self),
+						error_code{},
+						std::move(offer_id),
+						std::move(dc_)));
+			});
+
+			// We need to maintain the DataChannel alive
+			conn.data_channel = std::move(dc);
+		}
+		catch (std::exception const& e)
 		{
-			// Warning: this is called from another thread
-			auto self = weak_this.lock();
-			auto dc_ = weak_dc.lock();
-			if (!self || !dc_) return;
-
-			auto& io_context = self->m_io_context;
-			post(io_context, std::bind(&rtc_signaling::on_data_channel
-				, std::move(self)
-				, error_code{}
-				, std::move(offer_id)
-				, std::move(dc_)
-			));
-		});
-
-		// We need to maintain the DataChannel alive
-		conn.data_channel = std::move(dc);
+			TORRENT_UNUSED(e);
+#ifndef TORRENT_DISABLE_LOGGING
+			debug_log("*** RTC signaling could not create offer: %s", e.what());
+#endif
+			m_connections.erase(offer_id);
+			batch->add(errc::make_error_code(errc::resource_unavailable_try_again),
+				rtc_offer{offer_id, pid, {}, {}});
+			continue;
+		}
 	}
 }
 
@@ -226,41 +243,44 @@ void rtc_signaling::process_offer(rtc_offer const& offer)
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling processing remote offer");
 #endif
-	auto& conn = create_connection(offer.id, [weak_this = weak_from_this(), offer]
-		(error_code const& ec, std::string sdp)
-	{
-		auto self = weak_this.lock();
-		if (!self) return;
-
-		rtc_answer answer{offer.id, offer.pid, std::move(sdp)};
-		auto& io_context = self->m_io_context;
-		post(io_context, std::bind(&rtc_signaling::on_generated_answer
-			, std::move(self)
-			, ec
-			, std::move(answer)
-			, std::move(offer)
-		));
-	});
-
-	conn.pid = offer.pid;
-	conn.incoming = true;
-	++m_num_incoming_connections;
-
 	try
 	{
+		auto& conn = create_connection(
+			offer.id, [weak_this = weak_from_this(), offer](error_code const& ec, std::string sdp) {
+				auto self = weak_this.lock();
+				if (!self)
+					return;
+
+				rtc_answer answer{offer.id, offer.pid, std::move(sdp)};
+				auto& io_context = self->m_io_context;
+				post(io_context,
+					std::bind(&rtc_signaling::on_generated_answer,
+						std::move(self),
+						ec,
+						std::move(answer),
+						std::move(offer)));
+			});
+
+		conn.pid = offer.pid;
+		conn.incoming = true;
+		++m_num_incoming_connections;
+
 		conn.peer_connection->setRemoteDescription({offer.sdp, "offer"});
 	}
 	catch (std::exception const& e)
 	{
 		TORRENT_UNUSED(e);
 #ifndef TORRENT_DISABLE_LOGGING
-		debug_log("*** Failed to set remote RTC offer: %s", e.what());
+		debug_log("*** Failed to process remote RTC offer: %s", e.what());
 #endif
 		auto const it = m_connections.find(offer.id);
 		if (it != m_connections.end())
 		{
-			TORRENT_ASSERT(it->second.incoming);
-			--m_num_incoming_connections;
+			if (it->second.incoming)
+			{
+				TORRENT_ASSERT(m_num_incoming_connections > 0);
+				--m_num_incoming_connections;
+			}
 			m_connections.erase(it);
 		}
 	}
@@ -319,6 +339,10 @@ rtc_signaling::connection& rtc_signaling::create_connection(rtc_offer_id const& 
 	std::string stun_server = m_torrent->settings().get_str(settings_pack::webtorrent_stun_server);
 	if (!stun_server.empty())
 		config.iceServers.emplace_back(std::move(stun_server));
+	if (!m_rtc_configuration.bind_address.empty())
+		config.bindAddress = m_rtc_configuration.bind_address;
+	config.portRangeBegin = m_rtc_configuration.port_range_begin;
+	config.portRangeEnd = m_rtc_configuration.port_range_end;
 
 	auto pc = std::make_shared<rtc::PeerConnection>(config);
 	pc->onStateChange([weak_this = weak_from_this(), weak_pc = make_weak_ptr(pc), offer_id, handler]
