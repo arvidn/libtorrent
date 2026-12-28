@@ -334,8 +334,9 @@ TORRENT_TEST(unchoke_busy)
 	clear(s.input);
 	for (std::uint32_t i = 1; i < 50; ++i)
 	{
-		s.receive(make_packet(i, packet::delay_included), 101 + i);
-		TEST_CHECK(has_delay(poll(s, 101 + i).at(0), 0));
+		int const now = 101 + int(i) * 10;
+		s.receive(make_packet(i, packet::delay_included), now);
+		TEST_CHECK(has_delay(poll(s, now + 6).at(0), 0));
 	}
 }
 
@@ -424,7 +425,8 @@ TORRENT_TEST(ack_delay)
 		return ret;
 	};
 	TEST_EQUAL(acked_after(0, 0), 250);
-	TEST_EQUAL(acked_after(packet::delay_included, 0), 0);
+	// a 16th of the round trip
+	TEST_EQUAL(acked_after(packet::delay_included, 0), 6);
 	TEST_EQUAL(acked_after(packet::delay_included, 100), 100);
 	TEST_EQUAL(acked_after(packet::delay_included, 2000), 250);
 	TEST_EQUAL(acked_after(packet::delay_included, 61000), 250);
@@ -432,6 +434,33 @@ TORRENT_TEST(ack_delay)
 	// there's nothing to acknowledge
 	s.receive(make_packet(0, packet::delay_included, 0), 9000);
 	TEST_CHECK(poll(s, 9000).empty());
+}
+
+// Java I2P asks for prompt ACKs with most of the packets of a large transfer.
+// Small packets are expensive in I2P, don't send one for each.
+TORRENT_TEST(batched_acks)
+{
+	for (bool const repeated : {false, true})
+	{
+		stream s(1, 0);
+		TEST_EQUAL(poll(s, 0).size(), 1);
+		s.receive(make_packet(0, packet::syn), 1000);
+		TEST_EQUAL(poll(s, 1000).size(), 1);
+
+		int acks = 0;
+		for (int now = 2000; now < 3000; ++now)
+		{
+			if (now < 2600 && now % 5 == 0)
+			{
+				auto const seq = repeated ? 1 : (now - 2000) / 5 + 1;
+				s.receive(make_packet(std::uint32_t(seq), packet::delay_included, 0), now);
+			}
+			acks += int(poll(s, now).size());
+		}
+		// 120 packets, one ACK every 60 ms
+		TEST_CHECK(acks >= 9);
+		TEST_CHECK(acks <= 11);
+	}
 }
 
 // Java I2P retransmits a packet once three ACKs call it missing. Packets that
@@ -465,7 +494,7 @@ TORRENT_TEST(reordered_nacks)
 	for (auto const& r : reports)
 		TEST_CHECK(r.second < 3);
 	TEST_CHECK(acks >= 4);
-	TEST_CHECK(acks < 40);
+	TEST_CHECK(acks < 20);
 }
 
 TORRENT_TEST(syn_close)

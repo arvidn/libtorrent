@@ -385,23 +385,21 @@ void stream::receive(packet const& p, tick now)
 		return;
 
 	bool const duplicate = p.sequence < m_expected || m_early.count(p.sequence);
-	bool const missing = p.sequence > m_expected
-		|| (!m_early.empty() && m_early.rbegin()->first > m_expected + m_early.size());
+	// Small packets are expensive in I2P, and Java I2P retransmits a packet
+	// after three NACKs. Let one ACK answer several packets, and give the ones
+	// that were merely reordered a moment to arrive.
+	tick const batch = std::min<tick>(m_rtt / 16, 60);
 	// Piggyback ACKs when possible, but avoid delaying a small write
 	// for more than a quarter second.
 	if (!m_pending)
 		m_ack = now + 250;
 	++m_pending;
-	if (duplicate || (p.flags & (packet::syn | packet::close)))
+	if (p.flags & (packet::syn | packet::close))
 		m_ack = now;
-	// Java I2P retransmits a packet after three NACKs. Give the ones that
-	// were merely reordered a moment to arrive.
-	else if (missing)
-		m_ack = std::min(m_ack, now + std::min<tick>(m_rtt / 32, 30));
-	else if (m_pending >= 4 || !m_early.empty())
-		m_ack = now;
+	else if (duplicate || p.sequence != m_expected || !m_early.empty() || m_pending >= 4)
+		m_ack = std::min(m_ack, now + batch);
 	else if (p.flags & packet::delay_included)
-		m_ack = std::min(m_ack, now + p.delay);
+		m_ack = std::min(m_ack, now + std::max<tick>(p.delay, batch));
 	// The peer didn't get our SYN-ACK. An ACK alone doesn't tell it our ID.
 	auto const first = m_flight.find(0);
 	if (duplicate && (p.flags & packet::syn) && first != m_flight.end())
