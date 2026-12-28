@@ -627,6 +627,9 @@ struct utp_socket_impl
 
 	enum packet_flags_t { pkt_ack = 1, pkt_fin = 2 };
 	bool send_pkt(int flags = 0);
+	// true if a packet of size bytes isn't full and an undersized packet is
+	// still in flight
+	bool nagle_hold(int size, int full_size) const;
 	bool resend_packet(packet* p, bool fast_resend = false);
 	void send_reset(std::uint16_t ack_nr);
 	std::pair<std::uint32_t, int> parse_sack(std::uint16_t packet_ack, std::uint8_t const* ptr
