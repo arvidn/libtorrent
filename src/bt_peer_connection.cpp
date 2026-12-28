@@ -1554,6 +1554,9 @@ namespace {
 			// IPv6 address
 			if (int(recv_buffer.size()) < 2 + 16 + 2) return;
 			ep = aux::read_v6_endpoint<tcp::endpoint>(ptr);
+			// the peer_list and IPv4 connections know v4-mapped peers by their
+			// IPv4 address, ep must be in the same form to match them
+			ep.address(aux::normalize_address(ep.address()));
 		}
 		else
 		{

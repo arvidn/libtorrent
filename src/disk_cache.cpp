@@ -14,6 +14,7 @@ see LICENSE file.
 
 #if TORRENT_USE_INVARIANT_CHECKS
 #include <map>
+#include <set>
 #endif
 
 namespace libtorrent::aux {
@@ -267,6 +268,9 @@ insert_result_flags disk_cache::insert(piece_location const loc,
 	auto i = view.find(loc);
 	if (i == view.end())
 	{
+		if (m_held_buffer_pieces.capacity() <= m_pieces.size())
+			m_held_buffer_pieces.reserve(
+				std::max(m_pieces.size() + 1, m_held_buffer_pieces.capacity() * 2));
 		int const num_blocks = ceil_div(params.piece_size, default_block_size);
 		i = m_pieces.emplace(loc, params.piece_size2, params.piece_size, num_blocks, params.v1)
 				.first;
@@ -606,6 +610,7 @@ keep_going:
 			e.flags &= ~cached_piece_entry::hashing_flag;
 			notify_hashed = bool(e.flags & cached_piece_entry::notify_hashed_flag);
 		});
+		queue_held_buffers(view, piece_iter);
 		if (rj) retry_jobs.push_back(rj);
 		if (notify_hashed)
 			m_flushing_cv.notify_all();
@@ -625,6 +630,7 @@ keep_going:
 			e.flags |= cached_piece_entry::force_flush_flag;
 			notify_hashed = bool(e.flags & cached_piece_entry::notify_hashed_flag);
 		});
+		queue_held_buffers(view, piece_iter);
 		if (notify_hashed)
 			m_flushing_cv.notify_all();
 
@@ -667,6 +673,7 @@ keep_going:
 			piece_hash = e.ph ? e.ph->final_hash() : sha1_hash{};
 			notify_hashed = bool(e.flags & cached_piece_entry::notify_hashed_flag);
 		});
+	queue_held_buffers(view, piece_iter);
 	if (notify_hashed)
 		m_flushing_cv.notify_all();
 
@@ -795,6 +802,7 @@ Iter disk_cache::flush_piece_impl(View& view,
 	// now that we hold the mutex again, we can update the entries for
 	// all the blocks that were flushed
 	std::uint16_t jobs = 0;
+	bool held_buffers = false;
 
 	// note that i is not the block index in the piece. the "blocks" span may
 	// be a subspan of the whole piece. When comparing against the
@@ -823,6 +831,7 @@ Iter disk_cache::flush_piece_impl(View& view,
 		if (needed_by_hasher)
 		{
 			blk.write_state = std::move(ref);
+			held_buffers = true;
 		}
 		else
 		{
@@ -851,10 +860,13 @@ Iter disk_cache::flush_piece_impl(View& view,
 	// moved when modified.
 	auto next_iter = std::next(piece_iter);
 	bool const force_flush = compute_force_flush(*piece_iter);
-	view.modify(piece_iter, [jobs, force_flush](cached_piece_entry& e) {
+	view.modify(piece_iter, [jobs, force_flush, held_buffers](cached_piece_entry& e) {
 		span<cached_block_entry const> const all_blocks = e.get_blocks();
 		e.flushed_cursor = compute_flushed_cursor(all_blocks);
-		if (force_flush) e.flags |= cached_piece_entry::force_flush_flag;
+		if (force_flush)
+			e.flags |= cached_piece_entry::force_flush_flag;
+		if (held_buffers)
+			e.flags |= cached_piece_entry::held_buffers_flag;
 		TORRENT_ASSERT(e.num_jobs >= jobs);
 		e.num_jobs -= jobs;
 	});
@@ -870,6 +882,18 @@ int disk_cache::drop_v2_queue_entries(piece_location const loc)
 {
 	return int(std::erase_if(
 		m_v2_hash_queue, [&](v2_hash_queue_entry const& e) { return e.piece == loc; }));
+}
+
+void disk_cache::unqueue_held_buffers(cached_piece_entry const& cpe)
+{
+	if (!(cpe.flags & cached_piece_entry::held_buffers_queued_flag))
+		return;
+	auto const it = std::find(m_held_buffer_pieces.begin(), m_held_buffer_pieces.end(), cpe.piece);
+	TORRENT_ASSERT(it != m_held_buffer_pieces.end());
+	if (it == m_held_buffer_pieces.end())
+		return;
+	*it = m_held_buffer_pieces.back();
+	m_held_buffer_pieces.pop_back();
 }
 
 void disk_cache::free_piece(cached_piece_entry const& cpe)
@@ -897,6 +921,7 @@ void disk_cache::free_piece(cached_piece_entry const& cpe)
 	// dispose the drain will look up the piece, find it gone, and drop the
 	// buffer naturally.
 	drop_v2_queue_entries(cpe.piece);
+	unqueue_held_buffers(cpe);
 
 	bulk_free_buffer to_free(*m_allocator);
 	bool const is_v1 = bool(cpe.flags & cached_piece_entry::v1_hashes_flag);
@@ -1037,8 +1062,12 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 	// inserting more writes (back-pressure observers waiting for
 	// on_disk()) the cache can never drop below the low watermark and
 	// the back-pressure observer is never notified.
-	auto& view3 = m_pieces.template get<0>();
-	for (auto piece_iter = view3.begin(); piece_iter != view3.end();)
+	// Only pieces in m_held_buffer_pieces can have such buffers.
+	auto& view3 = m_pieces.template get<3>();
+	// entries [0, deferred) are pieces another thread is flushing. They stay
+	// queued for a later call
+	std::size_t deferred = 0;
+	while (m_held_buffer_pieces.size() > deferred)
 	{
 		// safety net pass: exit only on the actual level. See the comment
 		// in the cheap pass above for why we don't subtract the concurrent
@@ -1046,13 +1075,28 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		if (buffer_level() <= target_blocks)
 			return;
 
-		// skip pieces a hasher or another flush is currently using
-		if (piece_iter->flags
-			& (cached_piece_entry::flushing_flag | cached_piece_entry::hashing_flag))
+		auto const piece_iter = view3.find(m_held_buffer_pieces.back());
+		TORRENT_ASSERT(piece_iter != view3.end());
+		TORRENT_ASSERT(piece_iter->flags & cached_piece_entry::held_buffers_queued_flag);
+
+		if (piece_iter->flags & cached_piece_entry::flushing_flag)
 		{
-			++piece_iter;
+			std::swap(m_held_buffer_pieces.back(), m_held_buffer_pieces[deferred]);
+			++deferred;
 			continue;
 		}
+		m_held_buffer_pieces.pop_back();
+
+		// the hasher may hold pointers to these buffers again. It will
+		// re-queue the piece when it releases it
+		bool const hashing = bool(piece_iter->flags & cached_piece_entry::hashing_flag);
+		view3.modify(piece_iter, [hashing](cached_piece_entry& e) {
+			e.flags &= ~cached_piece_entry::held_buffers_queued_flag;
+			if (hashing)
+				e.flags |= cached_piece_entry::held_buffers_flag;
+		});
+		if (hashing)
+			continue;
 
 		TORRENT_ASSERT(m_allocator);
 		bulk_free_buffer to_free(*m_allocator);
@@ -1072,7 +1116,6 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 				--m_num_unhashed;
 			}
 		}
-		++piece_iter;
 	}
 
 	// we may still need to flush blocks at this point, even though we
@@ -1304,6 +1347,22 @@ void disk_cache::check_invariant() const
 
 	int total_v2_pending = 0;
 
+	TORRENT_ASSERT(m_held_buffer_pieces.capacity() >= m_pieces.size());
+	{
+		auto const& view3 = m_pieces.template get<3>();
+		std::set<piece_location> held;
+		for (auto const& loc : m_held_buffer_pieces)
+		{
+			bool const unique = held.insert(loc).second;
+			TORRENT_ASSERT(unique);
+			TORRENT_UNUSED(unique);
+			auto const it = view3.find(loc);
+			TORRENT_ASSERT(it != view3.end());
+			TORRENT_ASSERT(it->flags & cached_piece_entry::held_buffers_queued_flag);
+		}
+	}
+	int num_queued_held = 0;
+
 	auto& view = m_pieces.template get<2>();
 	for (auto const& piece_entry : view)
 	{
@@ -1329,6 +1388,14 @@ void disk_cache::check_invariant() const
 		}
 		total_v2_pending += int(piece_entry.v2_pending);
 
+		if (piece_entry.flags & cached_piece_entry::held_buffers_flag)
+			TORRENT_ASSERT(piece_entry.flags & cached_piece_entry::hashing_flag);
+		if (piece_entry.flags & cached_piece_entry::held_buffers_queued_flag)
+			++num_queued_held;
+		bool const may_hold = bool(piece_entry.flags
+			& (cached_piece_entry::held_buffers_flag
+				| cached_piece_entry::held_buffers_queued_flag));
+
 		int idx = 0;
 		for (auto& be : blocks)
 		{
@@ -1341,7 +1408,11 @@ void disk_cache::check_invariant() const
 				// in cache.
 				if (bool(wj.buf)) ++dirty_blocks;
 			}
-			if (be.has_buf()) ++flushed_blocks;
+			if (be.has_buf())
+			{
+				++flushed_blocks;
+				TORRENT_ASSERT(may_hold);
+			}
 
 			if (!(piece_entry.flags & cached_piece_entry::flushing_flag))
 			{
@@ -1381,6 +1452,7 @@ void disk_cache::check_invariant() const
 	TORRENT_ASSERT(dirty_blocks <= m_blocks);
 	TORRENT_ASSERT(dirty_blocks + flushed_blocks == m_blocks);
 	TORRENT_ASSERT(unhashed_blocks == m_num_unhashed);
+	TORRENT_ASSERT(num_queued_held == int(m_held_buffer_pieces.size()));
 
 	// Sum of v2_pending across cpes equals (queue size) + (in-flight drain
 	// batches' size). Without drain activity Σ v2_pending == queue size;
@@ -1448,9 +1520,10 @@ void disk_cache::clear_piece_impl(cached_piece_entry& cpe, jobqueue_t& aborted)
 		if (cbe.is_flushed())
 			cbe.write_state = std::monostate{};
 	}
+	unqueue_held_buffers(cpe);
 	cpe.flags &= ~(cached_piece_entry::force_flush_flag
-		| cached_piece_entry::piece_hash_returned_flag
-		| cached_piece_entry::needs_hasher_kick_flag);
+		| cached_piece_entry::piece_hash_returned_flag | cached_piece_entry::needs_hasher_kick_flag
+		| cached_piece_entry::held_buffers_queued_flag);
 	cpe.hasher_cursor = 0;
 	cpe.flushed_cursor = 0;
 	TORRENT_ASSERT(cpe.num_jobs >= jobs);

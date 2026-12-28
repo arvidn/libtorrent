@@ -7713,9 +7713,19 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 			aux::vector<aux::vector<char>, file_index_t> v2_hashes;
 			std::vector<sha256_hash> scratch_space;
 			hasher256 scratch_hasher;
-			for (auto const& tree : m_merkle_trees)
+			file_storage const& fs = m_torrent_file->layout();
+			for (file_index_t const f : m_merkle_trees.range())
 			{
-				auto const& layer = tree.get_piece_layer(scratch_space, scratch_hasher);
+				auto const& layer =
+					m_merkle_trees[f].get_piece_layer(scratch_space, scratch_hasher);
+				// a tree with only its root (e.g. of a magnet download that has
+				// not received any hashes yet) has no piece layer at all
+				if (!fs.pad_file_at(f) && fs.file_size(f) > fs.piece_length()
+					&& int(layer.size()) != fs.file_num_pieces(f))
+				{
+					ret.reset();
+					return ret;
+				}
 				std::vector<char> out_layer;
 				out_layer.reserve(layer.size() * sha256_hash::size());
 				for (auto const& h : layer)
