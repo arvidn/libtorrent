@@ -3221,11 +3221,16 @@ retry:
 
 		TORRENT_ASSERT(is_single_thread());
 		std::shared_ptr<tcp::acceptor> listener = listen_socket.lock();
-		if (!listener) return;
+		if (!listener || m_abort || !listener->is_open())
+			return;
 
-		if (e == boost::asio::error::operation_aborted) return;
-
-		if (m_abort) return;
+		// The accept may have been canceled without closing the listener.
+		// reopen_listen_sockets() only starts accepts on new listeners.
+		if (e == boost::asio::error::operation_aborted)
+		{
+			async_accept(listener, ssl);
+			return;
+		}
 
 		error_code ec;
 		if (e)
