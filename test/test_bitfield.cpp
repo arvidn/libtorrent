@@ -361,6 +361,24 @@ TORRENT_TEST(find_last_clear_misc)
 	TEST_EQUAL(test4.find_last_clear(), 91);
 }
 
+TORRENT_TEST(find_last_clear_exhaustive)
+{
+	// cover every bit position of every word count, including the bits in the
+	// last, partially used word and sizes that are a whole number of words
+	for (int size = 1; size < 130; ++size)
+	{
+		bitfield all(size, true);
+		TEST_EQUAL(all.find_last_clear(), -1);
+
+		for (int i = 0; i < size; ++i)
+		{
+			bitfield test(size, true);
+			test.clear_bit(i);
+			TEST_EQUAL(test.find_last_clear(), i);
+		}
+	}
+}
+
 TORRENT_TEST(not_initialized)
 {
 	// check a not initialized empty bitfield

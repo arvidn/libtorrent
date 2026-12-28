@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* fix bitfield::find_last_clear() returning indices outside the bitfield
 	* preserve exponential backoff when reconnecting to the i2p SAM bridge
 	* fix i2p peers connecting to each other at the same time losing both connections
 	* ignore UPnP devices whose control URL holds un-encoded control characters

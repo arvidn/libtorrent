@@ -211,12 +211,26 @@ namespace libtorrent {
 		int const num = num_words();
 		if (num == 0) return - 1;
 		int const size = this->size();
-		std::uint32_t const mask = 0xffffffff << (32 - (size & 31));
-		std::uint32_t const last = m_buf[num] ^ aux::host_to_network(mask);
-		int const ext = aux::count_trailing_ones(~last) - (31 - (size % 32));
-		return last != 0
-			? (num - 1) * 32 + ext
-			: size - (aux::count_trailing_ones({&m_buf[1], num - 1}) + ext);
+
+		// the bits past the end of the last word are always cleared, and would
+		// be found before any real clear bit. set them in a copy of that word,
+		// which also keeps the shift below defined when the size is a whole
+		// number of words
+		int const pad_bits = num * 32 - size;
+		std::uint32_t const last = pad_bits == 0
+			? m_buf[num]
+			: (m_buf[num] | aux::host_to_network(0xffffffff >> (32 - pad_bits)));
+
+		// count_trailing_ones() counts from the end of the bit sequence, so the
+		// bit it stops on is the last clear one
+		int const last_ones = aux::count_trailing_ones({&last, 1});
+		if (last_ones < 32)
+			return num * 32 - 1 - last_ones;
+
+		int const ones = aux::count_trailing_ones({&m_buf[1], num - 1});
+		if (ones == (num - 1) * 32)
+			return -1;
+		return (num - 1) * 32 - 1 - ones;
 	}
 
 	static_assert(std::is_nothrow_move_constructible<bitfield>::value
