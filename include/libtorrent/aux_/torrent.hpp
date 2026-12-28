@@ -936,6 +936,13 @@ namespace libtorrent::aux {
 		void scrape_tracker_impl(aux::announce_entry& ae, bool user_triggered);
 		void announce_with_tracker(event_t = event_t::none, bool high_priority = false);
 		void announce_tracker_now(aux::announce_entry& ae, event_t e, bool high_priority);
+
+		// sends the event=stopped that was deferred until the in-flight
+		// request to this endpoint/info-hash completed
+		void send_deferred_stop(aux::announce_entry const& ae,
+			aux::announce_endpoint& aep,
+			protocol_version v,
+			time_point32 now);
 		void refresh_tracker_endpoints();
 		aux::announce_flags_t tracker_announce_flags(event_t e) const;
 

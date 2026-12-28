@@ -225,9 +225,7 @@ namespace aux {
 
 	void announce_infohash::reset()
 	{
-		// Cancelling a deferred stop leaves us registered with the tracker.
-		if (!stop_pending)
-			start_sent = false;
+		start_sent = false;
 		stop_pending = false;
 		next_announce = time_point32::min();
 		min_announce = time_point32::min();

@@ -96,7 +96,8 @@ namespace aux {
 		// start announcing again, cancelling any stop not yet sent
 		void reset();
 
-		// after a reply or error, make a deferred stop due immediately
+		// after a reply or error, returns whether the deferred stop should be
+		// sent now
 		bool take_pending_stop();
 
 		// updates the failure counter and time-outs for re-trying.
