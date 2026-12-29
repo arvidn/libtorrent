@@ -251,6 +251,12 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	// flag is set, avoiding the cost of signalling.
 	static constexpr cached_piece_flags notify_flushed_flag = 7_bit;
 
+	// set when an unhashed block of a v1 piece has been evicted. The hasher
+	// can't advance past it, so the piece will need read-back regardless.
+	// Evicting more of its blocks is preferred over damaging another piece,
+	// to keep the read-back contiguous and confined to fewer pieces
+	static constexpr cached_piece_flags damaged_flag = 8_bit;
+
 	// flags are protected by the main disk cache mutex and may only be
 	// accessed while holding it
 	cached_piece_flags flags{};
@@ -270,6 +276,23 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	bool needs_hasher_kick() const
 	{
 		return bool(flags & needs_hasher_kick_flag);
+	}
+
+	// the order the expensive flush pass visits pieces in. v2-only pieces
+	// never cause read-back and damaged pieces need it already. Pieces with a
+	// hasher kick pending are about to become cheap to flush, and flushing
+	// pieces being hashed frees no memory
+	int flush_order() const
+	{
+		if (!(flags & v1_hashes_flag))
+			return 0;
+		if (flags & hashing_flag)
+			return 4;
+		if (flags & damaged_flag)
+			return 1;
+		if (flags & needs_hasher_kick_flag)
+			return 3;
+		return 2;
 	}
 };
 
@@ -313,24 +336,32 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 {
 	disk_cache(io_context& ios);
 
-	using piece_container = mi::multi_index_container<
-		cached_piece_entry,
+	using piece_container = mi::multi_index_container<cached_piece_entry,
 		mi::indexed_by<
-		// look up ranges of pieces by (torrent, piece-index)
-		mi::ordered_unique<mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
-		// ordered by the number of contiguous blocks we can flush without
-		// read-back. large numbers are ordered first
-		mi::ordered_non_unique<mi::const_mem_fun<cached_piece_entry, int, &cached_piece_entry::cheap_to_flush>, std::greater<void>>,
-		// ordered by whether the piece is ready to be flushed or not
-		// true is ordered before false
-		mi::ordered_non_unique<mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::need_force_flush>, std::greater<void>>,
-		// hash-table lookup of individual pieces. faster than index 0
-		mi::hashed_unique<mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
-		// ordered by whether the piece needs its hasher kicked.
-		// true is ordered before false, so pieces needing a kick come first.
-		mi::ordered_non_unique<mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::needs_hasher_kick>, std::greater<void>>
-		>
-	>;
+			// look up ranges of pieces by (torrent, piece-index)
+			mi::ordered_unique<
+				mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
+			// ordered by the number of contiguous blocks we can flush without
+			// read-back. large numbers are ordered first
+			mi::ordered_non_unique<
+				mi::const_mem_fun<cached_piece_entry, int, &cached_piece_entry::cheap_to_flush>,
+				std::greater<void>>,
+			// ordered by whether the piece is ready to be flushed or not
+			// true is ordered before false
+			mi::ordered_non_unique<
+				mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::need_force_flush>,
+				std::greater<void>>,
+			// hash-table lookup of individual pieces. faster than index 0
+			mi::hashed_unique<
+				mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
+			// ordered by whether the piece needs its hasher kicked.
+			// true is ordered before false, so pieces needing a kick come first.
+			mi::ordered_non_unique<
+				mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::needs_hasher_kick>,
+				std::greater<void>>,
+			// ordered by flush_order(), for the expensive flush pass
+			mi::ordered_non_unique<
+				mi::const_mem_fun<cached_piece_entry, int, &cached_piece_entry::flush_order>>>>;
 
 	template <typename Fun>
 	bool get(piece_location const loc, int const block_idx, Fun f) const

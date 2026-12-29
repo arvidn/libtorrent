@@ -795,6 +795,7 @@ Iter disk_cache::flush_piece_impl(View& view,
 	// now that we hold the mutex again, we can update the entries for
 	// all the blocks that were flushed
 	std::uint16_t jobs = 0;
+	bool damaged = false;
 
 	// note that i is not the block index in the piece. the "blocks" span may
 	// be a subspan of the whole piece. When comparing against the
@@ -836,6 +837,7 @@ Iter disk_cache::flush_piece_impl(View& view,
 			{
 				TORRENT_ASSERT(m_num_unhashed > 0);
 				--m_num_unhashed;
+				damaged = true;
 			}
 			if (cache_owned)
 			{
@@ -851,10 +853,13 @@ Iter disk_cache::flush_piece_impl(View& view,
 	// moved when modified.
 	auto next_iter = std::next(piece_iter);
 	bool const force_flush = compute_force_flush(*piece_iter);
-	view.modify(piece_iter, [jobs, force_flush](cached_piece_entry& e) {
+	view.modify(piece_iter, [jobs, force_flush, damaged](cached_piece_entry& e) {
 		span<cached_block_entry const> const all_blocks = e.get_blocks();
 		e.flushed_cursor = compute_flushed_cursor(all_blocks);
-		if (force_flush) e.flags |= cached_piece_entry::force_flush_flag;
+		if (force_flush)
+			e.flags |= cached_piece_entry::force_flush_flag;
+		if (damaged)
+			e.flags |= cached_piece_entry::damaged_flag;
 		TORRENT_ASSERT(e.num_jobs >= jobs);
 		e.num_jobs -= jobs;
 	});
@@ -1066,6 +1071,7 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		int const hasher_cursor = piece_iter->hasher_cursor;
 		bool const is_v1 = bool(piece_iter->flags & cached_piece_entry::v1_hashes_flag);
 		span<cached_block_entry> const blocks = piece_iter->get_blocks();
+		bool damaged = false;
 		for (int i = 0; i < int(blocks.size()); ++i)
 		{
 			auto& blk = blocks[i];
@@ -1077,14 +1083,23 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 			{
 				TORRENT_ASSERT(m_num_unhashed > 0);
 				--m_num_unhashed;
+				damaged = true;
 			}
+		}
+		if (damaged)
+		{
+			view3.modify(piece_iter,
+				[](cached_piece_entry& e) { e.flags |= cached_piece_entry::damaged_flag; });
 		}
 		++piece_iter;
 	}
 
 	// we may still need to flush blocks at this point, even though we
 	// would require read-back later to compute the piece hash
-	auto& view4 = m_pieces.template get<0>();
+	//
+	// pieces that won't need read-back, or already need it, are visited
+	// first. See cached_piece_entry::flush_order()
+	auto& view4 = m_pieces.template get<5>();
 	for (auto piece_iter = view4.begin(); piece_iter != view4.end();)
 	{
 		// safety-net pass: exit only on the actual level. See the comment
@@ -1455,9 +1470,9 @@ void disk_cache::clear_piece_impl(cached_piece_entry& cpe, jobqueue_t& aborted)
 		if (cbe.is_flushed())
 			cbe.write_state = std::monostate{};
 	}
-	cpe.flags &= ~(cached_piece_entry::force_flush_flag
-		| cached_piece_entry::piece_hash_returned_flag
-		| cached_piece_entry::needs_hasher_kick_flag);
+	cpe.flags &=
+		~(cached_piece_entry::force_flush_flag | cached_piece_entry::piece_hash_returned_flag
+			| cached_piece_entry::needs_hasher_kick_flag | cached_piece_entry::damaged_flag);
 	cpe.hasher_cursor = 0;
 	cpe.flushed_cursor = 0;
 	TORRENT_ASSERT(cpe.num_jobs >= jobs);
