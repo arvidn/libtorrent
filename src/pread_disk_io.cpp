@@ -950,7 +950,8 @@ void pread_disk_io::kick_write_hashers()
 	auto const on_clear = [&](jobqueue_t aborted, aux::disk_job* clear) {
 		clear_piece_jobs(std::move(aborted), clear, completed);
 	};
-	m_cache.kick_pending_hashers(completed, retry, on_clear);
+	if (m_cache.kick_pending_hashers(completed, retry, on_clear))
+		m_generic_threads.interrupt();
 	m_cache.drain_v2_hash_queue(
 		[](std::shared_ptr<aux::pread_storage> const& st,
 			piece_index_t const p,
@@ -1088,6 +1089,12 @@ void pread_disk_io::async_hash(storage_index_t const storage
 		add_completed_jobs(std::move(jobs));
 		return;
 	}
+
+	// try_hash_piece() marked the piece to be flushed if it has no v1 hash to
+	// compute. Pieces are cached without a v1 hash in the same cases
+	// insert_write() picks
+	if (!j->storage->v1() || j->storage->disable_hash_checks())
+		m_generic_threads.interrupt();
 
 	// In this case the job has been queued on the piece, and will be posted
 	// once the hashing completes
@@ -2394,11 +2401,14 @@ void pread_disk_io::add_completed_jobs_impl(
 	// single captured pointer.
 	struct repost_state
 	{
+		explicit repost_state(pread_disk_io* const s)
+			: self(s)
+		{}
 		pread_disk_io* self;
 		jobqueue_t to_pool;
 		jobqueue_t cache_hits;
-		bool need_kick;
-	} ctx{this, {}, {}, false};
+		bool need_kick = false;
+	} ctx{this};
 
 	// set when a completed fence re-raised a stacked fence and its storage was
 	// queued in m_fence_flush in the loop below; after the loop we drain it (or
@@ -2470,7 +2480,8 @@ void pread_disk_io::add_completed_jobs_impl(
 
 	// wake the hasher for the blocks the repost callback inserted (drains the v2
 	// queue inline when there are no hash threads).
-	if (ctx.need_kick) kick_write_hashers();
+	if (ctx.need_kick)
+		kick_write_hashers();
 
 	// every reposted write is in the cache now; flush if over the watermark.
 	if (may_flush)

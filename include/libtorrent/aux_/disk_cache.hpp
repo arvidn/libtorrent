@@ -213,7 +213,7 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 
 	// this is set when the piece has been populated with all blocks;
 	// it will make it prioritized for flushing to disk.
-	// it will be cleared once all blocks have been flushed.
+	// it stays set until the piece is cleared or evicted.
 	static constexpr cached_piece_flags force_flush_flag = 0_bit;
 
 	// when set, there is a thread currently hashing blocks and updating the
@@ -636,8 +636,8 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 	};
 
 	// Transfer a buffer already accounted for by account_pending_write() into
-	// the cache. The return value indicates whether the piece needs its hasher
-	// kicked.
+	// the cache. The caller is expected to act on need_hasher_kick in the
+	// returned flags.
 	insert_result_flags insert(piece_location loc,
 		int block_idx,
 		bool force_flush,
@@ -655,13 +655,17 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 
 	void set_max_size(int max_size);
 
-	enum hash_result: std::uint8_t
+	enum hash_result : std::uint8_t
 	{
 		job_completed,
 		job_queued,
 		post_job,
 	};
 
+	// A piece with no v1 hash to compute (v2-only, or hash checks disabled) is
+	// also given force_flush_flag. This isn't reported back; the caller is
+	// expected to wake a flushing thread for such storages, nothing else will
+	// until the hash job completes.
 	hash_result try_hash_piece(piece_location loc, disk_job* hash_job);
 
 	// Hangs hash_job on the piece if there are pending v2 hash queue

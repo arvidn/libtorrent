@@ -660,6 +660,83 @@ void test_kick_hasher_keep_going_fills_hole(test_mode_t const mode)
 }
 }
 
+namespace {
+
+// a v2-only piece is written as soon as its hash job arrives, while its
+// blocks are still being hashed
+void v2_flush_before_hash_completes()
+{
+	lt::io_context ios;
+	lt::counters cnt;
+	lt::settings_pack sett = lt::default_settings();
+	sett.set_int(lt::settings_pack::aio_threads, 1);
+	sett.set_int(lt::settings_pack::hashing_threads, 1);
+	std::unique_ptr<lt::disk_interface> const disk_thread =
+		lt::pread_disk_io_constructor(ios, sett, cnt);
+	// ~pread_disk_io asserts that abort() has been called
+	auto const abort_guard = lt::aux::scope_end([&] { disk_thread->abort(true); });
+
+	int const piece_size = 2 * lt::default_block_size;
+	lt::file_storage fs;
+	fs.set_piece_length(piece_size);
+	fs.add_file("test-v2-flush/file", piece_size, {});
+	fs.set_num_pieces(1);
+	lt::aux::vector<lt::download_priority_t, lt::file_index_t> priorities;
+	lt::renamed_files rf;
+	lt::storage_params const params{
+		fs,
+		rf,
+		"test_v2_flush_before_hash_completes",
+		{},
+		lt::storage_mode_t::storage_mode_sparse,
+		priorities,
+		lt::sha1_hash{},
+		false, // v1
+		true, // v2
+	};
+	lt::storage_holder const storage = disk_thread->new_torrent(params, std::shared_ptr<void>());
+
+	std::vector<char> const buffer = generate_piece(lt::piece_index_t{0}, piece_size);
+	int writes_done = 0;
+	int writes_done_at_hash = -1;
+	for (int const block : {0, 1})
+	{
+		lt::peer_request const req{
+			lt::piece_index_t{0}, block * lt::default_block_size, lt::default_block_size};
+		disk_thread->async_write(
+			storage, req, buffer.data() + req.start, {}, [&](lt::storage_error const& ec) {
+				TEST_CHECK(!ec);
+				++writes_done;
+			});
+	}
+	std::vector<lt::sha256_hash> block_hashes(2);
+	disk_thread->async_hash(storage,
+		lt::piece_index_t{0},
+		block_hashes,
+		{},
+		[&](lt::piece_index_t, lt::sha1_hash const&, lt::storage_error const& ec) {
+			TEST_CHECK(!ec);
+			writes_done_at_hash = writes_done;
+		});
+	disk_thread->submit_jobs();
+
+	auto const start_time = lt::aux::time_now();
+	while (writes_done_at_hash < 0)
+	{
+		ios.run_for(5ms);
+		if (lt::aux::time_now() - start_time > 30s)
+		{
+			TEST_ERROR("timeout");
+			break;
+		}
+	}
+	TEST_EQUAL(writes_done_at_hash, 2);
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(pread_disk_io_v2_flush_before_hash_completes) { v2_flush_before_hash_completes(); }
+
 TORRENT_TEST_DISK_IO(hash_job_retry) { hash_job_retry_test(disk_io, "test_hash_retry"); }
 
 TORRENT_TEST_DISK_IO(force_recheck_race_add_piece)
