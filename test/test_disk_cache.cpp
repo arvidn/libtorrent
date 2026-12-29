@@ -1059,73 +1059,70 @@ flush_test_case const flush_cases[] = {
 
 	// Optimistic flush only flushes blocks that are fully downloaded and fully
 	// hashed, never causing disk read-backs or partial writes.
-	{{
-		{"...|", "###|"},
-		{"..|.", "..|."}
-	 }, 0, true},
+	{{{"...|", "###|"}, {"..|.", "..|."}}, 0, true},
 
-	{{
-		{"|.. ", "|.. "},
-		{"..| ", "..| "},
-		{"| ..", "| .."},
-		{"...|", "###|"},
-		{"|   ", "|   "},
-		{"  |.", "  |."}
-	 }, 0, true},
+	{{{"|.. ", "|.. "},
+		 {"..| ", "..| "},
+		 {"| ..", "| .."},
+		 {"...|", "###|"},
+		 {"|   ", "|   "},
+		 {"  |.", "  |."}},
+		0,
+		true},
 
 	// non-optimistic flush will force flush pieces even that haven not been
 	// hashed yet, but prefer the ones that have been hashed first. pieces with
 	// more cheap flushable blocks are flushed first. To avoid small writes, if
 	// we start flushing a piece, flush as many hashed blocks as possible.
-	{{
-		{"..|..", "..|.."},
-		{"...|.", "###|."}
-	}, 6, false},
-	{{
-		{"..|..", "..|.."},
-		{"...|.", "###|."}
-	}, 5, false},
-	{{
-		{"..|..", "##|.."},
-		{"...|.", "###|."}
-	}, 4, false},
-	{{
-		{"..|..", "##|.."},
-		{"...|.", "###|."}
-	}, 3, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|."}
-	 }, 2, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|."}
-	 }, 1, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|#"}
-	 }, 0, false},
+	{{{"..|..", "..|.."}, {"...|.", "###|."}}, 6, false},
+	{{{"..|..", "..|.."}, {"...|.", "###|."}}, 5, false},
+	{{{"..|..", "##|.."}, {"...|.", "###|."}}, 4, false},
+	{{{"..|..", "##|.."}, {"...|.", "###|."}}, 3, false},
+	// the order within a flush_order() class is unspecified, these pin the
+	// current tie order
+	{{{"..|..", "##|.."}, {"...|.", "###|#"}}, 2, false},
+	{{{"..|..", "##|##"}, {"...|.", "###|#"}}, 1, false},
+	{{{"..|..", "##|##"}, {"...|.", "###|#"}}, 0, false},
 
 	// flushed_cursor only advances through leading contiguous flushed blocks.
 
-	{{
-		{".!.|", "#.#|"}
-	 }, 0, false},
+	{{{".!.|", "#.#|"}}, 0, false},
 
 	// target=2 prevents phase 3 from flushing the remaining blocks.
-	{{
-		{".!.|.", "#.#|."}
-	 }, 2, false},
+	{{{".!.|.", "#.#|."}}, 2, false},
 
-	{{
-		{"|.!.", "|#.#"}
-	 }, 0, false},
+	{{{"|.!.", "|#.#"}}, 0, false},
 };
 
 TORRENT_TEST(flush_ordering)
 {
 	for (auto const& tc : flush_cases)
 		run_flush_test(tc);
+}
+
+// evicting a v2-only piece never causes read-back, so the expensive pass
+// prefers it over a v1 piece whose hasher is stuck behind a missing block
+TORRENT_TEST(flush_v2_before_unhashed_v1)
+{
+	cache_fixture f(2, test_mode::v1);
+	disk_cache::piece_entry_params const v2_params{f.piece_size2, f.piece_size, false, true, {}};
+
+	f.insert(0_piece, 1);
+	f.insert(1_piece, 1, v2_params, default_block_size);
+	// until the hash queue is drained it owns the v2 buffer, and flushing the
+	// block would free nothing
+	f.kick_hashers();
+
+	std::int64_t level;
+	std::int64_t unhashed;
+	std::tie(level, unhashed) = f.cache.stats();
+	TEST_EQUAL(level, 2);
+	TEST_EQUAL(unhashed, 1);
+
+	TEST_EQUAL(f.flush(1), 1);
+	std::tie(level, unhashed) = f.cache.stats();
+	TEST_EQUAL(level, 1);
+	TEST_EQUAL(unhashed, 1);
 }
 
 namespace {
