@@ -210,10 +210,7 @@ namespace libtorrent {
 
 	// this function is never called by the library. it is only kept to preserve
 	// the ABI, it has been removed on master
-	int bitfield::find_last_clear() const noexcept
-	{
-		std::terminate();
-	}
+	int bitfield::find_last_clear() const noexcept { std::terminate(); }
 
 	static_assert(std::is_nothrow_move_constructible<bitfield>::value
 		, "should be nothrow move constructible");
