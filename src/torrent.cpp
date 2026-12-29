@@ -3853,13 +3853,14 @@ namespace {
 	{
 		if (m_connect_boost_counter == 0) return;
 
-		// this is the first tracker response for this torrent
-		// instead of waiting one second for session_impl::on_tick()
-		// to be called, connect to a few peers immediately
+		// we may just have learned about new peers. Instead of waiting for
+		// session_impl::on_tick() to be called, connect to a few of them
+		// immediately
 		int conns = std::min(int(m_connect_boost_counter)
 			, settings().get_int(settings_pack::connections_limit) - m_ses.num_connections());
 
-		if (conns == 0) return;
+		// incoming connections may exceed the limit, by connections_slack
+		if (conns <= 0) return;
 
 		// if we don't know of any peers
 		if (!m_peer_list) return;
@@ -3867,8 +3868,6 @@ namespace {
 		while (want_peers() && conns > 0)
 		{
 			TORRENT_ASSERT(m_connect_boost_counter > 0);
-			--conns;
-			--m_connect_boost_counter;
 			torrent_state st = get_peer_list_state();
 			torrent_peer* p = m_peer_list->connect_one_peer(m_ses.session_time(), &st);
 			peers_erased(st.erased);
@@ -3876,8 +3875,14 @@ namespace {
 			if (p == nullptr)
 			{
 				update_want_peers();
-				continue;
+				// everyone left may be waiting for min_reconnect_time. Keep the
+				// boost for the next peer we hear about, the tick will pick up the
+				// rest. Don't prioritize this torrent over others (below) when it
+				// may have no one to connect to
+				return;
 			}
+			--conns;
+			--m_connect_boost_counter;
 
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())
