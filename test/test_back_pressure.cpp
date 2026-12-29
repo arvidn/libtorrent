@@ -11,8 +11,11 @@ see LICENSE file.
 #include "libtorrent/aux_/back_pressure.hpp"
 #include "libtorrent/io_context.hpp"
 
+#include <thread>
+
 using namespace lt;
 using namespace lt::aux;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -59,6 +62,29 @@ TORRENT_TEST(back_pressure_at_and_above_max)
 	fixture f;
 	TEST_EQUAL(f.bp.has_back_pressure(100, nullptr), true);
 	TEST_EQUAL(f.bp.has_back_pressure(150, nullptr), true);
+}
+
+TORRENT_TEST(back_pressure_blocked_time)
+{
+	fixture f;
+	TEST_EQUAL(f.bp.blocked_time(), 0);
+
+	f.bp.has_back_pressure(100, nullptr);
+	std::this_thread::sleep_for(2ms);
+	// back-pressure already applied, the episode keeps its start time
+	f.bp.has_back_pressure(101, nullptr);
+	std::int64_t const ongoing = f.bp.blocked_time();
+	TEST_CHECK(ongoing >= 2000);
+
+	// resuming above the low watermark doesn't end the episode
+	f.bp.check_buffer_level(76);
+	TEST_CHECK(f.bp.blocked_time() >= ongoing);
+
+	f.bp.check_buffer_level(75);
+	std::int64_t const total = f.bp.blocked_time();
+	TEST_CHECK(total >= ongoing);
+	std::this_thread::sleep_for(2ms);
+	TEST_EQUAL(f.bp.blocked_time(), total);
 }
 
 TORRENT_TEST(no_flush_below_high_watermark)

@@ -731,7 +731,8 @@ Iter disk_cache::flush_piece_impl(View& view,
 	std::function<int(bitfield&, span<disk_job* const>)> const& f,
 	std::unique_lock<std::mutex>& l,
 	span<cached_block_entry> const blocks,
-	std::function<void(jobqueue_t, disk_job*)> clear_piece_fun)
+	std::function<void(jobqueue_t, disk_job*)> clear_piece_fun,
+	std::int64_t& written_blocks)
 {
 	TORRENT_ASSERT(l.owns_lock());
 	// when "blocks" covers the whole piece we can use the maintained per-piece
@@ -849,10 +850,14 @@ Iter disk_cache::flush_piece_impl(View& view,
 		++jobs;
 	}
 
+	written_blocks += jobs;
+
 	// Compute next_iter before the view.modify below as the element may be
 	// moved when modified.
 	auto next_iter = std::next(piece_iter);
 	bool const force_flush = compute_force_flush(*piece_iter);
+	if (damaged && !(piece_iter->flags & cached_piece_entry::damaged_flag))
+		++m_stats.damaged_pieces;
 	view.modify(piece_iter, [jobs, force_flush, damaged](cached_piece_entry& e) {
 		span<cached_block_entry const> const all_blocks = e.get_blocks();
 		e.flushed_cursor = compute_flushed_cursor(all_blocks);
@@ -981,8 +986,8 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		}
 		span<cached_block_entry> blocks = piece_iter->get_blocks();
 
-		auto const next_iter = flush_piece_impl(view, piece_iter, f, l
-			, blocks, clear_piece_fun);
+		auto const next_iter = flush_piece_impl(
+			view, piece_iter, f, l, blocks, clear_piece_fun, m_stats.complete_blocks);
 
 		if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece()
 			&& bool(piece_iter->flags & cached_piece_entry::piece_hash_returned_flag)
@@ -1035,8 +1040,8 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 			piece_iter->flushed_cursor
 			, num_eligible_blocks);
 
-		piece_iter = flush_piece_impl(view2, piece_iter, f, l
-			, blocks, clear_piece_fun);
+		piece_iter = flush_piece_impl(
+			view2, piece_iter, f, l, blocks, clear_piece_fun, m_stats.cheap_blocks);
 	}
 
 	// before doing any more disk I/O, drop buffers that were kept alive
@@ -1086,6 +1091,8 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 				damaged = true;
 			}
 		}
+		if (damaged && !(piece_iter->flags & cached_piece_entry::damaged_flag))
+			++m_stats.damaged_pieces;
 		if (damaged)
 		{
 			view3.modify(piece_iter,
@@ -1122,7 +1129,8 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 
 		span<cached_block_entry> const blocks = piece_iter->get_blocks();
 
-		piece_iter = flush_piece_impl(view4, piece_iter, f, l, blocks, clear_piece_fun);
+		piece_iter = flush_piece_impl(
+			view4, piece_iter, f, l, blocks, clear_piece_fun, m_stats.expensive_blocks);
 	}
 }
 
@@ -1208,7 +1216,8 @@ void disk_cache::flush_storage(std::function<int(bitfield&, span<disk_job* const
 		if (num_blocks == 0) continue;
 
 		span<cached_block_entry> const blocks = piece_iter->get_blocks();
-		flush_piece_impl(view, piece_iter, f, l, blocks, clear_piece_fun);
+		std::int64_t storage_blocks = 0;
+		flush_piece_impl(view, piece_iter, f, l, blocks, clear_piece_fun, storage_blocks);
 		TORRENT_ASSERT(l.owns_lock());
 		TORRENT_ASSERT(!(piece_iter->flags & cached_piece_entry::flushing_flag));
 	}
@@ -1287,11 +1296,15 @@ std::size_t disk_cache::size() const
 	return static_cast<std::size_t>(m_blocks) + m_v2_hash_queue.size();
 }
 
-std::tuple<std::int64_t, std::int64_t> disk_cache::stats() const
+disk_cache_stats disk_cache::stats() const
 {
 	std::unique_lock<std::mutex> l(m_mutex);
 	INVARIANT_CHECK;
-	return {std::int64_t(m_blocks) + std::int64_t(m_v2_hash_queue.size()), m_num_unhashed};
+	disk_cache_stats ret = m_stats;
+	ret.cached_blocks = std::int64_t(m_blocks) + std::int64_t(m_v2_hash_queue.size());
+	ret.unhashed_blocks = m_num_unhashed;
+	ret.back_pressure_time = m_back_pressure.blocked_time();
+	return ret;
 }
 
 #if TORRENT_USE_INVARIANT_CHECKS

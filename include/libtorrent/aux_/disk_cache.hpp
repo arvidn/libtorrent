@@ -332,6 +332,24 @@ struct v2_hash_queue_entry
 	disk_buffer_holder buf;
 };
 
+struct disk_cache_stats
+{
+	// gauges
+	std::int64_t cached_blocks = 0;
+	std::int64_t unhashed_blocks = 0;
+
+	// blocks written by each flush pass
+	std::int64_t complete_blocks = 0;
+	std::int64_t cheap_blocks = 0;
+	std::int64_t expensive_blocks = 0;
+
+	// v1 pieces that had an unhashed block evicted, and will need read-back
+	std::int64_t damaged_pieces = 0;
+
+	// microseconds
+	std::int64_t back_pressure_time = 0;
+};
+
 struct TORRENT_EXTRA_EXPORT disk_cache
 {
 	disk_cache(io_context& ios);
@@ -708,7 +726,7 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 	void remove_storage(storage_index_t storage, jobqueue_t& aborted);
 
 	std::size_t size() const;
-	std::tuple<std::int64_t, std::int64_t> stats() const;
+	disk_cache_stats stats() const;
 
 
 	std::optional<int> flush_request() const;
@@ -768,7 +786,8 @@ private:
 		std::function<int(bitfield&, span<disk_job* const>)> const& f,
 		std::unique_lock<std::mutex>& l,
 		span<cached_block_entry> const blocks,
-		std::function<void(jobqueue_t, disk_job*)> clear_piece_fun);
+		std::function<void(jobqueue_t, disk_job*)> clear_piece_fun,
+		std::int64_t& written_blocks);
 
 	// the number of buffers governed by m_back_pressure. Requires m_mutex.
 	int buffer_level() const
@@ -799,6 +818,10 @@ private:
 	// hasher_cursor <= block_idx. Pure-v2 pieces have no v1 hasher cursor
 	// concept and don't contribute to this counter.
 	int m_num_unhashed = 0;
+
+	// cumulative counters, protected by m_mutex. The gauges and back-pressure
+	// fields are filled in by stats()
+	disk_cache_stats m_stats;
 
 	// record disk_observers that we've signalled back-pressure to. Once the
 	// cache size drop below the low watermark, we'll signal them they can resume

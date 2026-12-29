@@ -1397,6 +1397,8 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 				total_microseconds(aux::steady_clock::now() - start_time);
 
 			m_stats_counters.inc_stats_counter(counters::num_read_back, blocks_read_from_disk);
+			if (blocks_read_from_disk > 0)
+				m_stats_counters.inc_stats_counter(counters::num_pieces_read_back);
 			m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks_read_from_disk);
 			m_stats_counters.inc_stats_counter(counters::num_read_ops, blocks_read_from_disk);
 			m_stats_counters.inc_stats_counter(counters::disk_hash_time, read_time);
@@ -1466,6 +1468,8 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 			std::int64_t const read_time =
 				total_microseconds(aux::steady_clock::now() - start_time);
 
+			// not a num_pieces_read_back, a piece without a cache entry is
+			// being checked rather than downloaded
 			m_stats_counters.inc_stats_counter(counters::num_read_back, blocks_to_read);
 			m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks_to_read);
 			m_stats_counters.inc_stats_counter(counters::num_read_ops, 1);
@@ -1669,9 +1673,14 @@ void pread_disk_io::update_stats_counters(counters& c) const
 
 	// gauges
 	c.set_value(counters::disk_blocks_in_use, m_buffer_pool.in_use());
-	auto const [cache_size, num_unhashed] = m_cache.stats();
-	c.set_value(counters::cached_blocks, cache_size);
-	c.set_value(counters::num_unhashed, num_unhashed);
+	aux::disk_cache_stats const cs = m_cache.stats();
+	c.set_value(counters::cached_blocks, cs.cached_blocks);
+	c.set_value(counters::num_unhashed, cs.unhashed_blocks);
+	c.set_value(counters::flush_complete_blocks, cs.complete_blocks);
+	c.set_value(counters::flush_cheap_blocks, cs.cheap_blocks);
+	c.set_value(counters::flush_expensive_blocks, cs.expensive_blocks);
+	c.set_value(counters::num_damaged_pieces, cs.damaged_pieces);
+	c.set_value(counters::back_pressure_time, cs.back_pressure_time);
 	auto const [hits, misses, stalls, races, num_files] = m_file_pool.stats_counters();
 	c.set_value(counters::file_pool_hits, hits);
 	c.set_value(counters::file_pool_misses, misses);

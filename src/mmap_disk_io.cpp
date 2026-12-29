@@ -1199,6 +1199,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		c.set_value(counters::file_pool_thread_stall, stalls);
 		c.set_value(counters::file_pool_race, races);
 		c.set_value(counters::file_pool_size, num_files);
+		c.set_value(counters::back_pressure_time, m_store_buffer.blocked_time());
 	}
 
 	status_t mmap_disk_io::do_job(aux::job::file_priority& a, aux::mmap_disk_job* j)
