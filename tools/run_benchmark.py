@@ -37,26 +37,35 @@ IO_BACKENDS = ["mmap", "pread", "posix"]
 # at once. Each selected mode is run through the full variant/backend matrix.
 MODES = ["download", "upload", "dual"]
 
-# fixed properties of the generated test torrents. connection_tester's
-# gen-torrent uses a 1 MiB piece size (the "-s" flag is the piece count, not
-# the piece size), and we always generate this many files per torrent.
-PIECE_SIZE_MIB = 1
+# connection_tester's gen-torrent default piece size, in KiB. Torrents with
+# this piece size keep the historical file names, so cached torrents and
+# payloads stay valid.
+DEFAULT_PIECE_SIZE_KIB = 1024
 NUM_FILES = 15
 
 if platform.system() == "Windows":
     exe = ".exe"
 
 
-def torrent_path(variant: str, num_pieces: int) -> Path:
-    return EXAMPLES_DIR / f"cpu_benchmark-{variant}-{num_pieces}p.torrent"
+def torrent_stem(variant: str, num_pieces: int, piece_size_kib: int) -> str:
+    stem = f"cpu_benchmark-{variant}-{num_pieces}p"
+    if piece_size_kib != DEFAULT_PIECE_SIZE_KIB:
+        stem += f"-{piece_size_kib}k"
+    return stem
 
 
-def reset_download(save_path: Path, variant: str, num_pieces: int) -> None:
+def torrent_path(variant: str, num_pieces: int, piece_size_kib: int) -> Path:
+    return EXAMPLES_DIR / f"{torrent_stem(variant, num_pieces, piece_size_kib)}.torrent"
+
+
+def reset_download(
+    save_path: Path, variant: str, num_pieces: int, piece_size_kib: int
+) -> None:
     rm_file_or_dir(Path(".ses_state"))
     rm_file_or_dir(save_path / ".resume")
     # the payload directory is named after the torrent file stem
     # (see generate_torrent() in connection_tester.cpp).
-    rm_file_or_dir(payload_dir(save_path, variant, num_pieces))
+    rm_file_or_dir(payload_dir(save_path, variant, num_pieces, piece_size_kib))
 
 
 def gen_data(torrent: Path, save_path: Path, *, with_resume: bool = False) -> None:
@@ -78,8 +87,10 @@ def gen_data(torrent: Path, save_path: Path, *, with_resume: bool = False) -> No
     subprocess.check_call(cmd)
 
 
-def payload_dir(save_path: Path, variant: str, num_pieces: int) -> Path:
-    return save_path / f"cpu_benchmark-{variant}-{num_pieces}p"
+def payload_dir(
+    save_path: Path, variant: str, num_pieces: int, piece_size_kib: int
+) -> Path:
+    return save_path / torrent_stem(variant, num_pieces, piece_size_kib)
 
 
 def drop_file_cache(path: Path) -> None:
@@ -437,6 +448,7 @@ def build_config_header(
     download_peers: int,
     upload_peers: int,
     num_pieces: int,
+    piece_size_kib: int,
     disk_cache_mib: int,
     aio_threads: int,
     hasher_threads: int,
@@ -450,7 +462,11 @@ def build_config_header(
         resolved = save_path.resolve()
     except OSError:
         resolved = save_path
-    total_mib = num_pieces * PIECE_SIZE_MIB
+    def format_kib(kib: int) -> str:
+        return f"{kib // 1024} MiB" if kib % 1024 == 0 else f"{kib} KiB"
+
+    total_size = format_kib(num_pieces * piece_size_kib)
+    piece_size = format_kib(piece_size_kib)
     lines = [
         "Benchmark configuration",
         "=======================",
@@ -458,8 +474,8 @@ def build_config_header(
         f":Filesystem: {fstype} ({resolved})",
         f":Download peers: {download_peers}",
         f":Upload peers: {upload_peers}",
-        f":Torrent size: {total_mib} MiB ({num_pieces} pieces x"
-        f" {PIECE_SIZE_MIB} MiB, {NUM_FILES} files)",
+        f":Torrent size: {total_size} ({num_pieces} pieces x"
+        f" {piece_size}, {NUM_FILES} files)",
         f":Disk cache: {disk_cache_mib} MiB (max_queued_disk_bytes)",
         f":AIO threads: {aio_threads} (aio_threads)",
         f":Hasher threads: {hasher_threads} (hashing_threads)",
@@ -796,8 +812,17 @@ def main() -> None:
         "--num-pieces",
         type=int,
         default=10000,
-        help="Number of pieces in the generated test torrent."
-        " Piece size is 1 MiB, so total size is num_pieces MiB.",
+        help="Number of pieces in the generated test torrent. Total size is"
+        " num_pieces x piece-size.",
+    )
+    p.add_argument(
+        "--piece-size",
+        type=int,
+        default=DEFAULT_PIECE_SIZE_KIB,
+        help="Piece size of the generated test torrent, in KiB. Must be a"
+        " power of two in [16, 131072]. Large pieces (e.g. 16384) stress the disk"
+        " cache: fewer pieces fit, so blocks get flushed before the piece is"
+        " hashed and have to be read back.",
     )
     p.add_argument(
         "--disk-cache-size",
@@ -823,6 +848,13 @@ def main() -> None:
     )
 
     args = p.parse_args()
+    # create_torrent rejects pieces larger than 128 MiB
+    if (
+        args.piece_size < 16
+        or args.piece_size > 128 * 1024
+        or (args.piece_size & (args.piece_size - 1)) != 0
+    ):
+        p.error("--piece-size must be a power of two in [16, 131072]")
 
     check_perf_environment()
     # evaluate both eagerly (not "or") so both warnings get printed before
@@ -850,7 +882,7 @@ def main() -> None:
     )
 
     for variant in args.variants:
-        torrent = torrent_path(variant, args.num_pieces)
+        torrent = torrent_path(variant, args.num_pieces, args.piece_size)
         # v2/hybrid torrents have a "<torrent>.merkle" sidecar holding the
         # precomputed per-file merkle trees; gen-torrent writes it alongside the
         # .torrent. The upload/dual tests load it instead of rehashing the whole
@@ -866,6 +898,8 @@ def main() -> None:
                     "gen-torrent",
                     "-s",  # num pieces
                     str(args.num_pieces),
+                    "-l",  # piece size (KiB)
+                    str(args.piece_size),
                     "-n",  # num files
                     str(NUM_FILES),
                     "-V",  # metadata version
@@ -881,14 +915,14 @@ def main() -> None:
 
     config_header = build_config_header(
         args.save_path, args.download_peers, args.upload_peers,
-        args.num_pieces, args.disk_cache_size, args.aio_threads,
+        args.num_pieces, args.piece_size, args.disk_cache_size, args.aio_threads,
         args.hasher_threads,
     )
     max_queued_disk_bytes = args.disk_cache_size * 1024 * 1024
 
     for variant in args.variants:
-        torrent = torrent_path(variant, args.num_pieces)
-        data_dir = payload_dir(args.save_path, variant, args.num_pieces)
+        torrent = torrent_path(variant, args.num_pieces, args.piece_size)
+        data_dir = payload_dir(args.save_path, variant, args.num_pieces, args.piece_size)
         # whether the canonical upload payload + resume data (from gen_data)
         # for this variant is currently intact on disk. The payload depends
         # only on the variant, not the io_backend, so once generated it is
@@ -907,7 +941,7 @@ def main() -> None:
                 continue
             for io_backend in args.io_backends:
                 if mode == "download":
-                    reset_download(args.save_path, variant, args.num_pieces)
+                    reset_download(args.save_path, variant, args.num_pieces, args.piece_size)
                     run_test(
                         f"download-{variant}-{io_backend}",
                         "upload",
@@ -927,7 +961,7 @@ def main() -> None:
                         io_backend=io_backend,
                     )
                 elif mode == "dual":
-                    reset_download(args.save_path, variant, args.num_pieces)
+                    reset_download(args.save_path, variant, args.num_pieces, args.piece_size)
                     run_test(
                         f"dual-{variant}-{io_backend}",
                         "dual",
@@ -961,7 +995,8 @@ def main() -> None:
                         rm_file_or_dir(Path(".ses_state"))
                     else:
                         reset_download(
-                            args.save_path, variant, args.num_pieces
+                            args.save_path, variant, args.num_pieces,
+                            args.piece_size,
                         )
                         gen_data(torrent, args.save_path, with_resume=True)
                         upload_payload_ready = True
