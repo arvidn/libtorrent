@@ -37,8 +37,13 @@ address normalize_address(address const& a)
 		return !ec;
 	}
 
-	bool is_global(address const& a)
+	bool is_global(address const& addr)
 	{
+		// the global unicast prefix check only matches the native v6 forms, so
+		// an IPv4-mapped address like ::ffff:14.14.251.63 would not be seen as
+		// global even though connecting to it reaches the public IPv4 address
+		// it embeds
+		address const a = normalize_address(addr);
 		if (a.is_v6())
 		{
 			// https://www.iana.org/assignments/ipv6-address-space/ipv6-address-space.xhtml
@@ -62,8 +67,9 @@ address normalize_address(address const& a)
 		return a.is_loopback() || a.is_unspecified();
 	}
 
-	bool is_link_local(address const& a)
+	bool is_link_local(address const& addr)
 	{
+		address const a = normalize_address(addr);
 		if (a.is_v6())
 		{
 			address_v6 const a6 = a.to_v6();
