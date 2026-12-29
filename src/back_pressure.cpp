@@ -8,6 +8,7 @@ see LICENSE file.
 */
 
 #include "libtorrent/aux_/back_pressure.hpp"
+#include "libtorrent/disk_interface.hpp" // for default_block_size
 #include <functional>
 #include <algorithm>
 #include <limits>
@@ -64,9 +65,17 @@ std::optional<int> back_pressure::should_flush(int const level) const
 
 void back_pressure::set_max_size(int const max_size)
 {
+	// the flush window only needs to fit a few large pieces. With a large
+	// cache, a window proportional to its size would evict more unhashed
+	// blocks per flush, and hold peers back longer, than necessary
+	std::int64_t const low_margin = 100 * 1024 * 1024 / default_block_size;
+	std::int64_t const high_margin = 50 * 1024 * 1024 / default_block_size;
+	std::int64_t const size = max_size;
 	m_max_size = max_size;
-	m_low_watermark = static_cast<int>(std::min(std::int64_t(max_size) / 4 * 3, std::int64_t(std::numeric_limits<int>::max() / 3)));
-	m_high_watermark = static_cast<int>(std::min(std::int64_t(max_size) / 8 * 7, std::int64_t(std::numeric_limits<int>::max() / 2)));
+	m_low_watermark = static_cast<int>(std::min(std::max(size / 4 * 3, size - low_margin),
+		std::int64_t(std::numeric_limits<int>::max() / 3)));
+	m_high_watermark = static_cast<int>(std::min(std::max(size / 8 * 7, size - high_margin),
+		std::int64_t(std::numeric_limits<int>::max() / 2)));
 }
 
 }
