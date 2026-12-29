@@ -160,6 +160,20 @@ TORRENT_TEST(observers_not_called_twice)
 	TEST_EQUAL(obs->called, 1);
 }
 
+TORRENT_TEST(large_cache_watermarks)
+{
+	io_context ios;
+	back_pressure bp{ios};
+	// 1 GiB of 16 kiB blocks. The watermarks are capped at 50 MiB (3200
+	// blocks) and 100 MiB (6400 blocks) below the max size
+	bp.set_max_size(65536);
+	TEST_CHECK(!bp.should_flush(62335));
+	auto const ret = bp.should_flush(62336);
+	TEST_CHECK(ret);
+	if (ret)
+		TEST_EQUAL(*ret, 59136);
+}
+
 TORRENT_TEST(flush_keeps_going_until_low_watermark)
 {
 	fixture f;
