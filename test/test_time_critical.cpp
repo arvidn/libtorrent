@@ -59,3 +59,20 @@ TORRENT_TEST(time_crititcal_zero_prio)
 	h.set_piece_deadline(0_piece, 0, lt::torrent_handle::alert_when_available);
 }
 
+TORRENT_TEST(time_critical_set_zero_prio)
+{
+	auto ti = generate_torrent();
+
+	lt::session ses(settings());
+
+	lt::add_torrent_params atp;
+	atp.ti = ti;
+	atp.save_path = ".";
+	auto h = ses.add_torrent(atp);
+
+	wait_for_downloading(ses, "");
+
+	h.set_piece_deadline(0_piece, 10000);
+	h.piece_priority(0_piece, lt::dont_download);
+	TEST_CHECK(h.piece_priority(0_piece) == lt::dont_download);
+}
