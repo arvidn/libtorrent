@@ -18,6 +18,7 @@ see LICENSE file.
 #include <algorithm>
 #include <vector>
 #include <array>
+#include <tuple>
 
 #include "libtorrent/storage_defs.hpp"
 #include "libtorrent/disk_interface.hpp" // for default_block_size
@@ -273,6 +274,14 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 		return bool(flags & force_flush_flag);
 	}
 
+	// pieces ready to be flushed are ordered first, then by piece index so
+	// contiguous pieces are flushed sequentially. The storage index is left
+	// out to avoid always favoring the same torrent
+	std::tuple<bool, piece_index_t> force_flush_order() const
+	{
+		return {!(flags & force_flush_flag), piece.piece};
+	}
+
 	bool needs_hasher_kick() const
 	{
 		return bool(flags & needs_hasher_kick_flag);
@@ -364,11 +373,10 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 			mi::ordered_non_unique<
 				mi::const_mem_fun<cached_piece_entry, int, &cached_piece_entry::cheap_to_flush>,
 				std::greater<void>>,
-			// ordered by whether the piece is ready to be flushed or not
-			// true is ordered before false
-			mi::ordered_non_unique<
-				mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::need_force_flush>,
-				std::greater<void>>,
+			// pieces ready to be flushed first, then by piece index
+			mi::ordered_non_unique<mi::const_mem_fun<cached_piece_entry,
+				std::tuple<bool, piece_index_t>,
+				&cached_piece_entry::force_flush_order>>,
 			// hash-table lookup of individual pieces. faster than index 0
 			mi::hashed_unique<
 				mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,

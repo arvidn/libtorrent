@@ -11,7 +11,7 @@ The disk cache (`src/disk_cache.cpp`, `include/libtorrent/aux_/disk_cache.hpp`) 
 
 **Data structures:**
 
-- `disk_cache` — the cache itself; holds a `boost::multi_index_container` of `cached_piece_entry` objects, protected by a single `std::mutex`. The container has five indices: by `piece_location` (ordered), by `cheap_to_flush()` (ordered descending), by `need_force_flush()` (ordered descending), by `piece_location` (hashed, for fast lookup), and by `needs_hasher_kick()` (ordered descending).
+- `disk_cache` — the cache itself; holds a `boost::multi_index_container` of `cached_piece_entry` objects, protected by a single `std::mutex`. The container has five indices: by `piece_location` (ordered), by `cheap_to_flush()` (ordered descending), by `force_flush_order()` (force-flush pieces first, then by piece index, so contiguous pieces are flushed in order without favoring one torrent), by `piece_location` (hashed, for fast lookup), and by `needs_hasher_kick()` (ordered descending).
 - `cached_piece_entry` — one entry per in-flight piece. Contains an array of `cached_block_entry` (one per block), an optional `piece_hasher` (`ph`, v1 only), an optional `block_hashes` array (`sha256_hash[]`, v2 only), and the cursors/flags described below.
 - `cached_block_entry::write_state` — `std::variant` with three mutually exclusive states:
   - `std::monostate` — no data present (the block has never been written, or its data has been fully released).
