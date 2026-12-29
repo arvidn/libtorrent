@@ -1912,10 +1912,15 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		// the verification function verifies the distinguished name
 		// of a peer certificate to make sure it matches the info-hash
-		// of the torrent, or that it's a "star-cert"
+		// of the torrent, or that it's a "star-cert". The context is shared
+		// with tracker requests, which may outlive the torrent
+		TORRENT_ASSERT(!weak_from_this().expired());
 		ctx->set_verify_callback(
-				std::bind(&torrent::verify_peer_cert, this, _1, _2)
-				, ec);
+			[weak_self = weak_from_this()](bool const preverified, ssl::verify_context& vctx) {
+				auto self = weak_self.lock();
+				return self && self->verify_peer_cert(preverified, vctx);
+			},
+			ec);
 		if (ec)
 		{
 			set_error(ec, torrent_status::error_file_ssl_ctx);
