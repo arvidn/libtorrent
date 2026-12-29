@@ -4206,6 +4206,10 @@ namespace {
 		if (m_abort) return;
 		if (m_deleted) return;
 
+		// handle_inconsistent_hashes() may have reset the picker while this
+		// piece was still being hashed
+		if (!has_picker()) return;
+
 		m_picker->completed_hash_job(piece);
 
 		boost::tribool passed = boost::indeterminate;
