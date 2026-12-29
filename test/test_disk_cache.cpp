@@ -1113,16 +1113,54 @@ TORRENT_TEST(flush_v2_before_unhashed_v1)
 	// block would free nothing
 	f.kick_hashers();
 
-	std::int64_t level;
-	std::int64_t unhashed;
-	std::tie(level, unhashed) = f.cache.stats();
-	TEST_EQUAL(level, 2);
-	TEST_EQUAL(unhashed, 1);
+	TEST_EQUAL(f.cache.stats().cached_blocks, 2);
+	TEST_EQUAL(f.cache.stats().unhashed_blocks, 1);
 
 	TEST_EQUAL(f.flush(1), 1);
-	std::tie(level, unhashed) = f.cache.stats();
-	TEST_EQUAL(level, 1);
-	TEST_EQUAL(unhashed, 1);
+	TEST_EQUAL(f.cache.stats().cached_blocks, 1);
+	TEST_EQUAL(f.cache.stats().unhashed_blocks, 1);
+	TEST_EQUAL(f.cache.stats().damaged_pieces, 0);
+}
+
+TORRENT_TEST(flush_counters)
+{
+	cache_fixture f(4, test_mode::v1);
+
+	// piece 0 is hashed up to the missing block 2, block 3 can't be hashed
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 1);
+	f.insert(0_piece, 3);
+	for (int i = 0; i < 4; ++i)
+		f.insert(1_piece, i);
+	f.kick_hashers();
+
+	TEST_EQUAL(f.flush(0, true), 4);
+	{
+		auto const s = f.cache.stats();
+		TEST_EQUAL(s.complete_blocks, 4);
+		TEST_EQUAL(s.cheap_blocks, 0);
+		TEST_EQUAL(s.cached_blocks, 3);
+		TEST_EQUAL(s.unhashed_blocks, 1);
+	}
+
+	TEST_EQUAL(f.flush(0), 3);
+	{
+		auto const s = f.cache.stats();
+		TEST_EQUAL(s.complete_blocks, 4);
+		TEST_EQUAL(s.cheap_blocks, 2);
+		TEST_EQUAL(s.expensive_blocks, 1);
+		TEST_EQUAL(s.damaged_pieces, 1);
+		TEST_EQUAL(s.cached_blocks, 0);
+		TEST_EQUAL(s.unhashed_blocks, 0);
+	}
+
+	// the hasher is stuck behind the evicted block 3, so block 2 is evicted
+	// unhashed too, but the piece needed read-back already
+	f.insert(0_piece, 2);
+	TEST_EQUAL(f.flush(0), 1);
+	auto const s = f.cache.stats();
+	TEST_EQUAL(s.expensive_blocks, 2);
+	TEST_EQUAL(s.damaged_pieces, 1);
 }
 
 namespace {

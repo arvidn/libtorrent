@@ -38,6 +38,7 @@ void back_pressure::check_buffer_level(int const level)
 	if (!m_exceeded_max_size || level > m_low_watermark) return;
 
 	m_exceeded_max_size = false;
+	m_blocked_time += total_microseconds(clock_type::now() - m_exceeded_since);
 
 	std::vector<std::weak_ptr<disk_observer>> cbs;
 	m_observers.swap(cbs);
@@ -48,11 +49,20 @@ bool back_pressure::has_back_pressure(int const level, std::shared_ptr<disk_obse
 {
 	if (level >= m_max_size)
 	{
+		if (!m_exceeded_max_size)
+			m_exceeded_since = clock_type::now();
 		m_exceeded_max_size = true;
 		if (o) m_observers.push_back(std::move(o));
 		return true;
 	}
 	return false;
+}
+
+std::int64_t back_pressure::blocked_time() const
+{
+	if (!m_exceeded_max_size)
+		return m_blocked_time;
+	return m_blocked_time + total_microseconds(clock_type::now() - m_exceeded_since);
 }
 
 std::optional<int> back_pressure::should_flush(int const level) const
