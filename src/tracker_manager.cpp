@@ -280,6 +280,21 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 	}
 
 #if TORRENT_USE_RTC
+	void tracker_manager::close_websocket_connections(bool const unbound)
+	{
+		TORRENT_ASSERT(is_single_thread());
+		// close() reports to the requesters synchronously, and a requester
+		// may close or add connections
+		std::vector<std::shared_ptr<aux::websocket_tracker_connection>> conns;
+		for (auto const& p : m_websocket_conns)
+		{
+			if (!unbound || !p.second->bind_address().is_unspecified())
+				conns.push_back(p.second);
+		}
+		for (auto const& c : conns)
+			c->close();
+	}
+
 	void tracker_manager::remove_request(aux::websocket_tracker_connection const* c)
 	{
 		TORRENT_ASSERT(is_single_thread());
@@ -427,7 +442,13 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 					if (m_abort && request.event != event_t::stopped)
 						return fail(errors::torrent_aborted);
 
-					auto it = m_websocket_conns.find(request.url);
+					// the listen socket was closed while generating offers.
+					// Connecting unbound could use an interface the user excluded
+					if (request.outgoing_socket != aux::listen_socket_handle{}
+						&& !request.outgoing_socket)
+						return fail(errors::invalid_listen_socket);
+
+					auto const it = m_websocket_conns.find(request.url);
 					if (it != m_websocket_conns.end() && it->second->is_started())
 					{
 						it->second->queue_request(std::move(request), c);

@@ -68,8 +68,9 @@ extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** /*argv*/)
 {
 	settings_pack pack;
 	configure_fuzz_session(pack);
-	// no TCP listen port -- connections arrive via WebRTC only
-	pack.set_str(settings_pack::listen_interfaces, "");
+	// connections arrive via WebRTC only, but WebRTC requires a listen
+	// socket
+	pack.set_str(settings_pack::listen_interfaces, "127.0.0.1:0");
 	// no STUN server; host-only ICE candidates suffice for local connections
 	pack.set_str(settings_pack::webtorrent_stun_server, "");
 	// short WebRTC connection timeout so failures clean up quickly

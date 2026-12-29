@@ -901,6 +901,9 @@ if (webtorrent)
     set(JUICE_INSTALL OFF CACHE BOOL "" FORCE)
     set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
     set(NO_TESTS ON CACHE BOOL "" FORCE)
+    # binding the ICE agent to the listen address, to honor
+    # listen_interfaces, is only supported by libjuice
+    set(USE_NICE OFF CACHE BOOL "" FORCE)
 
 	# third-party code, its warnings are not ours to fix
 	set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)

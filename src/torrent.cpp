@@ -3360,7 +3360,15 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			string_view const protocol = string_view(ae.url).substr(0, pos);
 			if (protocol == "ws" || protocol == "wss")
 			{
-				// WebSocket trackers will ignore the endpoint anyway
+				// a WebSocket tracker is announced to over a single connection,
+				// from the listen socket WebTorrent uses
+				auto const ls = aux::webtorrent_listen_socket(ses);
+				auto const end = ae.endpoints.begin() + int(valid_endpoints);
+				auto const it = std::find_if(ae.endpoints.begin(),
+					end,
+					[&](aux::announce_endpoint const& aep) { return aep.socket == ls; });
+				if (it != end)
+					std::swap(*it, ae.endpoints.front());
 				valid_endpoints = std::min(valid_endpoints, std::size_t(1));
 			}
 		}

@@ -21,6 +21,7 @@ see LICENSE file.
 #include "libtorrent/aux_/rtc_signaling.hpp"
 #include "libtorrent/aux_/rtc_stream.hpp"
 #include "libtorrent/aux_/session_interface.hpp"
+#include "libtorrent/aux_/ip_helpers.hpp"
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <rtc/rtc.hpp>
@@ -93,6 +94,33 @@ static rtc_log_appender appender;
 
 }
 
+listen_socket_handle webtorrent_listen_socket(session_interface const& ses)
+{
+	// explicit listen_interfaces IPs are only marked local by the "l"
+	// suffix, but loopback and link-local addresses never reach the internet
+	auto const local = [](listen_socket_handle const& s) {
+		address const addr = s.get_local_endpoint().address();
+		return s.is_local_network() || is_loopback(addr) || is_link_local(addr);
+	};
+
+	// RTC is disabled for SSL torrents
+	listen_socket_handle ret;
+	ses.for_each_listen_socket([&](listen_socket_handle const& s) {
+		if (s.is_ssl())
+			return;
+		if (!ret || (local(ret) && !local(s)))
+			ret = s;
+	});
+	return ret;
+}
+
+address webtorrent_bind_address(listen_socket_handle const& ls)
+{
+	if (!ls || ls.expanded_from_unspecified())
+		return {};
+	return ls.get_local_endpoint().address();
+}
+
 rtc_signaling::rtc_signaling(io_context& ioc, std::weak_ptr<torrent> t, rtc_stream_handler handler)
 	: m_io_context(ioc)
 	, m_torrent(std::move(t))
@@ -163,6 +191,11 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 		handler(boost::asio::error::operation_aborted, {});
 		return;
 	}
+	if (!webtorrent_listen_socket(t->session()))
+	{
+		handler(errc::make_error_code(errc::address_not_available), {});
+		return;
+	}
 	auto const batch = std::make_shared<offer_batch>(count, std::move(handler));
 	while (count--)
 	{
@@ -185,7 +218,23 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 
 		conn.batch = batch;
 
-		auto dc = conn.peer_connection->createDataChannel("webtorrent");
+		std::shared_ptr<rtc::DataChannel> dc;
+		try
+		{
+			// this starts ICE gathering, which throws if the bind address is
+			// no longer available
+			dc = conn.peer_connection->createDataChannel("webtorrent");
+		}
+		catch (std::exception const& e)
+		{
+			TORRENT_UNUSED(e);
+#ifndef TORRENT_DISABLE_LOGGING
+			debug_log("*** Failed to create RTC data channel: %s", e.what());
+#endif
+			m_connections.erase(offer_id);
+			batch->add(errc::make_error_code(errc::address_not_available), {});
+			continue;
+		}
 		dc->onOpen([weak_this = weak_from_this(), offer_id, weak_dc = make_weak_ptr(dc)]()
 		{
 			// Warning: this is called from another thread
@@ -227,6 +276,14 @@ void rtc_signaling::process_offer(rtc_offer const& offer)
 	{
 #ifndef TORRENT_DISABLE_LOGGING
 		debug_log("*** RTC signaling rejected offer: connection limit reached");
+#endif
+		return;
+	}
+
+	if (!webtorrent_listen_socket(t->session()))
+	{
+#ifndef TORRENT_DISABLE_LOGGING
+		debug_log("*** RTC signaling rejected offer: no listen socket");
 #endif
 		return;
 	}
@@ -328,6 +385,14 @@ rtc_signaling::connection& rtc_signaling::create_connection(
 	std::string stun_server = t.settings().get_str(settings_pack::webtorrent_stun_server);
 	if (!stun_server.empty())
 		config.iceServers.emplace_back(std::move(stun_server));
+
+	// an unbound ICE agent advertises, and sends STUN requests from, every
+	// interface, including the ones the user excluded from listen_interfaces.
+	// Connections are only created with a listen socket, otherwise losing
+	// the listen address (e.g. a VPN going down) would leave the agent unbound
+	address const bind_addr = webtorrent_bind_address(webtorrent_listen_socket(t.session()));
+	if (!bind_addr.is_unspecified())
+		config.bindAddress = bind_addr.to_string();
 
 	auto pc = std::make_shared<rtc::PeerConnection>(config);
 	pc->onStateChange([weak_this = weak_from_this(), weak_pc = make_weak_ptr(pc), offer_id, handler]

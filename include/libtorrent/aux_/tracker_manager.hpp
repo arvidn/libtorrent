@@ -148,6 +148,10 @@ namespace libtorrent::aux {
 #endif
 #if TORRENT_USE_RTC
 		std::vector<aux::rtc_offer> offers;
+
+		// a WebSocket tracker on the network of one of these is connected to
+		// from it rather than from outgoing_socket
+		std::vector<aux::listen_socket_handle> listen_sockets;
 #endif
 	};
 
@@ -369,6 +373,13 @@ namespace libtorrent::aux {
 				= std::weak_ptr<request_callback>()) = delete;
 		void abort_all_requests(bool all = false);
 		void stop();
+
+#if TORRENT_USE_RTC
+		// closes the WebSocket tracker connections that may be bound to a
+		// listen address that is gone, or that would now be bound. With
+		// unbound set, WebTorrent stays unbound and so do its connections
+		void close_websocket_connections(bool unbound);
+#endif
 
 		void remove_request(aux::http_tracker_connection const* c);
 		void remove_request(aux::udp_tracker_connection const* c);

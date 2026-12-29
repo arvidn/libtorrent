@@ -42,8 +42,14 @@ namespace libtorrent { namespace aux {
 		bool can_route(address const&) const;
 
 		std::string device() const;
+		address netmask() const;
 
 		bool is_ssl() const;
+		bool is_local_network() const;
+
+		// one of the sockets the session opens for each interface when
+		// listen_interfaces names an unspecified address
+		bool expanded_from_unspecified() const;
 
 		// compares via m_id, not m_sock, so identity survives after the
 		// listen_socket_t is destroyed and m_sock has expired.

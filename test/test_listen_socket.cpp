@@ -353,10 +353,8 @@ TORRENT_TEST(expand_unspecified)
 	};
 
 	aux::listen_socket_flags_t const global = aux::listen_socket_t::accept_incoming
-		| aux::listen_socket_t::was_expanded;
-	aux::listen_socket_flags_t const local = aux::listen_socket_t::accept_incoming
-		| aux::listen_socket_t::was_expanded
-		| aux::listen_socket_t::local_network;
+		| aux::listen_socket_t::was_expanded | aux::listen_socket_t::expanded_unspecified;
+	aux::listen_socket_flags_t const local = global | aux::listen_socket_t::local_network;
 
 	auto v4_nossl      = ep("0.0.0.0", 6881);
 	auto v4_ssl        = ep("0.0.0.0", 6882, tp::ssl);
@@ -417,8 +415,8 @@ TORRENT_TEST(expand_unspecified)
 
 using eps_t =  std::vector<aux::listen_endpoint_t>;
 
-auto const global = aux::listen_socket_t::accept_incoming
-	| aux::listen_socket_t::was_expanded;
+auto const global = aux::listen_socket_t::accept_incoming | aux::listen_socket_t::was_expanded
+	| aux::listen_socket_t::expanded_unspecified;
 auto const local = global | aux::listen_socket_t::local_network;
 
 TORRENT_TEST(expand_unspecified_no_default)

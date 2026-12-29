@@ -297,6 +297,24 @@ namespace aux {
 			// network as the IP address (based on the netmask associated with the
 			// IP, queried from the operating system).
 			//
+			// WebTorrent tracker and peer connections use a single one of the
+			// listen addresses, preferring the first one that may reach the
+			// internet, i.e. not loopback, link-local, marked with the "l"
+			// suffix or on an interface without a route to the internet. They
+			// are only bound to it if listen_interfaces names specific IPs or
+			// devices, rather than an unspecified address (like ``0.0.0.0``).
+			// Without a (non-SSL) listen address, no WebRTC connections are
+			// made.
+			// When bound, a tracker on the network of another listen address,
+			// or only reachable over the other address family, is connected to
+			// from that address instead. WebRTC peers are
+			// limited to the address family of the one address. WebRTC peer
+			// connections are bound to the IP
+			// address only, never to the device, so the operating system's
+			// routing table still decides which interface their packets leave
+			// through. A device name in listen_interfaces does not prevent
+			// WebRTC traffic from being routed over another interface.
+			//
 			// if binding fails, the listen_failed_alert is posted. Once a
 			// socket binding succeeds (if it does), the listen_succeeded_alert
 			// is posted. There may be multiple failures before a success.
