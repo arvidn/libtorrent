@@ -249,7 +249,6 @@ bool disk_cache::try_clear_piece(piece_location const loc, disk_job* j, jobqueue
 
 // Transfer one write buffer from pending accounting into the cache. The
 // combined back-pressure level does not change during this operation.
-// Returns true if this piece needs to have its hasher kicked.
 insert_result_flags disk_cache::insert(piece_location const loc,
 	int const block_idx,
 	bool const force_flush,
@@ -336,7 +335,8 @@ insert_result_flags disk_cache::insert(piece_location const loc,
 
 	bool const effective_force_flush = force_flush || compute_force_flush(*i);
 	view.modify(i, [effective_force_flush](cached_piece_entry& e) {
-		if (effective_force_flush) e.flags |= cached_piece_entry::force_flush_flag;
+		if (effective_force_flush)
+			e.flags |= cached_piece_entry::force_flush_flag;
 		++e.num_jobs;
 	});
 
@@ -411,6 +411,14 @@ disk_cache::hash_result disk_cache::try_hash_piece(piece_location const loc, dis
 	auto& view = m_pieces.template get<0>();
 	auto i = view.find(loc);
 	if (i == view.end()) return hash_result::post_job;
+
+	// The hash job means the piece is complete. With no v1 hash to compute, its
+	// blocks can be flushed without waiting for the hash job to complete. A v2
+	// hash queue entry owns its buffer until hashed, and blocks missing from
+	// the cache (on disk at startup) are read back by the hash job.
+	if (!(i->flags & cached_piece_entry::v1_hashes_flag))
+		view.modify(
+			i, [](cached_piece_entry& e) { e.flags |= cached_piece_entry::force_flush_flag; });
 
 	if (!(i->flags & cached_piece_entry::hashing_flag) && i->hasher_cursor == i->blocks_in_piece())
 	{
@@ -1399,7 +1407,10 @@ void disk_cache::check_invariant() const
 				else if (idx == piece_entry.flushed_cursor)
 					TORRENT_ASSERT(!be.is_flushed());
 
-				if (piece_entry.flags & cached_piece_entry::force_flush_flag)
+				// a piece without v1 hashing is flagged once its hash job arrives,
+				// also with blocks only on disk
+				if ((piece_entry.flags & cached_piece_entry::force_flush_flag)
+					&& (piece_entry.flags & cached_piece_entry::v1_hashes_flag))
 					TORRENT_ASSERT(be.get_write_job() != nullptr
 						|| be.is_flushed()
 						|| piece_entry.hasher_cursor == piece_entry.blocks_in_piece());

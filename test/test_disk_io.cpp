@@ -1118,6 +1118,116 @@ TORRENT_TEST(pread_disk_io_flush_completes_each_piece)
 #endif
 }
 
+namespace {
+
+// a complete piece is written without waiting for its hash job to complete,
+// while the cache is far below its watermark. For v1 and hybrid pieces the v1
+// hasher finishing the piece wakes a flushing thread, even with no hash job. A
+// v2-only piece is woken by its hash job arriving, like the engine posts it
+// right after the last block. With no hash threads, the v1 hasher runs inline
+// on the thread inserting the block
+void flush_complete_piece_before_hash(disk_test_mode_t const mode, int const hashing_threads)
+{
+	lt::io_context ios;
+	lt::counters cnt;
+	lt::settings_pack sett = lt::default_settings();
+	sett.set_int(lt::settings_pack::aio_threads, 1);
+	sett.set_int(lt::settings_pack::hashing_threads, hashing_threads);
+	std::unique_ptr<lt::disk_interface> const disk_thread =
+		lt::pread_disk_io_constructor(ios, sett, cnt);
+	// ~pread_disk_io asserts that abort() has been called
+	auto const abort_guard = lt::aux::scope_end([&] { disk_thread->abort(true); });
+
+	int const piece_size = 2 * lt::default_block_size;
+	lt::file_storage fs;
+	fs.set_piece_length(piece_size);
+	fs.add_file("test-torrent/file", piece_size, {});
+	fs.set_num_pieces(1);
+	lt::storage_holder const storage = add_test_torrent(*disk_thread,
+		fs,
+		"test_flush_complete_piece_before_hash",
+		bool(mode & test_mode::v1),
+		bool(mode & test_mode::v2));
+
+	std::vector<char> const buffer = generate_piece(lt::piece_index_t{0}, piece_size);
+	int writes_done = 0;
+	auto const write_block = [&](int const block) {
+		lt::peer_request req;
+		req.piece = lt::piece_index_t{0};
+		req.start = block * lt::default_block_size;
+		req.length = lt::default_block_size;
+		disk_thread->async_write(
+			storage, req, buffer.data() + req.start, {}, [&](lt::storage_error const& ec) {
+				TEST_CHECK(!ec);
+				++writes_done;
+			});
+		disk_thread->submit_jobs();
+	};
+
+	// a generic thread flushes completed pieces every time it goes idle. Let it
+	// go idle before the piece is complete, so only a wakeup can get it written
+	write_block(0);
+	ios.run_for(200ms);
+	TEST_EQUAL(writes_done, 0);
+	write_block(1);
+
+	bool const v2_only = !(mode & test_mode::v1);
+	std::vector<lt::sha256_hash> block_hashes(2);
+	bool hashed = false;
+	if (v2_only)
+	{
+		disk_thread->async_hash(storage,
+			lt::piece_index_t{0},
+			block_hashes,
+			{},
+			[&](lt::piece_index_t, lt::sha1_hash const&, lt::storage_error const& ec) {
+				TEST_CHECK(!ec);
+				hashed = true;
+			});
+		disk_thread->submit_jobs();
+	}
+
+	auto const start_time = lt::aux::time_now();
+	while (writes_done < 2 || (v2_only && !hashed))
+	{
+		ios.run_for(5ms);
+		if (lt::aux::time_now() - start_time > 5s)
+		{
+			TEST_ERROR("timeout");
+			break;
+		}
+	}
+	TEST_EQUAL(writes_done, 2);
+	TEST_EQUAL(cnt[lt::counters::num_blocks_written], 2);
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_v1)
+{
+	flush_complete_piece_before_hash(test_mode::v1, 1);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_v2)
+{
+	flush_complete_piece_before_hash(test_mode::v2, 1);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_hybrid)
+{
+	flush_complete_piece_before_hash(test_mode::v1 | test_mode::v2, 1);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_inline_v1)
+{
+	flush_complete_piece_before_hash(test_mode::v1, 0);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_inline_v2)
+{
+	flush_complete_piece_before_hash(test_mode::v2, 0);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_inline_hybrid)
+{
+	flush_complete_piece_before_hash(test_mode::v1 | test_mode::v2, 0);
+}
+
 // with no disk threads, a flush pass runs on the thread that started it, and
 // completing jobs from inside it runs the jobs a fence releases, which can
 // start a nested pass. So the completions of a pass are delivered when it ends.

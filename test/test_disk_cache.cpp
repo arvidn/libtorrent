@@ -947,6 +947,99 @@ TORRENT_TEST(flush_storage_concurrent_same_storage)
 
 namespace {
 
+// a v2-only piece is written as soon as its hash job arrives, before its
+// blocks are hashed. v1 and hybrid pieces have to wait for the v1 hasher
+void test_flush_complete_before_hashing(test_mode_t const mode)
+{
+	cache_fixture f(2, mode);
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 1);
+
+	// the writes alone don't tell the cache that the piece is complete
+	TEST_EQUAL(f.flush(0, true), 0);
+
+	if (mode & test_mode::v1)
+	{
+		f.kick_hashers();
+		TEST_EQUAL(f.flush(0, true), 2);
+		return;
+	}
+
+	// the caller has to wake a flushing thread, nothing else will before the
+	// hash job completes
+	auto hash_job = std::make_unique<pread_disk_job>();
+	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(f.cache.try_hash_piece(f.loc(0_piece), hash_job.get()),
+		disk_cache::hash_result::job_queued);
+	TEST_EQUAL(f.flush(0, true), 2);
+
+	// the hash queue still holds the v2 buffers, and drops them once hashed.
+	// Draining it posts the hash job
+	f.kick_hashers();
+	TEST_CHECK(!f.v2_hashes.at({0_piece, 0}).is_all_zeros());
+	TEST_CHECK(!f.v2_hashes.at({0_piece, 1}).is_all_zeros());
+	TEST_EQUAL(f.posted_jobs.size(), 1);
+	TEST_CHECK(f.posted_jobs.pop_front() == hash_job.get());
+	TEST_EQUAL(f.cache.stats().cached_blocks, 0);
+}
+
+} // anonymous namespace
+
+// blocks of a v2-only piece flushed under memory pressure, before the piece
+// is complete, don't prevent flushing the rest of it early. The flushed block
+// is not at the start of the piece
+TORRENT_TEST(flush_complete_before_hashing_partly_flushed_v2)
+{
+	cache_fixture f(3, test_mode::v2);
+	f.insert(0_piece, 1);
+	f.kick_hashers();
+	TEST_EQUAL(f.flush(), 1);
+
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 2);
+	auto hash_job = std::make_unique<pread_disk_job>();
+	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(f.cache.try_hash_piece(f.loc(0_piece), hash_job.get()),
+		disk_cache::hash_result::job_queued);
+	TEST_EQUAL(f.flush(0, true), 2);
+
+	f.kick_hashers();
+	TEST_EQUAL(f.posted_jobs.size(), 1);
+	TEST_CHECK(f.posted_jobs.pop_front() == hash_job.get());
+}
+
+// the blocks of a v2-only piece may all be hashed by the time its hash job
+// arrives. It is still written before the hash job completes
+TORRENT_TEST(flush_complete_before_hashing_drained_v2)
+{
+	cache_fixture f(2, test_mode::v2);
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 1);
+	f.kick_hashers();
+	TEST_EQUAL(f.flush(0, true), 0);
+
+	auto hash_job = std::make_unique<pread_disk_job>();
+	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(
+		f.cache.try_hash_piece(f.loc(0_piece), hash_job.get()), disk_cache::hash_result::post_job);
+	TEST_EQUAL(f.flush(0, true), 2);
+}
+
+TORRENT_TEST(flush_complete_before_hashing_v1)
+{
+	test_flush_complete_before_hashing(test_mode::v1);
+}
+TORRENT_TEST(flush_complete_before_hashing_v2)
+{
+	test_flush_complete_before_hashing(test_mode::v2);
+}
+TORRENT_TEST(flush_complete_before_hashing_hybrid)
+{
+	test_flush_complete_before_hashing(test_mode::v1 | test_mode::v2);
+}
+
+namespace {
+
 struct flush_test_case
 {
 	// {initial, expected} per piece
