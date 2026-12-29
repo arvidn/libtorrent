@@ -183,7 +183,7 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
 	// We pass fuzzer_sig by value through lambdas to control its lifetime.
 	post(ioc, [&result, &ioc, sh = std::move(stream_handler)]() mutable {
 		// fuzzer_sig uses the session's io_context and torrent (for settings/pid)
-		auto fuzzer_sig = std::make_shared<aux::rtc_signaling>(ioc, g_torrent.get(), std::move(sh));
+		auto fuzzer_sig = std::make_shared<aux::rtc_signaling>(ioc, g_torrent, std::move(sh));
 
 		// Ask the session torrent to generate one WebRTC offer.
 		// generate_rtc_offers creates m_rtc_signaling lazily if needed.

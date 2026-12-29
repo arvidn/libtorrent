@@ -869,6 +869,7 @@ namespace libtorrent::aux {
 
 		// false if the proxy or i2p settings don't permit WebRTC
 		bool rtc_allowed() const;
+		bool rtc_accepts_peers() const;
 
 		void on_rtc_stream(aux::rtc_stream_init stream_init);
 #endif
