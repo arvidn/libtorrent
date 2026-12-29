@@ -2502,6 +2502,11 @@ void test_empty_file_priority(bool const creates_once)
 	s->set_file_priority(set, prio, se);
 	TEST_CHECK(!se);
 	TEST_CHECK(!exists(empty));
+
+	// a force-recheck initializes the storage again
+	s->initialize(set, se);
+	TEST_CHECK(!se);
+	TEST_CHECK(exists(empty));
 }
 
 #if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
