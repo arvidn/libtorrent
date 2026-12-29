@@ -1434,9 +1434,9 @@ TORRENT_VERSION_NAMESPACE_4
 		aux::noexcept_movable<address> external_address;
 	};
 
-	// This alert is generated when none of the ports, given in the port range, to
-	// session can be opened for listening. The ``listen_interface`` member is the
-	// interface that failed, ``error`` is the error code describing the failure.
+	// This alert reports failures to open a listen socket or accept a connection.
+	// The ``listen_interface`` member identifies the interface that failed and
+	// ``error`` is the error code describing the failure.
 	//
 	// In the case an endpoint was created before generating the alert, it is
 	// represented by ``address`` and ``port``. The combinations of socket type

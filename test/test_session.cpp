@@ -17,6 +17,7 @@ see LICENSE file.
 #include "test.hpp"
 #include "setup_transfer.hpp"
 #include "libtorrent/alert_types.hpp"
+#include "libtorrent/aux_/session_impl.hpp"
 #include "libtorrent/session_stats.hpp"
 #include "libtorrent/performance_counters.hpp"
 #include "libtorrent/bdecode.hpp"
@@ -81,6 +82,32 @@ TORRENT_TEST(session)
 	// for the asynchronous call to set the alert
 	// mask completes, before it goes on to destruct
 	// the session object
+}
+
+TORRENT_TEST(canceled_accept_alert)
+{
+	settings_pack p = settings();
+	p.set_str(settings_pack::listen_interfaces, "127.0.0.1:0");
+	lt::session ses(p);
+	wait_for_listen(ses, "ses");
+
+	auto const impl = ses.native_handle();
+	post(impl->get_context(), [impl] {
+		impl->for_each_listen_socket([](aux::listen_socket_handle const& h) {
+			auto const listener = h.get_ptr().lock();
+			if (!listener || !listener->sock)
+				return;
+			error_code ec;
+			listener->sock->cancel(ec);
+		});
+	});
+
+	auto const accept_failed = [](alert const* a) {
+		auto const* failure = alert_cast<listen_failed_alert>(a);
+		return failure && failure->op == operation_t::sock_accept
+			&& failure->error == boost::asio::error::operation_aborted;
+	};
+	TEST_CHECK(wait_for_alert(ses, "ses", accept_failed, seconds(5)));
 }
 
 // when using a proxy, there is no TCP listen socket

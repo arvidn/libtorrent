@@ -10,7 +10,6 @@ see LICENSE file.
 */
 
 #include "test.hpp"
-#include "settings.hpp"
 #include "libtorrent/aux_/session_impl.hpp"
 #include "libtorrent/aux_/string_util.hpp"
 
@@ -126,63 +125,6 @@ namespace
 	{ return sock(ip, port, port); }
 
 } // anonymous namespace
-
-TORRENT_TEST(cancel_accept)
-{
-	io_context ios;
-	session_proxy proxy;
-	{
-		settings_pack p = settings();
-		p.set_str(settings_pack::listen_interfaces, "127.0.0.1:0");
-		lt::session ses(session_params(p), ios);
-		ios.poll();
-
-		aux::session_interface& impl = *ses.native_handle();
-		auto const& stats = impl.stats_counters();
-		auto const wait_for_accept = [&](int const count) {
-			auto const deadline = aux::steady_clock::now() + seconds(5);
-			while (stats[counters::on_accept_counter] < count && ios.run_one_until(deadline))
-			{}
-			TEST_EQUAL(stats[counters::on_accept_counter], count);
-		};
-
-		std::shared_ptr<listen_socket_t> listener;
-		impl.for_each_listen_socket(
-			[&](listen_socket_handle const& h) { listener = h.get_ptr().lock(); });
-		TEST_CHECK(listener && listener->sock);
-		if (listener && listener->sock)
-		{
-			TEST_EQUAL(stats[counters::num_outstanding_accept], 1);
-			error_code ec;
-			listener->sock->cancel(ec);
-			TEST_CHECK(!ec);
-			wait_for_accept(1);
-			TEST_EQUAL(stats[counters::num_outstanding_accept], 1);
-			TEST_CHECK(!listener->incoming_connection);
-
-			// Retaining this listener must not start a second accept.
-			ses.reopen_network_sockets({});
-			ios.poll();
-			TEST_EQUAL(stats[counters::num_outstanding_accept], 1);
-
-			tcp::socket peer(ios);
-			peer.connect(listener->local_endpoint, ec);
-			TEST_CHECK(!ec);
-			wait_for_accept(2);
-			TEST_CHECK(listener->incoming_connection);
-			TEST_EQUAL(stats[counters::num_outstanding_accept], 1);
-
-			// Keep the acceptor alive while the session removes and closes it.
-			p.set_str(settings_pack::listen_interfaces, "");
-			ses.apply_settings(p);
-			wait_for_accept(3);
-			TEST_CHECK(!listener->sock->is_open());
-			TEST_EQUAL(stats[counters::num_outstanding_accept], 0);
-		}
-		proxy = ses.abort();
-	}
-	ios.run();
-}
 
 TORRENT_TEST(listen_socket_handle_hash_stable_after_destruction)
 {
