@@ -105,6 +105,27 @@ void websocket_tracker_connection::start()
 			&& !req.private_torrent ? "" : settings.get_str(settings_pack::user_agent);
 	m_websocket->set_user_agent(user_agent);
 
+	m_bind_address = webtorrent_bind_address(bind_socket());
+	if (!m_bind_address.is_unspecified())
+	{
+		// a tracker on a local network, loopback or of the other address
+		// family may only be reachable from another listen socket
+		std::vector<websocket_stream::bind_target> targets{{bind_socket().device(),
+			m_bind_address,
+			bind_socket().netmask(),
+			bind_socket().is_local_network()}};
+		for (auto const& ls : req.listen_sockets)
+		{
+			if (!ls || ls == bind_socket())
+				continue;
+			address const ip = ls.get_local_endpoint().address();
+			if (ip.is_unspecified())
+				continue;
+			targets.push_back({ls.device(), ip, ls.netmask(), ls.is_local_network()});
+		}
+		m_websocket->bind(std::move(targets));
+	}
+
 #ifndef TORRENT_DISABLE_LOGGING
 	if (auto cb = requester())
 		cb->debug_log("*** WEBSOCKET_TRACKER_CONNECT [ url: %s ]", req.url.c_str());

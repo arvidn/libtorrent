@@ -21,11 +21,9 @@ see LICENSE file.
 #include "libtorrent/aux_/parse_url.hpp"
 #include "libtorrent/aux_/random.hpp"
 #include "libtorrent/aux_/string_util.hpp" // for is_i2p_url
+#include "libtorrent/aux_/bind_to_device.hpp"
+#include "libtorrent/aux_/enum_net.hpp" // for match_addr_mask
 #include "libtorrent/error_code.hpp"
-
-#include "libtorrent/aux_/disable_warnings_push.hpp"
-#include <boost/asio/connect.hpp>
-#include "libtorrent/aux_/disable_warnings_pop.hpp"
 
 #include <algorithm>
 #include <tuple>
@@ -72,6 +70,11 @@ close_reason_t websocket_stream::get_close_reason()
 void websocket_stream::set_user_agent(std::string user_agent)
 {
 	m_user_agent = std::move(user_agent);
+}
+
+void websocket_stream::bind(std::vector<bind_target> targets)
+{
+	m_bind_targets = std::move(targets);
 }
 
 void websocket_stream::do_connect(std::string url)
@@ -154,30 +157,94 @@ void websocket_stream::on_resolve(error_code const& ec, std::vector<address> con
 
 	TORRENT_ASSERT(!addresses.empty());
 
-	std::vector<tcp::endpoint> endpoints;
+	std::vector<std::pair<tcp::endpoint, std::size_t>> endpoints;
 	for (auto const& addr : addresses)
-		endpoints.emplace_back(addr, m_port);
+	{
+		std::size_t target = 0;
+		if (!m_bind_targets.empty())
+		{
+			auto it = std::find_if(
+				m_bind_targets.begin(), m_bind_targets.end(), [&](bind_target const& t) {
+					return !t.netmask.is_unspecified() && match_addr_mask(addr, t.ip, t.netmask);
+				});
+			if (it == m_bind_targets.end())
+			{
+				it = std::find_if(
+					m_bind_targets.begin(), m_bind_targets.end(), [&](bind_target const& t) {
+						return !t.local_network && t.ip.is_v4() == addr.is_v4();
+					});
+			}
+			if (it == m_bind_targets.end())
+				continue;
+			target = std::size_t(it - m_bind_targets.begin());
+		}
+		endpoints.emplace_back(tcp::endpoint(addr, m_port), target);
+	}
+
+	if (endpoints.empty())
+	{
+		post(m_io_service,
+			std::bind(
+				std::exchange(m_connect_handler, nullptr), error::address_family_not_supported));
+		return;
+	}
 
 	do_tcp_connect(std::move(endpoints));
 }
 
-void websocket_stream::do_tcp_connect(std::vector<tcp::endpoint> endpoints)
+void websocket_stream::do_tcp_connect(std::vector<std::pair<tcp::endpoint, std::size_t>> endpoints)
 {
 	m_endpoints = std::move(endpoints);
+	std::reverse(m_endpoints.begin(), m_endpoints.end());
+	m_next_endpoint = 0;
+	connect_next_endpoint();
+}
 
-	auto* tcp_stream =
-		std::visit([](auto& stream) { return &boost::beast::get_lowest_layer(stream); }, m_stream);
+void websocket_stream::connect_next_endpoint()
+{
+	TORRENT_ASSERT(m_next_endpoint < m_endpoints.size());
+	auto const& [ep, target] = m_endpoints[m_next_endpoint++];
+
+	auto& sock = std::visit(
+		[](auto& stream) -> tcp::socket& { return boost::beast::get_lowest_layer(stream); },
+		m_stream);
+
+	// a socket opened by async_connect() would be unbound
+	error_code ec;
+	sock.close(ec);
+	sock.open(ep.protocol(), ec);
+	if (!ec && !m_bind_targets.empty())
+	{
+		bind_target const& b = m_bind_targets[target];
+#if TORRENT_HAS_BINDTODEVICE
+		if (!b.device.empty())
+		{
+			error_code ignore;
+			bind_device(sock, b.device.c_str(), ignore);
+		}
+#endif
+		sock.bind(tcp::endpoint(b.ip, 0), ec);
+	}
 
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_tcp_connect");
-	boost::asio::async_connect(*tcp_stream
-		, m_endpoints.rbegin()
-		, m_endpoints.rend()
-		, std::bind(&websocket_stream::on_tcp_connect, shared_from_this(), _1));
+	if (ec)
+	{
+		post(m_io_service, std::bind(&websocket_stream::on_tcp_connect, shared_from_this(), ec));
+		return;
+	}
+
+	sock.async_connect(ep, std::bind(&websocket_stream::on_tcp_connect, shared_from_this(), _1));
 }
 
 void websocket_stream::on_tcp_connect(error_code const& ec)
 {
 	COMPLETE_ASYNC("websocket_stream::on_tcp_connect");
+	if (ec && m_connect_handler && m_next_endpoint < m_endpoints.size())
+	{
+		connect_next_endpoint();
+		return;
+	}
+
 	if (ec)
 	{
 		if (auto handler = std::exchange(m_connect_handler, nullptr))

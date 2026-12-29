@@ -61,6 +61,9 @@ struct TORRENT_EXTRA_EXPORT websocket_tracker_connection : tracker_connection
 	bool is_started() const;
 	bool is_open() const;
 
+	// the unspecified address if the connection isn't bound
+	address const& bind_address() const { return m_bind_address; }
+
 	// aborts every non-stopped-event request on this connection (it may
 	// multiplex several torrents' requests). Returns true if a
 	// stopped-event request remains, meaning the connection must stay open.
@@ -94,6 +97,7 @@ private:
 
 	io_context& m_io_context;
 	std::shared_ptr<aux::websocket_stream> m_websocket;
+	address m_bind_address;
 	boost::beast::flat_buffer m_read_buffer{RTC_MAX_MESSAGE_SIZE};
 	std::string m_write_data;
 

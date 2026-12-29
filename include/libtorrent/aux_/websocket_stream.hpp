@@ -100,6 +100,22 @@ struct TORRENT_EXTRA_EXPORT websocket_stream
 
 	void set_user_agent(std::string user_agent);
 
+	struct bind_target
+	{
+		std::string device;
+		address ip;
+		// unspecified if the network of ip isn't known
+		address netmask;
+		// only addresses on its own network are connected to from it
+		bool local_network = false;
+	};
+
+	// the connection is made from one of these. An address on the network of
+	// one of them is connected to from that one, any other address from the
+	// first one of its address family that isn't local_network. Resolved
+	// addresses none of them can reach are skipped
+	void bind(std::vector<bind_target> targets);
+
 	template <class Handler>
 	void async_connect(const std::string &url, Handler&& handler)
 	{
@@ -168,7 +184,8 @@ private:
 	void do_connect(std::string url);
 	void do_resolve(std::string hostname, std::uint16_t port);
 	void on_resolve(error_code const& ec, std::vector<address> const& addresses);
-	void do_tcp_connect(std::vector<tcp::endpoint> endpoints);
+	void do_tcp_connect(std::vector<std::pair<tcp::endpoint, std::size_t>> endpoints);
+	void connect_next_endpoint();
 	void on_tcp_connect(error_code const& ec);
 	void do_ssl_handshake();
 	void on_ssl_handshake(error_code const& ec);
@@ -195,7 +212,10 @@ private:
 	std::uint16_t m_port = 0;
 	std::string m_target;
 	std::string m_user_agent;
-	std::vector<tcp::endpoint> m_endpoints;
+	// each endpoint with the index of the bind target to connect from
+	std::vector<std::pair<tcp::endpoint, std::size_t>> m_endpoints;
+	std::size_t m_next_endpoint = 0;
+	std::vector<bind_target> m_bind_targets;
 
 	connect_handler m_connect_handler;
 

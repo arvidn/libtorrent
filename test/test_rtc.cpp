@@ -113,11 +113,19 @@ void drain()
 	io_context.poll();
 }
 
+// a socket of an unspecified listen_interfaces entry, which WebTorrent
+// doesn't bind to
+void add_unbound_listen_socket(session_mock& ses)
+{
+	ses.add_listen_socket(make_address("127.0.0.1"), aux::listen_socket_t::expanded_unspecified);
+}
+
 void test_offers()
 {
 	time_point const start_time = clock_type::now();
 
 	session_mock ses(io_context);
+	add_unbound_listen_socket(ses);
 	auto const tor = std::make_shared<aux::torrent>(ses,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
@@ -151,16 +159,176 @@ void test_offers()
 	drain();
 }
 
-void test_connectivity()
+std::vector<std::string> host_candidates(rtc_offer const& offer)
+{
+	std::vector<std::string> ret;
+	for (rtc::Candidate c : rtc::Description(offer.sdp, "offer").candidates())
+	{
+		if (c.type() != rtc::Candidate::Type::Host)
+			continue;
+		TEST_CHECK(c.resolve());
+		std::cout << "host candidate: " << c.address().value_or("") << std::endl;
+		ret.push_back(c.address().value_or(""));
+	}
+	return ret;
+}
+
+// the host candidates of a single offer from a session with the specified
+// listen socket
+std::vector<std::string> offer_candidates(
+	address const& listen_addr, aux::listen_socket_flags_t const flags)
+{
+	session_mock ses(io_context);
+	ses.add_listen_socket(listen_addr, flags);
+	auto const tor = std::make_shared<aux::torrent>(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+
+	std::vector<std::string> ret;
+	auto const offers_handler = [&](error_code const& ec, std::vector<rtc_offer> offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 1);
+		if (!offers.empty())
+			ret = host_candidates(offers[0]);
+		success = true;
+	};
+
+	auto const sig = std::make_shared<rtc_signaling>(io_context, tor, [](rtc_stream_init) {});
+	sig->generate_offers(1, offers_handler);
+	run_test();
+	sig->close();
+	drain();
+	return ret;
+}
+
+void test_listen_socket_selection()
+{
+	session_mock ses(io_context);
+	TEST_CHECK(!aux::webtorrent_listen_socket(ses));
+
+	auto const ssl = ses.add_listen_socket(make_address("10.0.0.1"));
+	ssl->ssl = aux::transport::ssl;
+	TEST_CHECK(!aux::webtorrent_listen_socket(ses));
+
+	auto const local =
+		ses.add_listen_socket(make_address("10.0.0.2"), aux::listen_socket_t::local_network);
+	TEST_CHECK(aux::webtorrent_listen_socket(ses) == aux::listen_socket_handle(local));
+
+	// explicit IPs aren't flagged local_network, unless the "l" suffix is used
+	ses.add_listen_socket(make_address("127.0.0.1"));
+	ses.add_listen_socket(make_address("fe80::1"));
+	ses.add_listen_socket(make_address("169.254.1.1"));
+	TEST_CHECK(aux::webtorrent_listen_socket(ses) == aux::listen_socket_handle(local));
+
+	auto const global = ses.add_listen_socket(make_address("10.0.0.3"));
+	ses.add_listen_socket(make_address("10.0.0.4"));
+	TEST_CHECK(aux::webtorrent_listen_socket(ses) == aux::listen_socket_handle(global));
+}
+
+void test_bind_address()
+{
+	session_mock ses(io_context);
+	TEST_CHECK(aux::webtorrent_bind_address({}).is_unspecified());
+
+	auto const s = ses.add_listen_socket(make_address("10.0.0.1"));
+	TEST_EQUAL(aux::webtorrent_bind_address(s), make_address("10.0.0.1"));
+
+	// expanded from a device name
+	s->flags |= aux::listen_socket_t::was_expanded;
+	s->device = "tun0";
+	TEST_EQUAL(aux::webtorrent_bind_address(s), make_address("10.0.0.1"));
+
+	// one of the sockets of a wildcard listen_interfaces entry, which have
+	// the device name filled in too
+	s->flags |= aux::listen_socket_t::expanded_unspecified;
+	s->device = "eth0";
+	TEST_CHECK(aux::webtorrent_bind_address(s).is_unspecified());
+}
+
+void test_bound_offer_candidates()
+{
+	// bound to the listen address, the agent advertises only that address,
+	// even a loopback one
+	std::vector<std::string> const bound = offer_candidates(make_address("127.0.0.1"), {});
+	TEST_CHECK(bound == std::vector<std::string>{"127.0.0.1"});
+
+	// unbound, the agent advertises the addresses of all interfaces, except
+	// loopback
+	std::vector<std::string> const unbound =
+		offer_candidates(make_address("127.0.0.1"), aux::listen_socket_t::expanded_unspecified);
+	TEST_CHECK(std::find(unbound.begin(), unbound.end(), "127.0.0.1") == unbound.end());
+}
+
+void test_no_listen_socket()
+{
+	session_mock ses1(io_context);
+	add_unbound_listen_socket(ses1);
+	auto const tor1 = std::make_shared<aux::torrent>(ses1,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+
+	// as if the listen address went away, e.g. with a VPN interface
+	session_mock ses2(io_context);
+	auto const tor2 = std::make_shared<aux::torrent>(ses2,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+
+	auto const sig1 = std::make_shared<rtc_signaling>(io_context, tor1, [](rtc_stream_init) {});
+	auto const sig2 = std::make_shared<rtc_signaling>(io_context, tor2, [](rtc_stream_init) {});
+
+	error_code offers_ec;
+	sig2->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> offers) {
+		offers_ec = ec;
+		TEST_CHECK(offers.empty());
+	});
+	TEST_EQUAL(offers_ec,
+		boost::system::errc::make_error_code(boost::system::errc::address_not_available));
+
+	bool answered = false;
+	sig1->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> offers) {
+		TEST_CHECK(!ec);
+		success = true;
+		if (offers.empty())
+			return;
+		rtc_offer offer = offers[0];
+		offer.answer_callback = [&](peer_id const&, rtc_answer const&) { answered = true; };
+		sig2->process_offer(offer);
+	});
+	run_test();
+
+	// answers are generated asynchronously
+	auto const end_time = clock_type::now() + 2s;
+	while (!answered && clock_type::now() < end_time)
+	{
+		if (io_context.stopped())
+			io_context.restart();
+		io_context.run_one_until(end_time);
+	}
+	TEST_CHECK(!answered);
+
+	sig1->close();
+	sig2->close();
+	drain();
+}
+
+void test_connectivity(std::optional<address> const& listen_addr = std::nullopt)
 {
 	time_point const start_time = clock_type::now();
 
 	session_mock ses1(io_context);
+	if (listen_addr)
+		ses1.add_listen_socket(*listen_addr);
+	else
+		add_unbound_listen_socket(ses1);
 	auto const tor1 = std::make_shared<aux::torrent>(ses1,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	session_mock ses2(io_context);
+	if (listen_addr)
+		ses2.add_listen_socket(*listen_addr);
+	else
+		add_unbound_listen_socket(ses2);
 	auto const tor2 = std::make_shared<aux::torrent>(ses2,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
@@ -242,11 +410,13 @@ void test_stream()
 	time_point const start_time = clock_type::now();
 
 	session_mock ses1(io_context);
+	add_unbound_listen_socket(ses1);
 	auto const tor1 = std::make_shared<aux::torrent>(ses1,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	session_mock ses2(io_context);
+	add_unbound_listen_socket(ses2);
 	auto const tor2 = std::make_shared<aux::torrent>(ses2,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
@@ -385,11 +555,13 @@ void test_write_exact_chunk_boundary()
 	time_point const start_time = clock_type::now();
 
 	session_mock ses1(io_context);
+	add_unbound_listen_socket(ses1);
 	auto const tor1 = std::make_shared<aux::torrent>(ses1,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	session_mock ses2(io_context);
+	add_unbound_listen_socket(ses2);
 	auto const tor2 = std::make_shared<aux::torrent>(ses2,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
@@ -467,6 +639,11 @@ void test_write_exact_chunk_boundary()
 TORRENT_TEST(parse_endpoint) { test_parse_endpoint(); }
 TORRENT_TEST(signaling_offers) { test_offers(); }
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
+TORRENT_TEST(signaling_connectivity_bound) { test_connectivity(make_address("127.0.0.1")); }
+TORRENT_TEST(webtorrent_listen_socket) { test_listen_socket_selection(); }
+TORRENT_TEST(webtorrent_bind_address) { test_bind_address(); }
+TORRENT_TEST(signaling_bound_offer_candidates) { test_bound_offer_candidates(); }
+TORRENT_TEST(signaling_no_listen_socket) { test_no_listen_socket(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }
 TORRENT_TEST(write_exact_chunk_boundary) { test_write_exact_chunk_boundary(); }
 #else

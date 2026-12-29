@@ -11,6 +11,7 @@ see LICENSE file.
 
 #include "libtorrent/config.hpp"
 #include "libtorrent/aux_/session_interface.hpp"
+#include "libtorrent/aux_/session_impl.hpp" // for listen_socket_t
 #include "libtorrent/aux_/alert_manager.hpp"
 #include "libtorrent/aux_/resolver.hpp"
 #include "libtorrent/aux_/session_settings.hpp"
@@ -100,7 +101,12 @@ struct session_mock : aux::session_interface
 	int listen_port(aux::transport, address const&) const override { return 0; }
 
 	std::uint32_t listen_socket_version() const override { return 1; }
-	void for_each_listen_socket(std::function<void(aux::listen_socket_handle const&)>) const override {}
+	void for_each_listen_socket(
+		std::function<void(aux::listen_socket_handle const&)> f) const override
+	{
+		for (auto const& s : _listen_sockets)
+			f(aux::listen_socket_handle(s));
+	}
 
 	tcp::endpoint bind_outgoing_socket(aux::socket_type&, address const&, error_code&) const override { return {}; }
 	bool verify_bound_address(address const&, bool) override { return false; }
@@ -206,6 +212,15 @@ struct session_mock : aux::session_interface
 
 	// utils for tests
 	aux::session_settings& mutable_settings() { return _session_settings; }
+	std::shared_ptr<aux::listen_socket_t> add_listen_socket(
+		address const& addr, aux::listen_socket_flags_t flags = {})
+	{
+		auto s = std::make_shared<aux::listen_socket_t>();
+		s->local_endpoint = tcp::endpoint(addr, 6881);
+		s->flags |= flags;
+		_listen_sockets.push_back(s);
+		return s;
+	}
 	void print_alerts(time_point start_time)
 	{
 		std::vector<alert*> as;
@@ -241,6 +256,7 @@ struct session_mock : aux::session_interface
 
 	aux::vector<aux::torrent*> _torrent_list;
 	std::vector<block_info> _block_info_list;
+	std::vector<std::shared_ptr<aux::listen_socket_t>> _listen_sockets;
 };
 
 }

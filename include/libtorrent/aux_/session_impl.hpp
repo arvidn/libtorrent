@@ -153,6 +153,11 @@ namespace aux {
 		// representing that one proxy
 		static inline constexpr listen_socket_flags_t proxy = 3_bit;
 
+		// this interface was expanded from an unspecified address not
+		// restricted to a device, i.e. the user did not limit which interfaces
+		// to use
+		static inline constexpr listen_socket_flags_t expanded_unspecified = 4_bit;
+
 		listen_socket_t() = default;
 
 		// listen_socket_t should not be copied or moved because

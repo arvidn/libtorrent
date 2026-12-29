@@ -568,6 +568,7 @@ namespace libtorrent::aux {
 
 		aux::session_settings const& settings() const;
 		aux::session_interface& session() { return m_ses; }
+		aux::session_interface const& session() const { return m_ses; }
 
 		void set_sequential_download(bool sd);
 		bool is_sequential_download() const

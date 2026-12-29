@@ -20,6 +20,8 @@ see LICENSE file.
 #include "libtorrent/span.hpp"
 #include "libtorrent/time.hpp"
 #include "libtorrent/aux_/deadline_timer.hpp"
+#include "libtorrent/aux_/listen_socket_handle.hpp"
+#include "libtorrent/address.hpp"
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/functional/hash.hpp>
@@ -48,6 +50,18 @@ struct torrent;
 namespace aux {
 
 struct rtc_stream_init;
+struct session_interface;
+
+// WebTorrent uses a single listen socket, both for tracker connections and
+// for the ICE agent of peer connections. Prefers one with internet access
+TORRENT_EXTRA_EXPORT listen_socket_handle webtorrent_listen_socket(session_interface const& ses);
+
+// returns the address WebTorrent sockets are bound to, or the unspecified
+// address if they are left unbound. They are only bound when the user
+// restricted listen_interfaces, binding to one of the sockets the session
+// opens for each interface would just make some trackers and peers
+// unreachable
+TORRENT_EXTRA_EXPORT address webtorrent_bind_address(listen_socket_handle const& ls);
 
 constexpr int RTC_OFFER_ID_LEN = 20;
 constexpr std::size_t RTC_MAX_SDP_SIZE = 64 * 1024;
