@@ -2173,7 +2173,8 @@ namespace aux {
 			i2p_outbound_length,
 
 			// ``announce_port`` is the port passed along as the ``port`` parameter
-			// to remote trackers such as HTTP or DHT. This setting does not affect
+			// to remote trackers such as HTTP or DHT, and as ``p`` in outgoing
+			// extension handshakes. This setting does not affect
 			// the effective listening port nor local service discovery announcements.
 			// If left as zero (default), the listening port value is used.
 			//
