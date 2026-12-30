@@ -68,7 +68,8 @@ TORRENT_TEST(bind_device_v4)
 
 TORRENT_TEST(bind_device_v6)
 {
-	if (!supports_ipv6()) return;
+	if (!supports_ipv6())
+		return;
 
 	unsigned int const lo = if_nametoindex("lo0");
 	TEST_CHECK(lo != 0);

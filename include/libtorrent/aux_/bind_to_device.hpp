@@ -41,19 +41,34 @@ namespace libtorrent { namespace aux {
 // still be deployed on, don't support it. IP_BOUND_IF works on all of them
 #if defined SO_BINDTODEVICE && !defined __APPLE__
 
-	struct bind_to_device
+struct bind_to_device
+{
+	explicit bind_to_device(char const* device)
+		: m_value(device)
+	{}
+	template <class Protocol>
+	int level(Protocol const&) const
 	{
-		explicit bind_to_device(char const* device): m_value(device) {}
-		template<class Protocol>
-		int level(Protocol const&) const { return SOL_SOCKET; }
-		template<class Protocol>
-		int name(Protocol const&) const { return SO_BINDTODEVICE; }
-		template<class Protocol>
-		char const* data(Protocol const&) const { return m_value; }
-		template<class Protocol>
-		size_t size(Protocol const&) const { return strlen(m_value) + 1; }
-	private:
-		char const* m_value;
+		return SOL_SOCKET;
+	}
+	template <class Protocol>
+	int name(Protocol const&) const
+	{
+		return SO_BINDTODEVICE;
+	}
+	template <class Protocol>
+	char const* data(Protocol const&) const
+	{
+		return m_value;
+	}
+	template <class Protocol>
+	size_t size(Protocol const&) const
+	{
+		return strlen(m_value) + 1;
+	}
+
+private:
+	char const* m_value;
 	};
 
 	template <typename T>
@@ -69,7 +84,7 @@ namespace libtorrent { namespace aux {
 	struct bind_to_device
 	{
 		explicit bind_to_device(unsigned int idx): m_value(idx) {}
-		template<class Protocol>
+		template <class Protocol>
 		int level(Protocol const& p) const
 		{
 			return p.family() == AF_INET6 ? IPPROTO_IPV6 : IPPROTO_IP;
