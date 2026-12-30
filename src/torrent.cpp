@@ -5806,6 +5806,11 @@ bool trigger_announce(aux::session_interface& ses,
 	{
 		if (on == m_super_seeding) return;
 
+		// until the files are checked we don't know whether we're a seed, the
+		// request is resolved once checking completes
+		if (on && m_files_checked && !is_seed())
+			return;
+
 		m_super_seeding = on;
 		set_need_save_resume(torrent_handle::if_state_changed);
 		state_updated();
