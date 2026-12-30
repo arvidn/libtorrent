@@ -198,6 +198,9 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	// disk so far. This is used to determine how many blocks are left to flush
 	// from this piece without requiring read-back to hash them, by substracting
 	// flushed_cursor from hasher_cursor.
+	// Only maintained for pieces with v1 hashing. A piece without it never
+	// needs read-back, so it stays 0; use num_jobs to tell whether anything is
+	// left to flush.
 	std::uint16_t flushed_cursor = 0;
 
 	// the number of blocks that have a write job associated with them
@@ -264,8 +267,12 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 
 	// returns the number of blocks in this piece that have been hashed and
 	// ready to be flushed without requiring reading them back in the future.
+	// A piece without v1 hashing is left out of the cheap flush pass, the
+	// expensive pass visits it first instead (see flush_order())
 	int cheap_to_flush() const
 	{
+		if (!(flags & v1_hashes_flag))
+			return 0;
 		return int(hasher_cursor) - int(flushed_cursor);
 	}
 
@@ -557,9 +564,16 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 			TORRENT_ASSERT(m_num_unhashed >= actual_unhashed);
 			m_num_unhashed -= actual_unhashed;
 			{
+				// the hash is final, so a block that is both hashed and flushed
+				// has no further use for its buffer. A piece without v1 hashing
+				// doesn't track flushed_cursor, but every block is hashed now,
+				// and has_buf() implies flushed
 				TORRENT_ASSERT(m_allocator);
 				bulk_free_buffer to_free(*m_allocator);
-				for (auto& cbe : piece_iter->get_blocks().subspan(0, piece_iter->flushed_cursor))
+				auto const flushed = is_v1
+					? piece_iter->get_blocks().subspan(0, piece_iter->flushed_cursor)
+					: piece_iter->get_blocks();
+				for (auto& cbe : flushed)
 				{
 					if (cbe.has_buf())
 					{
@@ -572,16 +586,18 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 			// a clear_piece is a fence job, and the fence waits for this hash
 			// job
 			TORRENT_ASSERT(piece_iter->clear_piece == nullptr);
-			if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece())
+			// no write jobs left means everything written this session is on
+			// disk. flushed_cursor can't tell, it stops at a block that is only
+			// on disk (partial piece at startup) and isn't maintained without
+			// v1 hashing
+			if (piece_iter->num_jobs == 0)
 			{
-				// insert() only fills blocks at or past flushed_cursor, and a
-				// flush only starts on a piece with write jobs, so no thread is
-				// flushing this piece
+				// a flush only starts on a piece with write jobs, and the jobs
+				// are only taken off num_jobs once it completes
 				TORRENT_ASSERT(!(piece_iter->flags & cached_piece_entry::flushing_flag));
-				TORRENT_ASSERT(piece_iter->num_jobs == 0);
-				// defensive, in case the invariants above are broken
+				// defensive, in case the invariant above is broken
 				if (!(piece_iter->flags & cached_piece_entry::flushing_flag)
-					&& piece_iter->num_jobs == 0 && piece_iter->clear_piece == nullptr)
+					&& piece_iter->clear_piece == nullptr)
 				{
 					free_piece(*piece_iter);
 					view.erase(piece_iter);

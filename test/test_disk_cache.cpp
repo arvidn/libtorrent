@@ -810,7 +810,7 @@ TORRENT_TEST(insert_during_flush_snapshot_stable)
 // piece: only the missing blocks go through async_write, the rest stay on
 // disk. When the bittorrent layer later asks for the piece hash, hash_piece()
 // reads the on-disk blocks itself, sets piece_hash_returned_flag, and leaves
-// the piece in the cache because flushed_cursor < blocks_in_piece.
+// the piece in the cache because block 1 is not flushed yet.
 //
 // flush_storage() (run on torrent teardown) must be able to free that piece
 // without tripping the precondition in free_piece(). Prior to the fix the
@@ -850,13 +850,57 @@ TORRENT_TEST(flush_storage_after_hash_piece_with_monostate_block)
 	TEST_CHECK(res == disk_cache::hash_piece_result::completed);
 	TEST_CHECK(callback_invoked);
 
-	// flushed_cursor < blocks_in_piece here (slot 0 is still monostate), so
-	// the piece is left in cache by hash_piece(). flush_storage() must
-	// flush block 1 and then free the piece without tripping the assertion.
+	// block 1 still has a write job, so the piece is left in cache by
+	// hash_piece(). flush_storage() must flush block 1 and then free the
+	// piece without tripping the assertion.
 	f.flush_storage_for();
 
 	TEST_EQUAL(int(f.cache.size()), 0);
 	TEST_EQUAL(f.alloc.live, 0);
+}
+
+namespace {
+// a hashed piece with a block that is only on disk is evicted once the blocks
+// written this session are flushed, even though flushed_cursor never reaches
+// the end
+void test_evict_hashed_piece_with_monostate_block(test_mode_t const mode)
+{
+	cache_fixture f(2, mode);
+	f.insert(0_piece, 1);
+	f.kick_hashers();
+
+	auto hash_job = std::make_unique<pread_disk_job>();
+	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(
+		f.cache.try_hash_piece(f.loc(0_piece), hash_job.get()), disk_cache::hash_result::post_job);
+	auto const res = f.cache.hash_piece(f.loc(0_piece),
+		hash_job.get(),
+		[](aux::piece_hasher*, std::uint16_t, span<char const*>) {});
+	TEST_CHECK(res == disk_cache::hash_piece_result::completed);
+
+	TEST_EQUAL(f.flush(0, true), 1);
+	TEST_EQUAL(f.alloc.live, 0);
+
+	// size() only counts buffers. A hash job finding nothing cached is what
+	// tells the piece entry is gone
+	auto rehash_job = std::make_unique<pread_disk_job>();
+	rehash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(f.cache.try_hash_piece(f.loc(0_piece), rehash_job.get()),
+		disk_cache::hash_result::post_job);
+}
+} // anonymous namespace
+
+TORRENT_TEST(evict_hashed_piece_with_monostate_block_v1)
+{
+	test_evict_hashed_piece_with_monostate_block(test_mode::v1);
+}
+TORRENT_TEST(evict_hashed_piece_with_monostate_block_v2)
+{
+	test_evict_hashed_piece_with_monostate_block(test_mode::v2);
+}
+TORRENT_TEST(evict_hashed_piece_with_monostate_block_hybrid)
+{
+	test_evict_hashed_piece_with_monostate_block(test_mode::v1 | test_mode::v2);
 }
 
 // Two threads calling flush_storage() concurrently for the same storage must
