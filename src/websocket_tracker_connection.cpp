@@ -15,6 +15,7 @@ see LICENSE file.
 #if TORRENT_USE_RTC
 
 #include "libtorrent/aux_/escape_string.hpp"
+#include "libtorrent/aux_/ip_helpers.hpp"
 #include "libtorrent/aux_/parse_url.hpp"
 #include "libtorrent/error.hpp"
 #include "libtorrent/aux_/session_settings.hpp"
@@ -123,15 +124,14 @@ void websocket_tracker_connection::start()
 // the websocket handshake is an HTTP GET request for the tracker URL's path
 // and query string, so websocket trackers are subject to the same
 // restrictions as HTTP trackers (see http_tracker_connection::on_filter()).
-// With ssrf_mitigation enabled, a tracker on loopback may only be sent the
-// conventional tracker path. Websocket trackers are conventionally served at
-// the root as well, so "/" is also allowed
+// With ssrf_mitigation enabled, a tracker on the local host may only be sent
+// the conventional tracker path
 error_code websocket_tracker_connection::on_filter(std::vector<tcp::endpoint>& endpoints)
 {
 	auto const& req = tracker_req();
 	if (m_man.settings().get_bool(settings_pack::ssrf_mitigation)
 		&& std::any_of(endpoints.begin(), endpoints.end(), [](tcp::endpoint const& ep) {
-			   return ep.address().is_loopback();
+			   return aux::is_local_host(ep.address());
 		   }))
 	{
 		error_code ec;
@@ -141,13 +141,15 @@ error_code websocket_tracker_connection::on_filter(std::vector<tcp::endpoint>& e
 		if (ec)
 			return ec;
 
-		if (!path.empty() && path != "/"
-			&& (path.substr(0, 9) != "/announce"
-				|| path.find_first_of("/\\%", 9) < path.find_first_of("?#")))
+		// websocket trackers are conventionally served at the root, so "/" is
+		// allowed on top of the conventional announce path
+		if (!path.empty() && path != "/" && !aux::is_local_host_path(path))
 		{
 			endpoints.erase(std::remove_if(endpoints.begin(),
 								endpoints.end(),
-								[](tcp::endpoint const& ep) { return ep.address().is_loopback(); }),
+								[](tcp::endpoint const& ep) {
+									return aux::is_local_host(ep.address());
+								}),
 				endpoints.end());
 			if (endpoints.empty())
 				return errors::ssrf_mitigation;

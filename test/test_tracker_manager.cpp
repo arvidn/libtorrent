@@ -393,11 +393,12 @@ TORRENT_TEST(websocket_connection_close)
 
 namespace {
 
-// queue a websocket tracker request for path on a loopback listener and
-// return whether the tracker connection reached the listener. failed is set
-// if the request failed before it was aborted
-bool websocket_tracker_connects(
-	std::string const& path, bool& failed, std::shared_ptr<ip_filter const> filter = {})
+// queue a websocket tracker request for host and path on a loopback listener
+// and return whether the tracker connection reached the listener. failed is
+// set if the request failed before it was aborted
+bool websocket_tracker_connects(std::string const& path, bool& failed
+	, std::shared_ptr<ip_filter const> filter = {}
+	, std::string const& host = "127.0.0.1")
 {
 	io_context ios;
 	aux::session_settings sett;
@@ -412,7 +413,7 @@ bool websocket_tracker_connects(
 	tracker_manager_handler h{ios, sett};
 
 	tracker_request r;
-	r.url = "ws://127.0.0.1:" + std::to_string(port) + path;
+	r.url = "ws://" + host + ":" + std::to_string(port) + path;
 	r.num_want = 1;
 	r.filter = std::move(filter);
 	auto cb = std::make_shared<ws_request_callback>();
@@ -433,8 +434,8 @@ bool websocket_tracker_connects(
 
 }
 
-// with ssrf_mitigation enabled, a websocket tracker on loopback may only be
-// sent the conventional tracker request path, same as HTTP trackers
+// with ssrf_mitigation enabled, a websocket tracker on the local host may only
+// be sent the conventional tracker request path, same as HTTP trackers
 TORRENT_TEST(websocket_tracker_ssrf_mitigation)
 {
 	bool failed = false;
@@ -443,6 +444,18 @@ TORRENT_TEST(websocket_tracker_ssrf_mitigation)
 
 	TEST_CHECK(!websocket_tracker_connects("/announce/../admin", failed));
 	TEST_CHECK(failed);
+
+#ifndef TORRENT_WINDOWS
+	// connecting to the unspecified address reaches the local host, so it is
+	// subject to the same rule. Windows does not route 0.0.0.0 to the local
+	// host
+	TEST_CHECK(!websocket_tracker_connects("/admin/delete?id=1", failed, {}, "0.0.0.0"));
+	TEST_CHECK(failed);
+
+	// the conventional path still reaches the listener there, so the case
+	// above is not just a failure to connect
+	TEST_CHECK(websocket_tracker_connects("/announce", failed, {}, "0.0.0.0"));
+#endif
 
 	TEST_CHECK(websocket_tracker_connects("/announce", failed));
 	TEST_CHECK(websocket_tracker_connects("/", failed));

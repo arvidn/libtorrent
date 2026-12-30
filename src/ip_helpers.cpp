@@ -62,6 +62,12 @@ address normalize_address(address const& a)
 		return a.is_loopback() || a.is_unspecified();
 	}
 
+	bool is_local_host_path(string_view const path)
+	{
+		if (path.substr(0, 9) != "/announce") return false;
+		return path.find_first_of("/\\%", 9) >= path.find_first_of("?#");
+	}
+
 	bool is_link_local(address const& a)
 	{
 		if (a.is_v6())
