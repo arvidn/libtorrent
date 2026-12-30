@@ -470,7 +470,8 @@ std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s,
 	bool const dht = false,
 	torrent_flags_t const flags = torrent_flags_t{},
 	torrent_handle* th = nullptr,
-	int const num_pieces = 13)
+	int const num_pieces = 13,
+	int const announce_port = 0)
 {
 	std::ofstream out_file;
 	std::ofstream* file = nullptr;
@@ -503,6 +504,7 @@ std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s,
 	sett.set_int(settings_pack::out_enc_policy, settings_pack::pe_disabled);
 	sett.set_bool(settings_pack::enable_outgoing_utp, false);
 	sett.set_bool(settings_pack::enable_incoming_utp, false);
+	sett.set_int(settings_pack::announce_port, announce_port);
 #if TORRENT_ABI_VERSION == 1
 	sett.set_bool(settings_pack::rate_limit_utp, true);
 #endif
@@ -1513,6 +1515,37 @@ TORRENT_TEST(extension_handshake_listen_port)
 	TEST_CHECK(announce_listen_port(65558, false) != 22);
 	TEST_CHECK(announce_listen_port(0x100000016, false) != 22);
 	TEST_CHECK(announce_listen_port(22, true) != 22);
+}
+
+TORRENT_TEST(extension_handshake_announce_port)
+{
+	auto const outgoing_port = [](int const announce_port) {
+		info_hash_t ih;
+		std::shared_ptr<lt::session> ses;
+		io_context ios;
+		tcp::socket s(ios);
+		setup_peer(
+			s, ios, ih, ses, false, false, false, torrent_flags_t{}, nullptr, 13, announce_port);
+
+		char recv_buffer[1000];
+		do_handshake(s, ih, recv_buffer);
+		entry const extensions = read_extension_handshake(s, recv_buffer);
+		int const p = int(extensions["p"].integer());
+		int const listen_port = ses->listen_port();
+		s.close();
+		wait_for_disconnect(*ses, "ses");
+		return std::pair<int, int>{p, listen_port};
+	};
+
+	{
+		auto const [p, listen_port] = outgoing_port(0);
+		TEST_EQUAL(p, listen_port);
+	}
+	{
+		auto const [p, listen_port] = outgoing_port(9641);
+		TEST_CHECK(listen_port != 9641);
+		TEST_EQUAL(p, 9641);
+	}
 }
 #endif // TORRENT_DISABLE_EXTENSIONS
 
