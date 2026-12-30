@@ -676,6 +676,7 @@ struct utp_socket_impl
 	bool consume_incoming_data(
 		utp_header const* ph, std::uint8_t const* ptr, int payload_size, time_point now);
 	void update_mtu_limits();
+	bool probe_too_big(int size);
 	void experienced_loss(std::uint32_t seq_nr, time_point now);
 
 	void send_deferred_ack();
@@ -989,6 +990,10 @@ private:
 	// the sequence number of the probe in-flight
 	// this is 0 if there is no probe in flight
 	std::uint16_t m_mtu_seq = 0;
+
+	// the number of MTU probes in a row that were lost even though they were no
+	// larger than the floor. See probe_too_big()
+	std::uint8_t m_floor_probes_lost = 0;
 
 	// this is a counter of how many times the current m_acked_seq_nr
 	// has been ACKed. If it's ACKed more than 3 times, we assume the
