@@ -37,6 +37,7 @@ see LICENSE file.
 #include "libtorrent/aux_/debug_disk_thread.hpp"
 #include "libtorrent/aux_/scope_end.hpp"
 #include "libtorrent/aux_/storage_utils.hpp"
+#include "libtorrent/aux_/unique_ptr.hpp"
 
 #include <functional>
 #include <memory>
@@ -1323,66 +1324,101 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 			}
 		}
 
-		int offset = start * default_block_size;
+		auto block_lens = [&](int const b) {
+			int const off = b * default_block_size;
+			bool const v2_block = b < blocks_in_piece2;
+			bool const v2_done = v2_block && !a.block_hashes[b].is_all_zeros();
+			bool const v1_done = b < hasher_cursor;
+			int const len = (v1 && !v1_done) ? std::min(default_block_size, piece_size - off) : 0;
+			int const len2 =
+				(v2_block && !v2_done) ? std::min(default_block_size, piece_size2 - off) : 0;
+			return std::make_pair(len, len2);
+		};
+
+		auto cached_block = [&](int const b) -> char const* {
+			return b < int(blocks.size()) ? blocks[b] : nullptr;
+		};
+
+		// a read is contiguous in the piece, so only a full block can be
+		// followed by another one in the same read
+		int const max_read_blocks = std::min(64, blocks_to_read);
+		auto missing_run = [&](int const first) {
+			auto const [len, len2] = block_lens(first);
+			int end = first + 1;
+			int bytes = std::max(len, len2);
+			while (end < blocks_to_read && end - first < max_read_blocks
+				&& bytes == (end - first) * default_block_size && cached_block(end) == nullptr)
+			{
+				auto const [next_len, next_len2] = block_lens(end);
+				if (next_len == 0 && next_len2 == 0)
+					break;
+				bytes += std::max(next_len, next_len2);
+				++end;
+			}
+			return std::make_pair(end, bytes);
+		};
+
+		// scratch holds blocks [run_start, run_end). The v2 bytes of a block
+		// are a prefix of its v1 bytes (see the not_in_cache path below), so
+		// one read serves both hashes.
+		aux::unique_ptr<char[]> scratch;
+		int run_start = 0;
+		int run_end = 0;
 		int blocks_read_from_disk = 0;
+		int read_ops = 0;
 		hasher256 ph2;
 		for (int i = start; i < blocks_to_read; ++i)
 		{
-			bool const v2_block = i < blocks_in_piece2;
-			bool const v2_done = v2_block && !a.block_hashes[i].is_all_zeros();
-			bool const v1_done = i < hasher_cursor;
-
-			std::ptrdiff_t const len =
-				(v1 && !v1_done) ? std::min(default_block_size, piece_size - offset) : 0;
-			std::ptrdiff_t const len2 = (v2_block && !v2_done) ? std::min(default_block_size, piece_size2 - offset) : 0;
-
+			auto const [len, len2] = block_lens(i);
 			if (len == 0 && len2 == 0)
-			{
-				offset += default_block_size;
 				continue;
-			}
 
-			ph2.reset();
-			char const* buf = (i < int(blocks.size())) ? blocks[i] : nullptr;
+			char const* buf = cached_block(i);
 			if (buf == nullptr)
 			{
-				DLOG("do_hash: reading (piece: %d block: %d)\n", int(a.piece), i);
-
-				j->error.ec.clear();
-
-				if (len > 0)
+				if (i >= run_end)
 				{
-					TORRENT_ASSERT(ph);
-					auto const flags =
-						v2_block && !v2_done ? (j->flags & ~disk_interface::flush_piece) : j->flags;
+					int run_bytes = 0;
+					std::tie(run_end, run_bytes) = missing_run(i);
+					run_start = i;
 
-					j->storage->hash(m_settings, ph->ctx(), len, a.piece
-						, offset, file_mode, flags, j->error);
-					++blocks_read_from_disk;
+					DLOG("do_hash: reading (piece: %d blocks: [%d, %d))\n",
+						int(a.piece),
+						run_start,
+						run_end);
+
+					// later runs start past i, so they fit in this allocation
+					if (!scratch)
+						scratch = aux::make_unique<char[]>(std::ptrdiff_t(
+							std::min(max_read_blocks, blocks_to_read - i) * default_block_size));
+
+					j->error.ec.clear();
+					j->storage->read(m_settings,
+						{scratch.get(), run_bytes},
+						a.piece,
+						run_start * default_block_size,
+						file_mode,
+						j->flags,
+						j->error);
+					if (j->error)
+						break;
+					++read_ops;
+					blocks_read_from_disk += run_end - run_start;
 				}
-				if (len2 > 0)
-				{
-					j->storage->hash2(m_settings, ph2, len2, a.piece, offset
-						, file_mode, j->flags, j->error);
-					++blocks_read_from_disk;
-				}
-				if (j->error)
-					break;
+				buf = scratch.get() + (i - run_start) * default_block_size;
 			}
-			else
+
+			if (len > 0)
 			{
-				if (len > 0)
-				{
-					TORRENT_ASSERT(ph);
-					ph->update({ buf, len });
-				}
-				if (len2 > 0)
-					ph2.update({buf, len2});
+				TORRENT_ASSERT(ph);
+				ph->update({buf, len});
 			}
-			offset += default_block_size;
-
 			if (len2 > 0)
+			{
+				ph2.reset();
+				ph2.update({buf, len2});
 				a.block_hashes[i] = ph2.final();
+			}
 		}
 
 		if (v1)
@@ -1400,7 +1436,7 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 			if (blocks_read_from_disk > 0)
 				m_stats_counters.inc_stats_counter(counters::num_pieces_read_back);
 			m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks_read_from_disk);
-			m_stats_counters.inc_stats_counter(counters::num_read_ops, blocks_read_from_disk);
+			m_stats_counters.inc_stats_counter(counters::num_read_ops, read_ops);
 			m_stats_counters.inc_stats_counter(counters::disk_hash_time, read_time);
 			m_stats_counters.inc_stats_counter(counters::disk_job_time, read_time);
 		}
@@ -1433,7 +1469,7 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 		auto const start_time = aux::steady_clock::now();
 
 		int const read_len = v1 ? piece_size : piece_size2;
-		auto buf = std::make_unique<char[]>(std::size_t(read_len));
+		auto buf = aux::make_unique<char[]>(std::ptrdiff_t(read_len));
 		span<char> const buf_span{buf.get(), read_len};
 
 		j->error.ec.clear();
