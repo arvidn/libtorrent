@@ -38,8 +38,10 @@ see LICENSE file.
 #include "libtorrent/aux_/pread_storage.hpp"
 #include "libtorrent/aux_/file_pool.hpp"
 #include "libtorrent/aux_/storage_utils.hpp"
+#include "libtorrent/aux_/path.hpp" // for create_directories, combine_path
 
 using namespace std::chrono_literals;
+using namespace std::string_literals;
 
 using disk_test_mode_t = lt::flags::bitfield_flag<std::uint32_t, struct disk_test_mode_tag>;
 
@@ -1218,6 +1220,125 @@ TORRENT_TEST(disk_io_partial_read_fence_pread)
 {
 	unaligned_cross_block_read_impl(
 		lt::pread_disk_io_constructor, 0x8000, read_case::partial_fence);
+}
+
+// a hash job reads the blocks missing from the cache back in runs of
+// consecutive blocks, at most 64 per read. The piece is put on disk before the
+// storage is added, so neither hash of the missing blocks is known, and each
+// read serves both. With blocks 0 and 5 cached, the reads are [1, 5), [6, 70)
+// and [70, 128). The last one ends with the partial last block of file-0 and a
+// pad file
+TORRENT_TEST(pread_disk_io_coalesced_read_back)
+{
+	lt::io_context ios;
+	lt::counters cnt;
+	lt::settings_pack sett = lt::default_settings();
+	sett.set_int(lt::settings_pack::aio_threads, 1);
+	sett.set_int(lt::settings_pack::hashing_threads, 0);
+	std::unique_ptr<lt::disk_interface> const disk_thread =
+		lt::pread_disk_io_constructor(ios, sett, cnt);
+	// ~pread_disk_io asserts that abort() has been called
+	auto const abort_guard = lt::aux::scope_end([&] { disk_thread->abort(true); });
+
+	int const block_size = lt::default_block_size;
+	int const piece_size = 128 * block_size;
+	int const pad_size = 24 * 1024;
+	int const file_size = piece_size - pad_size;
+	lt::file_storage fs;
+	fs.set_piece_length(piece_size);
+	fs.add_file("coalesced_read_back/file-0", file_size, {});
+	fs.add_file("coalesced_read_back/.pad/" + std::to_string(pad_size),
+		pad_size,
+		lt::file_storage::flag_pad_file);
+	fs.add_file("coalesced_read_back/file-1", piece_size, {});
+	fs.set_num_pieces(2);
+
+	lt::piece_index_t const piece{0};
+	std::vector<char> buffer = generate_piece(piece, piece_size);
+	std::fill(buffer.begin() + file_size, buffer.end(), char(0));
+
+	std::string const save_path = "coalesced_read_back_store"s;
+	{
+		lt::error_code ec;
+		lt::create_directories(lt::combine_path(save_path, "coalesced_read_back"), ec);
+		TEST_CHECK(!ec);
+		ofstream f(lt::combine_path(save_path, "coalesced_read_back/file-0").c_str());
+		f.write(buffer.data(), file_size);
+	}
+
+	lt::storage_holder const storage =
+		add_test_torrent(*disk_thread, fs, save_path.c_str(), true, true);
+
+	lt::hasher h1;
+	h1.update(buffer);
+	lt::sha1_hash const expected_v1 = h1.final();
+	int const blocks_in_piece2 = fs.blocks_in_piece2(piece);
+	TEST_EQUAL(blocks_in_piece2, 127);
+	std::vector<lt::sha256_hash> expected_v2;
+	for (int b = 0; b < blocks_in_piece2; ++b)
+	{
+		int const off = b * block_size;
+		lt::hasher256 h2;
+		h2.update({buffer.data() + off, std::min(block_size, file_size - off)});
+		expected_v2.push_back(h2.final());
+	}
+
+	int writes_done = 0;
+	for (int const block : {0, 5})
+	{
+		disk_thread->async_write(storage,
+			lt::peer_request{piece, block * block_size, block_size},
+			buffer.data() + block * block_size,
+			{},
+			[&](lt::storage_error const& ec) {
+				TEST_CHECK(!ec);
+				++writes_done;
+			});
+	}
+
+	std::vector<lt::sha256_hash> v2_hashes(static_cast<std::size_t>(blocks_in_piece2));
+	bool hashed = false;
+	disk_thread->async_hash(storage,
+		piece,
+		v2_hashes,
+		lt::disk_interface::v1_hash,
+		[&](lt::piece_index_t, lt::sha1_hash const& h, lt::storage_error const& e) {
+			TEST_CHECK(!e.ec);
+			TEST_EQUAL(h, expected_v1);
+			hashed = true;
+		});
+	disk_thread->submit_jobs();
+
+	auto const wait_for = [&](auto const& done) {
+		auto const start_time = lt::aux::time_now();
+		while (!done())
+		{
+			ios.run_for(5ms);
+			if (lt::aux::time_now() - start_time > 10s)
+			{
+				TEST_ERROR("timeout");
+				break;
+			}
+		}
+	};
+	wait_for([&] { return hashed; });
+
+	// release_files is a fence, the writes are flushed before it runs. Raising
+	// it while the hash job is outstanding would flush and evict the cached
+	// blocks before they are hashed
+	bool released = false;
+	disk_thread->async_release_files(storage, [&] { released = true; });
+	disk_thread->submit_jobs();
+	wait_for([&] { return released && writes_done == 2; });
+
+	TEST_CHECK(hashed);
+	for (int b = 0; b < blocks_in_piece2; ++b)
+	{
+		if (v2_hashes[std::size_t(b)] != expected_v2[std::size_t(b)])
+			TEST_ERROR("v2 hash mismatch at block " + std::to_string(b));
+	}
+	TEST_EQUAL(cnt[lt::counters::num_read_ops], 3);
+	TEST_EQUAL(cnt[lt::counters::num_read_back], 126);
 }
 
 // flushing a piece with missing blocks counts only the blocks that were written
