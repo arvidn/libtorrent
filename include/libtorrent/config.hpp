@@ -93,6 +93,7 @@ see LICENSE file.
 
 #ifdef __NetBSD__
 #define TORRENT_HAS_FSYNC_RANGE 1
+#define TORRENT_HAS_FSTATVFS 1
 #endif
 
 #if defined __APPLE__
@@ -181,7 +182,9 @@ see LICENSE file.
 #define TORRENT_HAS_COPY_FILE_RANGE 1
 #endif
 
+#if !defined(__UCLIBC_HAS_LINUXTHREADS__)
 #define TORRENT_HAS_PTHREAD_SET_NAME 1
+#endif
 #define TORRENT_HAS_SYMLINK 1
 #define TORRENT_USE_MADVISE 1
 #define TORRENT_USE_NETLINK 1
@@ -611,6 +614,10 @@ see LICENSE file.
 
 #ifndef TORRENT_HAS_FSYNC_RANGE
 #define TORRENT_HAS_FSYNC_RANGE 0
+#endif
+
+#ifndef TORRENT_HAS_FSTATVFS
+#define TORRENT_HAS_FSTATVFS 0
 #endif
 
 // if pwritev() exists

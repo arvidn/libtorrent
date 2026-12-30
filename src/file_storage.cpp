@@ -1726,77 +1726,104 @@ TORRENT_VERSION_NAMESPACE_4_END
 
 namespace aux {
 
-	bool files_compatible(file_storage const& lhs, file_storage const& rhs)
+#if TORRENT_ABI_VERSION < 4
+bool same_file_layout(file_storage const& lhs, file_storage const& rhs)
+{
+	if (lhs.num_files() != rhs.num_files())
+		return false;
+
+	// with the same number of files, equal sizes imply equal offsets
+	for (auto const i : lhs.file_range())
 	{
-		if (lhs.num_files() != rhs.num_files())
-			return false;
-
-		if (lhs.total_size() != rhs.total_size())
-			return false;
-
-		if (lhs.piece_length() != rhs.piece_length())
-			return false;
-
-		// files_compatible()'s only caller (torrent_info.cpp) builds lhs
-		// and rhs from the same "name"/"name.utf-8" key of a single info
-		// dict, so they're always the same torrent; path_chain_equal()
-		// below relies on this rather than separately comparing name()
-		TORRENT_ASSERT_PRECOND(lhs.name() == rhs.name());
-
-		// for compatibility, only non-empty, non-pad files matter (symlinks
-		// are always empty, but always relevant, since their target still
-		// needs to match). those files all need to match in index, name,
-		// size and offset
-		for (file_index_t i : lhs.file_range())
+		if (lhs.file_size(i) != rhs.file_size(i) || lhs.pad_file_at(i) != rhs.pad_file_at(i))
 		{
-			bool const lhs_relevant = !lhs.pad_file_at(i)
-				&& (lhs.file_size(i) > 0 || (lhs.file_flags(i) & file_storage::flag_symlink));
-			bool const rhs_relevant = !rhs.pad_file_at(i)
-				&& (rhs.file_size(i) > 0 || (rhs.file_flags(i) & file_storage::flag_symlink));
-
-			if (lhs_relevant != rhs_relevant)
-				return false;
-
-			if (!lhs_relevant) continue;
-
-			// we deliberately ignore file attributes like "hidden",
-			// "executable" and mtime here. It's not critical they match.
-			// cheap checks first, the path walk below is the expensive one
-			if (lhs.pad_file_at(i) != rhs.pad_file_at(i) || lhs.file_offset(i) != rhs.file_offset(i)
-				|| lhs.file_size(i) != rhs.file_size(i))
-			{
-				return false;
-			}
-
-			// compare paths (and, for symlinks, targets) one path_element
-			// at a time instead of building either side's full path
-			// string. Both sides always come from parsing a .torrent file
-			// (see torrent_info.cpp), so every chain here is split, never
-			// the single, unsplit path_element an absolute rename produces.
-			if (!lhs.path_chain_equal(
-					lhs.m_files[i].path_element_index, rhs, rhs.m_files[i].path_element_index))
-			{
-				return false;
-			}
-
-			// symlink_element_index aliases root_offset in file_entry's
-			// union, so it's only meaningful when symlink_attribute is set;
-			// check both sides agree on that before reading it on either
-			bool const lhs_symlink = bool(lhs.file_flags(i) & file_storage::flag_symlink);
-			bool const rhs_symlink = bool(rhs.file_flags(i) & file_storage::flag_symlink);
-			if (lhs_symlink != rhs_symlink)
-				return false;
-
-			if (lhs_symlink
-				&& !lhs.path_chain_equal(lhs.m_files[i].symlink_element_index,
-					rhs,
-					rhs.m_files[i].symlink_element_index))
-			{
-				return false;
-			}
+			return false;
 		}
-		return true;
+
+		// renames don't affect symlinks, a difference means a remap. Restoring
+		// it as a rename would put the original symlink at the remapped path
+		auto const lhs_link = lhs.file_flags(i) & file_storage::flag_symlink;
+		auto const rhs_link = rhs.file_flags(i) & file_storage::flag_symlink;
+		if (lhs_link != rhs_link)
+			return false;
+		if (lhs_link && lhs.symlink(i) != rhs.symlink(i))
+			return false;
 	}
+	return true;
+}
+#endif
+
+bool files_compatible(file_storage const& lhs, file_storage const& rhs)
+{
+	if (lhs.num_files() != rhs.num_files())
+		return false;
+
+	if (lhs.total_size() != rhs.total_size())
+		return false;
+
+	if (lhs.piece_length() != rhs.piece_length())
+		return false;
+
+	// files_compatible()'s only caller (torrent_info.cpp) builds lhs
+	// and rhs from the same "name"/"name.utf-8" key of a single info
+	// dict, so they're always the same torrent; path_chain_equal()
+	// below relies on this rather than separately comparing name()
+	TORRENT_ASSERT_PRECOND(lhs.name() == rhs.name());
+
+	// for compatibility, only non-empty, non-pad files matter (symlinks
+	// are always empty, but always relevant, since their target still
+	// needs to match). those files all need to match in index, name,
+	// size and offset
+	for (file_index_t i : lhs.file_range())
+	{
+		bool const lhs_relevant = !lhs.pad_file_at(i)
+			&& (lhs.file_size(i) > 0 || (lhs.file_flags(i) & file_storage::flag_symlink));
+		bool const rhs_relevant = !rhs.pad_file_at(i)
+			&& (rhs.file_size(i) > 0 || (rhs.file_flags(i) & file_storage::flag_symlink));
+
+		if (lhs_relevant != rhs_relevant)
+			return false;
+
+		if (!lhs_relevant)
+			continue;
+
+		// we deliberately ignore file attributes like "hidden",
+		// "executable" and mtime here. It's not critical they match.
+		// cheap checks first, the path walk below is the expensive one
+		if (lhs.pad_file_at(i) != rhs.pad_file_at(i) || lhs.file_offset(i) != rhs.file_offset(i)
+			|| lhs.file_size(i) != rhs.file_size(i))
+		{
+			return false;
+		}
+
+		// compare paths (and, for symlinks, targets) one path_element
+		// at a time instead of building either side's full path
+		// string. Both sides always come from parsing a .torrent file
+		// (see torrent_info.cpp), so every chain here is split, never
+		// the single, unsplit path_element an absolute rename produces.
+		if (!lhs.path_chain_equal(
+				lhs.m_files[i].path_element_index, rhs, rhs.m_files[i].path_element_index))
+		{
+			return false;
+		}
+
+		// symlink_element_index aliases root_offset in file_entry's
+		// union, so it's only meaningful when symlink_attribute is set;
+		// check both sides agree on that before reading it on either
+		bool const lhs_symlink = bool(lhs.file_flags(i) & file_storage::flag_symlink);
+		bool const rhs_symlink = bool(rhs.file_flags(i) & file_storage::flag_symlink);
+		if (lhs_symlink != rhs_symlink)
+			return false;
+
+		if (lhs_symlink
+			&& !lhs.path_chain_equal(
+				lhs.m_files[i].symlink_element_index, rhs, rhs.m_files[i].symlink_element_index))
+		{
+			return false;
+		}
+	}
+	return true;
+}
 
 	template <typename FileStorage>
 	index_range<piece_index_t> file_piece_range_exclusive(

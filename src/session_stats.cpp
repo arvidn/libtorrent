@@ -417,6 +417,32 @@ namespace {
 		METRIC(disk, num_read_ahead_issued_blocks),
 		METRIC(disk, num_read_ahead_wasted_blocks),
 
+		// the number of blocks written by each pass of a disk cache flush. The
+		// complete pass writes pieces that are complete and hashed. The cheap
+		// pass writes hashed blocks of incomplete pieces. The expensive pass
+		// runs when the cache is full, and writes any block, including ones
+		// that have not been hashed yet. Blocks written when a torrent is
+		// stopped, moved or has its files released are not included. Only the
+		// pread disk I/O back-end updates these.
+		METRIC(disk, flush_complete_blocks),
+		METRIC(disk, flush_cheap_blocks),
+		METRIC(disk, flush_expensive_blocks),
+
+		// the number of v1 pieces that had a block evicted from the disk cache
+		// before it was hashed. Each such piece needs to be read back from disk
+		// to compute its hash. ``num_pieces_read_back`` is the number of pieces
+		// in the disk cache that had at least one block read back from disk in
+		// order to compute its hash. Unlike ``num_read_back``, it excludes pieces
+		// hashed entirely from disk, such as when checking files. Only the
+		// pread disk I/O back-end updates these.
+		METRIC(disk, num_damaged_pieces),
+		METRIC(disk, num_pieces_read_back),
+
+		// the total time, in microseconds, peers were stopped from receiving
+		// more data because the disk queue was full. Updated by the pread and
+		// mmap disk I/O back-ends.
+		METRIC(disk, back_pressure_time),
+
 		// for each kind of disk job, a counter of how many jobs of that kind
 		// are currently blocked by a disk fence
 		METRIC(disk, num_fenced_read),

@@ -31,11 +31,16 @@
 
 2.1.4 not released
 
+	* bump default disk cache to 200 MiB
+	* fix whole_pieces_threshold never taking effect for torrents with pieces larger than 8 MiB
+	* preserve exponential backoff when reconnecting to the i2p SAM bridge
+	* fix i2p peers connecting to each other at the same time losing both connections
 	* ignore UPnP devices whose control URL holds un-encoded control characters
 	* look up i2p peer destinations when connecting, rather than when learning about them
 	* fix data race adding a session plugin while another thread pops alerts
 	* reject IPv4-mapped IPv6 UPnP device hosts that resolve to the local host
 	* fix incoming i2p connections after the SAM bridge restarts
+	* reconnect when the i2p SAM bridge restarts on the same port
 	* fix per socket-type peer counters for SSL peers, SSL uTP peers were counted as half-open
 	* also treat torrents added with i2p trackers in add_torrent_params::trackers as i2p torrents
 	* add allow_i2p_peers and allow_clearnet_peers torrent flags, to control peer networks per torrent

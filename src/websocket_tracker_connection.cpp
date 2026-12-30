@@ -44,6 +44,7 @@ see LICENSE file.
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace libtorrent::aux {
@@ -183,23 +184,35 @@ bool websocket_tracker_connection::prune_non_stopped_requests()
 	error_code const ec = errors::announce_skipped;
 	bool has_stopped = false;
 
-	// erasing is the common case, so do it in one pass rather than paying
-	// for an O(n) shift on every deque::erase() of a single element.
-	auto const pending_end =
-		std::remove_if(m_pending.begin(), m_pending.end(), [&](auto const& item) {
-			auto const* req = std::get_if<tracker_request>(&std::get<0>(item));
-			if (!req)
-				return false;
-			if (req->event == event_t::stopped)
-			{
-				has_stopped = true;
-				return false;
-			}
+	// a request_callback may queue a new request on this connection, so
+	// report only once both containers are no longer being iterated
+	std::vector<std::pair<std::weak_ptr<request_callback>, tracker_request>> to_abort;
+	// with the storage reserved, the compaction pass cannot throw, so
+	// m_pending is never left partially compacted
+	static_assert(std::is_nothrow_move_constructible_v<decltype(to_abort)::value_type>);
+	static_assert(std::is_nothrow_move_assignable_v<decltype(m_pending)::value_type>);
+	to_abort.reserve(m_pending.size() + m_callbacks.size());
 
-			report_error(std::get<1>(item), *req, ec, operation_t::bittorrent);
-			return true;
-		});
-	m_pending.erase(pending_end, m_pending.end());
+	// erasing is the common case, so compact in one pass rather than paying
+	// for an O(n) shift on every deque::erase() of a single element.
+	// std::remove_if() would not allow moving the pruned entries out
+	auto out = m_pending.begin();
+	for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
+	{
+		auto& [msg, cb] = *it;
+		auto* const req = std::get_if<tracker_request>(&msg);
+		if (req && req->event != event_t::stopped)
+		{
+			to_abort.emplace_back(std::move(cb), std::move(*req));
+			continue;
+		}
+		if (req)
+			has_stopped = true;
+		if (it != out)
+			*out = std::move(*it);
+		++out;
+	}
+	m_pending.erase(out, m_pending.end());
 
 	for (auto it = m_callbacks.begin(); it != m_callbacks.end();)
 	{
@@ -215,9 +228,12 @@ bool websocket_tracker_connection::prune_non_stopped_requests()
 			continue;
 		}
 
-		report_error(it->second.cb, it->second.req, ec, operation_t::bittorrent);
+		to_abort.emplace_back(std::move(it->second.cb), std::move(it->second.req));
 		it = m_callbacks.erase(it);
 	}
+
+	for (auto const& [cb, req] : to_abort)
+		report_error(cb, req, ec, operation_t::bittorrent);
 
 	return has_stopped;
 }

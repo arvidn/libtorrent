@@ -1895,10 +1895,15 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		// the verification function verifies the distinguished name
 		// of a peer certificate to make sure it matches the info-hash
-		// of the torrent, or that it's a "star-cert"
+		// of the torrent, or that it's a "star-cert". The context is shared
+		// with tracker requests, which may outlive the torrent
+		TORRENT_ASSERT(!weak_from_this().expired());
 		ctx->set_verify_callback(
-				std::bind(&torrent::verify_peer_cert, this, _1, _2)
-				, ec);
+			[weak_self = weak_from_this()](bool const preverified, ssl::verify_context& vctx) {
+				auto const self = weak_self.lock();
+				return self && self->verify_peer_cert(preverified, vctx);
+			},
+			ec);
 		if (ec)
 		{
 			set_error(ec, torrent_status::error_file_ssl_ctx);
@@ -2032,6 +2037,13 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			// tracker endpoints are bound to plaintext listen sockets, they
 			// need to be rebuilt against the SSL listen sockets
 			m_trackers.invalidate_endpoints();
+#if TORRENT_USE_RTC
+			if (m_rtc_signaling)
+			{
+				m_rtc_signaling->close();
+				m_rtc_signaling.reset();
+			}
+#endif
 		}
 #ifdef TORRENT_SSL_PEERS
 		// covers both a certificate that just failed to verify above, and
@@ -2073,6 +2085,55 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		// --- MAPPED FILES ---
 		file_storage const& fs = m_torrent_file->layout();
+		file_storage const& storage_fs = m_torrent_file->files_impl();
+#if TORRENT_ABI_VERSION < 4
+		// renames are saved against layout(). Files moved by the deprecated
+		// remap_files() can't be expressed as renames, recording them would
+		// associate the original files with the wrong data on resume
+		bool const remapped = &storage_fs != &fs && !aux::same_file_layout(storage_fs, fs);
+#else
+		bool const remapped = false;
+#endif
+		// a torrent_info built directly from an info-dict, or reused without
+		// its add_torrent_params::renamed_files, has no duplicate filenames
+		// resolved. Renames imported below override these. This is best
+		// effort, the torrent may have been loaded with a higher
+		// max_duplicate_filenames, with all renames in add_torrent_params.
+		// The renames apply to the file indices of the storage, which is built
+		// from files_impl(). It's only different from layout() after the
+		// deprecated remap_files() or rename_file()
+		if (!remapped)
+		{
+			error_code ec;
+			load_torrent_limits cfg;
+			cfg.sanitize_flags = m_sanitize_flags;
+			if (cfg.sanitize_flags & path_sanitize_flags::deduplicate_per_directory)
+			{
+				auto const resolved = aux::resolve_directory_duplicates(storage_fs, cfg, ec);
+				if (!ec)
+					m_renamed_files.import_path_elements(storage_fs, resolved);
+			}
+			else if (cfg.sanitize_flags & path_sanitize_flags::deduplicate_full_path)
+			{
+				auto const resolved = aux::resolve_duplicate_filenames(storage_fs, cfg, ec);
+				if (!ec)
+					m_renamed_files.import_filenames(storage_fs, resolved);
+			}
+		}
+#if TORRENT_ABI_VERSION < 4
+		// a torrent_info may carry renames (e.g. resolved duplicate filenames)
+		// that never made it into add_torrent_params::renamed_files. Record
+		// them, or they will be missing from the resume data
+		if (&storage_fs != &fs && !remapped)
+		{
+			for (auto const i : fs.file_range())
+			{
+				std::string const path = storage_fs.file_path(i);
+				if (path != fs.file_path(i))
+					m_renamed_files.rename_file(fs, i, path);
+			}
+		}
+#endif
 		if (m_add_torrent_params)
 		{
 			m_renamed_files.import_filenames(fs, m_add_torrent_params->renamed_files);
@@ -6688,8 +6749,8 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 			return;
 		}
 
-		// abort() released m_rtc_signaling, don't recreate it
-		if (m_flags & torrent_internal_flags::torrent_aborted)
+		// abort() and do_pause() released m_rtc_signaling, don't recreate it
+		if (!rtc_accepts_peers())
 		{
 			handler(boost::asio::error::operation_aborted, {});
 			return;
@@ -6699,9 +6760,12 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 		if (!m_rtc_signaling)
 		{
 			TORRENT_ASSERT(count > 0);
-			m_rtc_signaling = std::make_shared<aux::rtc_signaling>(m_ses.get_context()
-				, this
-				, std::bind(&torrent::on_rtc_stream, this, _1));
+			m_rtc_signaling = std::make_shared<aux::rtc_signaling>(m_ses.get_context(),
+				weak_from_this(),
+				[weak_self = weak_from_this()](aux::rtc_stream_init init) {
+					if (auto const self = weak_self.lock())
+						self->on_rtc_stream(std::move(init));
+				});
 		}
 
 		m_rtc_signaling->generate_offers(count, std::move(handler));
@@ -6717,34 +6781,37 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 		return allow_clearnet_peers();
 	}
 
+	bool torrent::rtc_accepts_peers() const
+	{
+		// WebRTC peers bypass incoming_connection() and attach_to_torrent(),
+		// which enforce this for other peers
+		return !(m_flags & torrent_internal_flags::torrent_aborted) && !is_paused()
+			&& !graceful_pause();
+	}
+
 	void torrent::on_rtc_offer(aux::rtc_offer const& offer)
 	{
-		if (!rtc_allowed())
+		if (!rtc_allowed() || !rtc_accepts_peers())
 			return;
-		if (m_flags & torrent_internal_flags::torrent_aborted)
-			return;
-		TORRENT_ASSERT(m_rtc_signaling);
-		if(m_rtc_signaling) m_rtc_signaling->process_offer(offer);
+		// do_pause() may have released m_rtc_signaling, the tracker can
+		// still relay to us before we announce new offers
+		if (m_rtc_signaling)
+			m_rtc_signaling->process_offer(offer);
 	}
 
 	void torrent::on_rtc_answer(aux::rtc_answer const& answer)
 	{
-		if (!rtc_allowed())
+		if (!rtc_allowed() || !rtc_accepts_peers())
 			return;
-		if (m_flags & torrent_internal_flags::torrent_aborted)
-			return;
-		TORRENT_ASSERT(m_rtc_signaling);
-		if(m_rtc_signaling) m_rtc_signaling->process_answer(answer);
+		if (m_rtc_signaling)
+			m_rtc_signaling->process_answer(answer);
 	}
 
 	void torrent::on_rtc_stream(aux::rtc_stream_init stream_init)
 	{
-		// WebRTC may have been disallowed while the negotiation was in flight,
-		// e.g. this turned out to be an SSL torrent or a proxy was enabled
-		if (!rtc_allowed())
-			return;
-
-		if (m_flags & torrent_internal_flags::torrent_aborted)
+		// the torrent may have become an SSL torrent while the data channel
+		// was negotiated, or been paused
+		if (!rtc_allowed() || !rtc_accepts_peers())
 			return;
 
 		aux::socket_type s(aux::rtc_stream(m_ses.get_context(), stream_init));
@@ -10516,6 +10583,16 @@ namespace {
 		// regardless of whether an extension below defers the rest of the
 		// pause handling
 		update_state_timers();
+
+#if TORRENT_USE_RTC
+		// offers still gathering would otherwise be announced after our
+		// stopped event
+		if (m_rtc_signaling)
+		{
+			m_rtc_signaling->close();
+			m_rtc_signaling.reset();
+		}
+#endif
 
 		// this torrent may be about to consider itself inactive. If so, we want
 		// to prevent it from doing so, since it's being paused unconditionally
