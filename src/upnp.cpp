@@ -1615,6 +1615,7 @@ void upnp::on_upnp_unmap_response(error_code const& e
 		, portmap_transport::upnp, m_listen_handle);
 
 	d.mapping[mapping].protocol = portmap_protocol::none;
+	d.mapping[mapping].expires = max_time();
 
 	// free the slot in global mappings
 	auto pred = [mapping](rootdevice const& rd)
