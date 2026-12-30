@@ -1344,6 +1344,14 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 			if (l->udp_sock)
 			{
 				l->udp_sock->sock.close();
+
+				// uTP sockets can only time out without a UDP socket
+#ifdef TORRENT_SSL_PEERS
+				if (l->ssl == transport::ssl)
+					m_ssl_utp_socket_manager.remove_udp_socket(l);
+				else
+#endif
+					m_utp_socket_manager.remove_udp_socket(l);
 			}
 		}
 
