@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* fix binding sockets to a network device on macOS, for IPv6 and on macOS 14 and earlier
 	* bump default disk cache to 200 MiB
 	* fix whole_pieces_threshold never taking effect for torrents with pieces larger than 8 MiB
 	* preserve exponential backoff when reconnecting to the i2p SAM bridge

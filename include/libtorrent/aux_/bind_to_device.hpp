@@ -37,7 +37,9 @@ see LICENSE file.
 
 namespace libtorrent { namespace aux {
 
-#if defined SO_BINDTODEVICE
+// the macOS 15 SDK defines SO_BINDTODEVICE, but earlier kernels, which we may
+// still be deployed on, don't support it. IP_BOUND_IF works on all of them
+#if defined SO_BINDTODEVICE && !defined __APPLE__
 
 	struct bind_to_device
 	{
@@ -68,9 +70,16 @@ namespace libtorrent { namespace aux {
 	{
 		explicit bind_to_device(unsigned int idx): m_value(idx) {}
 		template<class Protocol>
-		int level(Protocol const&) const { return IPPROTO_IP; }
-		template<class Protocol>
-		int name(Protocol const&) const { return IP_BOUND_IF; }
+		int level(Protocol const& p) const
+		{
+			return p.family() == AF_INET6 ? IPPROTO_IPV6 : IPPROTO_IP;
+		}
+		template <class Protocol>
+		int name(Protocol const& p) const
+		{
+			// IPv6 sockets reject IP_BOUND_IF, they have their own option
+			return p.family() == AF_INET6 ? IPV6_BOUND_IF : IP_BOUND_IF;
+		}
 		template<class Protocol>
 		char const* data(Protocol const&) const { return reinterpret_cast<char const*>(&m_value); }
 		template<class Protocol>
