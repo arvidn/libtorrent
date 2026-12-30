@@ -1640,6 +1640,30 @@ TORRENT_TEST(resume_save_load_resume)
 	TEST_EQUAL(l[2], 3_pri);
 }
 
+// the timestamps have to be saved the way they were loaded. These are too far
+// away to be represented as a time_point32
+TORRENT_TEST(resume_save_load_activity_time)
+{
+	lt::session ses(settings());
+	add_torrent_params p = generate_torrent();
+	p.save_path = ".";
+	p.last_download = -1000000000;
+	p.last_upload = -1000000001;
+	torrent_handle h = ses.add_torrent(std::move(p));
+
+	h.save_resume_data();
+
+	save_resume_data_alert const* a =
+		alert_cast<save_resume_data_alert>(wait_for_alert(ses, save_resume_data_alert::alert_type));
+
+	TEST_CHECK(a);
+	if (a == nullptr)
+		return;
+
+	TEST_EQUAL(a->params.last_download, -1000000000);
+	TEST_EQUAL(a->params.last_upload, -1000000001);
+}
+
 TORRENT_TEST(file_priorities_resume)
 {
 	lt::session ses(settings());

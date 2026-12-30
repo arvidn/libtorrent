@@ -1382,7 +1382,7 @@ namespace libtorrent::aux {
 		// that are not private
 		void lsd_announce();
 
-		void update_last_upload() { m_last_upload = aux::time_now32(); }
+		void update_last_upload() { m_last_upload = aux::posix_time(); }
 
 		void set_apply_ip_filter(bool b);
 		bool apply_ip_filter() const { return m_apply_ip_filter; }
@@ -1952,10 +1952,6 @@ namespace libtorrent::aux {
 
 // ----
 
-		// the timestamp of the last piece passed for this torrent specified in
-		// seconds since epoch.
-		time_point32 m_last_download{seconds32(0)};
-
 		// the number of peer connections to seeds. This should be the same as
 		// counting the peer connections that say true for is_seed()
 		std::uint16_t m_num_seeds = 0;
@@ -1964,9 +1960,10 @@ namespace libtorrent::aux {
 		// m_num_seeds, but have not yet been connected
 		std::uint16_t m_num_connecting_seeds = 0;
 
-		// the timestamp of the last byte uploaded from this torrent specified in
-		// seconds since epoch.
-		time_point32 m_last_upload{seconds32(0)};
+		// the posix time of the last piece passed for this torrent, and of the
+		// last byte uploaded from it. 0 means never
+		std::time_t m_last_download;
+		std::time_t m_last_upload;
 
 		// user data as passed in by add_torrent_params
 		client_data_t m_userdata;

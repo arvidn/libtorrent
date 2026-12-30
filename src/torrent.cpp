@@ -294,8 +294,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		, m_announce_to_dht(!(p.flags & torrent_flags::paused))
 		, m_ssl_torrent(false)
 		, m_deleted(false)
-		, m_last_download(aux::from_time_t(p.last_download))
-		, m_last_upload(aux::from_time_t(p.last_upload))
+		, m_last_download(p.last_download)
+		, m_last_upload(p.last_upload)
 		, m_userdata(p.userdata)
 		, m_auto_managed(bool(p.flags & torrent_flags::auto_managed))
 		, m_current_gauge_state(static_cast<std::uint32_t>(no_gauge_state))
@@ -5061,7 +5061,7 @@ bool trigger_announce(aux::session_interface& ses,
 				// is deallocated by the torrent once it starts seeding
 			}
 
-			m_last_download = aux::time_now32();
+			m_last_download = aux::posix_time();
 
 #ifndef TORRENT_DISABLE_SHARE_MODE
 			if (m_share_mode)
@@ -7953,8 +7953,8 @@ bool trigger_announce(aux::session_interface& ses,
 		ret.finished_time = finished_time(now).count();
 		ret.seeding_time = seeding_time(now).count();
 		ret.last_seen_complete = m_last_seen_complete;
-		ret.last_upload = aux::to_time_t(m_last_upload);
-		ret.last_download = aux::to_time_t(m_last_download);
+		ret.last_upload = m_last_upload;
+		ret.last_download = m_last_download;
 
 		ret.num_complete = from_scrape_field(m_complete);
 		ret.num_incomplete = from_scrape_field(m_incomplete);
@@ -13041,20 +13041,20 @@ namespace {
 		st->active_time = active_time(now).count();
 		st->seeding_time = seeding_time(now).count();
 
-		time_point32 const unset{seconds32(0)};
+		std::time_t const posix_now = aux::posix_time();
 
-		st->time_since_upload = m_last_upload == unset ? -1
-			: static_cast<int>(total_seconds(now - m_last_upload));
-		st->time_since_download = m_last_download == unset ? -1
-			: static_cast<int>(total_seconds(now - m_last_download));
+		st->time_since_upload =
+			m_last_upload == 0 ? -1 : static_cast<int>(posix_now - m_last_upload);
+		st->time_since_download =
+			m_last_download == 0 ? -1 : static_cast<int>(posix_now - m_last_download);
 #endif
 
 		st->finished_duration = finished_time(now);
 		st->active_duration = active_time(now);
 		st->seeding_duration = seeding_time(now);
 
-		st->last_upload = m_last_upload;
-		st->last_download = m_last_download;
+		st->last_upload = aux::from_time_t(m_last_upload);
+		st->last_download = aux::from_time_t(m_last_download);
 
 		st->storage_mode = static_cast<storage_mode_t>(m_storage_mode);
 
