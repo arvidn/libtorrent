@@ -942,6 +942,20 @@ void disk_cache::drain_v2_hash_queue(Fun store,
 						if (piece_iter->flags & cached_piece_entry::v1_hashes_flag)
 							++m_num_unhashed;
 					}
+					else if ((piece_iter->flags & cached_piece_entry::v1_hashes_flag)
+						&& int(entry.block) >= piece_iter->hasher_cursor && cbe2.is_flushed()
+						&& !cbe2.has_buf()
+						&& !(piece_iter->flags & cached_piece_entry::damaged_flag))
+					{
+						// the buffer was queue-owned when flush_piece_impl()
+						// flushed the block, so it couldn't know whether we would
+						// re-park it. Dropping it is what loses the data the v1
+						// hasher still needs
+						++m_stats.damaged_pieces;
+						view.modify(piece_iter, [](cached_piece_entry& e) {
+							e.flags |= cached_piece_entry::damaged_flag;
+						});
+					}
 					continue;
 				}
 				auto& wj = std::get<aux::job::write>(j->action);

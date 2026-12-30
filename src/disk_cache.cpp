@@ -838,7 +838,10 @@ Iter disk_cache::flush_piece_impl(View& view,
 			{
 				TORRENT_ASSERT(m_num_unhashed > 0);
 				--m_num_unhashed;
-				damaged = true;
+				// a queue-owned buffer may be re-parked by the v2 drain, which
+				// decides the damage for it
+				if (cache_owned)
+					damaged = true;
 			}
 			if (cache_owned)
 			{
