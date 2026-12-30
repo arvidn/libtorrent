@@ -113,7 +113,7 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 		m_session_options = session_options;
 	}
 
-	void set_session_id(char const* id) { m_id = id; }
+	void set_session_id(string_view id) { m_id = id; }
 
 	void set_local_i2p_endpoint(string_view d) { m_local = d; }
 	std::string const& local_i2p_endpoint() const { return m_local; }
@@ -608,7 +608,7 @@ public:
 		m_sam_socket = std::make_shared<i2p_stream>(m_io_service);
 		m_sam_socket->set_proxy(m_hostname, m_port);
 		m_sam_socket->set_command(i2p_stream::cmd_create_session);
-		m_sam_socket->set_session_id(m_session_id.c_str());
+		m_sam_socket->set_session_id(m_session_id);
 		m_sam_socket->set_session_options(session_options);
 
 		ADD_OUTSTANDING_ASYNC("i2p_stream::on_sam_connect");
