@@ -5571,7 +5571,12 @@ namespace {
 		update_gauge();
 
 		if (filter_updated)
+		{
+			// we need to save this new state
+			set_need_save_resume(torrent_handle::if_config_changed);
+
 			update_peer_interest(was_finished);
+		}
 
 	}
 
