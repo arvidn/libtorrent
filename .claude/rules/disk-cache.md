@@ -21,8 +21,8 @@ The disk cache (`src/disk_cache.cpp`, `include/libtorrent/aux_/disk_cache.hpp`) 
 **Cursors:**
 
 - `hasher_cursor` — index of the first block not yet hashed (v1 SHA-1 only; hashing is always contiguous from block 0). Owned by the hashing thread while `hashing_flag` is set.
-- `flushed_cursor` — index of the first block not yet confirmed flushed to disk. Updated under the mutex after each flush completes.
-- `cheap_to_flush()` returns `hasher_cursor - flushed_cursor`: blocks that have been hashed but not yet flushed can be flushed without ever needing read-back.
+- `flushed_cursor` — index of the first block not yet confirmed flushed to disk. Updated under the mutex after each flush completes. Only maintained for pieces with v1 hashing; it stays 0 for pieces without (v2-only, `disable_hash_checks`), which never need read-back. It also stops at a block that is only on disk (a piece partially on disk at startup), so nothing uses it to tell whether a piece is fully flushed: eviction (pass 1 and `hash_piece`) checks `num_jobs == 0` with `piece_hash_returned_flag`.
+- `cheap_to_flush()` returns `hasher_cursor - flushed_cursor`: blocks that have been hashed but not yet flushed can be flushed without ever needing read-back. It is 0 for pieces without v1 hashing, so they sort last and the cheap pass never visits them; the expensive pass visits them first instead.
 
 **Flags on `cached_piece_entry`:**
 
@@ -67,7 +67,7 @@ The held-alive buffer is reclaimed when `kick_hasher` next advances the cursor p
 **Flush strategy (`flush_to_disk`), in order:**
 
 1. Force-flush pass (`view`) — flush pieces with `force_flush` set (piece fully downloaded, and either v1-hashed or without v1 hashing); ordered by `need_force_flush()`.
-2. Cheap flush pass (`view2`) — flush blocks in the range `[flushed_cursor, hasher_cursor)` (already hashed, no future read-back needed); pieces ordered by `cheap_to_flush()` descending.
+2. Cheap flush pass (`view2`) — flush blocks in the range `[flushed_cursor, hasher_cursor)` (already hashed, no future read-back needed); pieces ordered by `cheap_to_flush()` descending. v1 and hybrid pieces only.
 3. Drop held-alive pass (`view3`) — for each piece without `flushing_flag` or `hashing_flag`, free all blocks where `has_buf()` (held-alive `disk_buffer_ref{buf}`). No I/O — the data is already on disk. Done before the expensive pass because it's free; only skipped if the target is already met. Loses the v1 read-back optimization for these blocks; a subsequent `async_hash` will read them from disk.
 4. Expensive flush pass (`view4`) — flush any dirty blocks even if they haven't been hashed yet, requiring a read-back later to complete the piece hash. Used only when the cache exceeds the high-water mark.
 

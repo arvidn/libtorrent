@@ -867,8 +867,9 @@ Iter disk_cache::flush_piece_impl(View& view,
 	if (damaged && !(piece_iter->flags & cached_piece_entry::damaged_flag))
 		++m_stats.damaged_pieces;
 	view.modify(piece_iter, [jobs, force_flush, damaged](cached_piece_entry& e) {
-		span<cached_block_entry const> const all_blocks = e.get_blocks();
-		e.flushed_cursor = compute_flushed_cursor(all_blocks);
+		// only v1 hashing can need read-back, see flushed_cursor
+		if (e.flags & cached_piece_entry::v1_hashes_flag)
+			e.flushed_cursor = compute_flushed_cursor(e.get_blocks());
 		if (force_flush)
 			e.flags |= cached_piece_entry::force_flush_flag;
 		if (damaged)
@@ -997,7 +998,9 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		auto const next_iter = flush_piece_impl(
 			view, piece_iter, f, l, blocks, clear_piece_fun, m_stats.complete_blocks);
 
-		if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece()
+		// with the hash returned, no write jobs left means everything is on
+		// disk, also for blocks flushed_cursor doesn't count (see hash_piece())
+		if (piece_iter->num_jobs == 0
 			&& bool(piece_iter->flags & cached_piece_entry::piece_hash_returned_flag)
 			&& !(piece_iter->flags & cached_piece_entry::flushing_flag)
 			&& !(piece_iter->flags & cached_piece_entry::hashing_flag))
@@ -1031,12 +1034,13 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		if (buffer_level() <= target_blocks)
 			return;
 
-		int const num_eligible_blocks = piece_iter->hasher_cursor - piece_iter->flushed_cursor;
+		int const num_eligible_blocks = piece_iter->cheap_to_flush();
 
 		// the pieces are ordered by the number of blocks that are cheap to
 		// flush (i.e. won't require read-back later)
 		// if we encounter a 0, all the remaining ones will also be zero
 		if (num_eligible_blocks <= 0) break;
+		TORRENT_ASSERT(piece_iter->flags & cached_piece_entry::v1_hashes_flag);
 
 		if (piece_iter->flags & cached_piece_entry::flushing_flag)
 		{
@@ -1356,6 +1360,7 @@ void disk_cache::check_invariant() const
 		span<cached_block_entry> const blocks = piece_entry.get_blocks();
 
 		TORRENT_ASSERT(piece_entry.flushed_cursor <= num_blocks);
+		TORRENT_ASSERT(is_v1 || piece_entry.flushed_cursor == 0);
 		TORRENT_ASSERT(piece_entry.hasher_cursor <= num_blocks);
 
 		// each block can contribute at most one v2 hash queue entry
@@ -1404,7 +1409,7 @@ void disk_cache::check_invariant() const
 
 				if (idx < piece_entry.flushed_cursor)
 					TORRENT_ASSERT(be.get_write_job() == nullptr);
-				else if (idx == piece_entry.flushed_cursor)
+				else if (is_v1 && idx == piece_entry.flushed_cursor)
 					TORRENT_ASSERT(!be.is_flushed());
 
 				// a piece without v1 hashing is flagged once its hash job arrives,
