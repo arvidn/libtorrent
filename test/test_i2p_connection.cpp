@@ -679,6 +679,33 @@ TORRENT_TEST(reconnect_after_sam_bridge_restart)
 	}
 }
 
+// a remote peer controls the destination line of an incoming stream. A line
+// that fails to parse must not tear down the SAM session
+TORRENT_TEST(oversized_destination_keeps_sam_session)
+{
+	io_context ios;
+	tcp::acceptor sam(ios, tcp::endpoint(make_address_v4("127.0.0.1"), 0), false);
+
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "127.0.0.1:0");
+	pack.set_str(settings_pack::i2p_hostname, "127.0.0.1");
+	pack.set_int(settings_pack::i2p_port, sam.local_endpoint().port());
+	lt::session ses(pack);
+
+	tcp::socket ctrl(ios);
+	tcp::socket accept1(ios);
+	serve_sam_session(ios, sam, ctrl);
+	TEST_CHECK(serve_sam_accept(ios, sam, accept1));
+	write_sam_line(accept1, "STREAM STATUS RESULT=OK\n");
+	write_sam_line(accept1, std::string(aux::max_i2p_destination_len + 1024, 'a'));
+
+	// the next connection to the bridge must be another STREAM ACCEPT on the
+	// same session, not a new SESSION CREATE
+	tcp::socket accept2(ios);
+	TEST_CHECK(serve_sam_accept(ios, sam, accept2));
+	TEST_CHECK(ctrl.is_open());
+}
+
 // the local endpoint of an incoming i2p connection is our end of the SAM
 // bridge connection, which is not one of the outgoing interfaces
 TORRENT_TEST(incoming_i2p_with_outgoing_interfaces)
