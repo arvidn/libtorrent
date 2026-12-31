@@ -3537,6 +3537,25 @@ TORRENT_TEST(routing_table_for_each)
 	TEST_EQUAL(v.size(), 8);
 }
 
+TORRENT_TEST(routing_table_ignores_port_zero)
+{
+	auto sett = test_settings();
+	sett.set_bool(settings_pack::dht_prefer_verified_node_ids, false);
+	obs observer;
+
+	routing_table tbl(
+		to_hash("1234876923549721020394873245098347598635"), udp::v4(), 8, sett, &observer);
+
+	address const a = rand_v4();
+	tbl.node_seen(to_hash("1111111111111111111111111111111111111111"), udp::endpoint(a, 0), 20);
+	tbl.heard_about(to_hash("2222222222222222222222222222222222222222"), udp::endpoint(a, 0));
+	TEST_EQUAL(std::get<0>(tbl.size()), 0);
+	TEST_EQUAL(std::get<1>(tbl.size()), 0);
+
+	tbl.node_seen(to_hash("1111111111111111111111111111111111111111"), udp::endpoint(a, 6881), 20);
+	TEST_EQUAL(std::get<0>(tbl.size()), 1);
+}
+
 TORRENT_TEST(routing_table_split_keeps_replacements)
 {
 	auto sett = test_settings();
@@ -3953,6 +3972,26 @@ TORRENT_TEST(traversal_keeps_in_flight_past_result_limit)
 	TEST_EQUAL(int(algo->results().size()), 100);
 	TEST_CHECK(std::find(algo->results().begin(), algo->results().end(), distant)
 		== algo->results().end());
+	algo->done();
+}
+
+TORRENT_TEST(traversal_ignores_port_zero)
+{
+	init_rand_address();
+
+	dht_test_setup t(udp::endpoint(rand_v4(), 20));
+
+	node_id const target = to_hash("1111111111111111111111111111111111111111");
+	auto const algo = std::make_shared<invoking_algo>(t.dht_node, target);
+
+	// bootstrap relies on filtered() rather than traverse()
+	TEST_CHECK(algo->filtered(udp::endpoint(rand_v4(), 0)));
+
+	algo->traverse(id_at_distance(target, 0, 1), udp::endpoint(rand_v4(), 0));
+	TEST_CHECK(algo->results().empty());
+
+	algo->traverse(id_at_distance(target, 0, 2), udp::endpoint(rand_v4(), 6881));
+	TEST_EQUAL(int(algo->results().size()), 1);
 	algo->done();
 }
 

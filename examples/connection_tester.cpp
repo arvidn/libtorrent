@@ -1210,7 +1210,8 @@ struct peer_conn
 		"command is one of:\n"
 		"  gen-torrent        generate a test torrent\n"
 		"    options for this command:\n"
-		"    -s <size>          the size of the torrent in megabytes\n"
+		"    -s <size>          the number of pieces in the torrent\n"
+		"    -l <piece-size>    the piece size in KiB (default 1024)\n"
 		"    -n <num-files>     the number of files in the test torrent\n"
 		"    -t <file>          the file to save the .torrent file to\n"
 		"    -V <version>       torrent format: 1 = v1-only, 2 = v2-only,\n"
@@ -1406,16 +1407,14 @@ void v2_hasher_thread(create_torrent const* ct,
 	}
 }
 
-// size is in megabytes
 std::vector<char> generate_torrent(int num_pieces,
+	int const piece_size,
 	int num_files,
 	char const* torrent_name,
 	int num_trackers,
 	gen_version_t const version)
 {
 	std::vector<lt::create_file_entry> files;
-	// 1 MiB piece size
-	const int piece_size = 1024 * 1024;
 	const std::int64_t total_size = std::int64_t(piece_size) * num_pieces;
 
 	std::int64_t s = total_size;
@@ -1887,6 +1886,7 @@ int main(int argc, char* argv[])
 
 	char const* command = argv[1];
 	int size = 1000;
+	int piece_size_kib = 1024;
 	int num_files = 10;
 	int num_torrents = 1;
 	int num_trackers = 0;
@@ -1940,6 +1940,9 @@ int main(int argc, char* argv[])
 		switch (optname[1])
 		{
 			case 's': size = atoi(opt); break;
+			case 'l':
+				piece_size_kib = atoi(opt);
+				break;
 			case 'n': num_files = atoi(opt); break;
 			case 'N': num_torrents = atoi(opt); break;
 			case 't': torrent_file = opt; break;
@@ -1975,8 +1978,18 @@ int main(int argc, char* argv[])
 		std::string name = leaf_path(torrent_file);
 		name = name.substr(0, name.find_last_of('.'));
 		std::printf("generating torrent: %s\n", name.c_str());
-		std::vector<char> tmp = generate_torrent(
-			size ? size : 1024, num_files ? num_files : 1, name.c_str(), num_trackers, gen_version);
+		if (piece_size_kib < 16 || (piece_size_kib & (piece_size_kib - 1)) != 0)
+		{
+			std::fprintf(
+				stderr, "invalid -l value: %d (expected a power of two >= 16)\n", piece_size_kib);
+			return 1;
+		}
+		std::vector<char> tmp = generate_torrent(size ? size : 1024,
+			piece_size_kib * 1024,
+			num_files ? num_files : 1,
+			name.c_str(),
+			num_trackers,
+			gen_version);
 
 		FILE* output = stdout;
 		if ("-"_sv != torrent_file)

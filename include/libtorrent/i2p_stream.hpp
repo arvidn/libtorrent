@@ -113,7 +113,7 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 		m_session_options = session_options;
 	}
 
-	void set_session_id(char const* id) { m_id = id; }
+	void set_session_id(string_view id) { m_id = id; }
 
 	void set_local_i2p_endpoint(string_view d) { m_local = d; }
 	std::string const& local_i2p_endpoint() const { return m_local; }
@@ -469,7 +469,7 @@ private:
 			handle_error(i2p_error::invalid_key, h);
 			return;
 		}
-		if (!format_command("STREAM CONNECT ID=%s DESTINATION=%s\n", m_id, m_dest.c_str()))
+		if (!format_command("STREAM CONNECT ID=%s DESTINATION=%s\n", m_id.c_str(), m_dest.c_str()))
 		{
 			handle_error(boost::asio::error::message_size, h);
 			return;
@@ -489,7 +489,7 @@ private:
 	{
 		TORRENT_ASSERT(m_magic == 0x1337);
 		m_state = read_accept_response;
-		if (!format_command("STREAM ACCEPT ID=%s\n", m_id))
+		if (!format_command("STREAM ACCEPT ID=%s\n", m_id.c_str()))
 		{
 			handle_error(boost::asio::error::message_size, h);
 			return;
@@ -514,7 +514,7 @@ private:
 				"DESTINATION=TRANSIENT SIGNATURE_TYPE=7 i2cp.leaseSetEncType=4,0 "
 				"inbound.quantity=%d outbound.quantity=%d inbound.length=%d outbound.length=%d "
 				"inbound.lengthVariance=%d outbound.lengthVariance=%d\n",
-				m_id,
+				m_id.c_str(),
 				m_session_options.m_inbound_quantity,
 				m_session_options.m_outbound_quantity,
 				m_session_options.m_inbound_length,
@@ -537,7 +537,9 @@ private:
 
 	// send and receive buffer
 	aux::vector<char> m_buffer;
-	char const* m_id = nullptr;
+	// i2p_connection replaces its session ID when it opens a new SAM session,
+	// possibly before this stream has sent its command
+	std::string m_id;
 	std::string m_dest;
 	std::string m_local;
 	std::string m_name_lookup;
@@ -606,7 +608,7 @@ public:
 		m_sam_socket = std::make_shared<i2p_stream>(m_io_service);
 		m_sam_socket->set_proxy(m_hostname, m_port);
 		m_sam_socket->set_command(i2p_stream::cmd_create_session);
-		m_sam_socket->set_session_id(m_session_id.c_str());
+		m_sam_socket->set_session_id(m_session_id);
 		m_sam_socket->set_session_options(session_options);
 
 		ADD_OUTSTANDING_ASYNC("i2p_stream::on_sam_connect");

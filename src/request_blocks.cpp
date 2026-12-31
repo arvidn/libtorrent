@@ -19,6 +19,7 @@ see LICENSE file.
 #include "libtorrent/aux_/alert_manager.hpp"
 #include "libtorrent/aux_/has_block.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -109,9 +110,15 @@ namespace libtorrent::aux {
 				// in the window.
 				std::int64_t const download_window =
 					std::int64_t(c.statistics().download_payload_rate()) * whole_pieces_threshold;
-				int const contiguous_pieces =
-					int(std::min(download_window, std::int64_t(8 * 1024 * 1024))
-						/ t.torrent_file().piece_length());
+				std::int64_t const piece_length = t.torrent_file().piece_length();
+				// the 8 MiB cap limits how many contiguous pieces we prefetch. It
+				// must not prevent picking a single whole piece, or pieces larger
+				// than 8 MiB would always be shared between peers
+				int const contiguous_pieces = download_window < piece_length
+					? 0
+					: std::max(1,
+						  int(std::min(download_window, std::int64_t(8 * 1024 * 1024))
+							  / piece_length));
 
 				int const blocks_per_piece = t.torrent_file().piece_length() / t.block_size();
 

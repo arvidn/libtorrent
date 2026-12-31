@@ -869,6 +869,7 @@ namespace libtorrent::aux {
 
 		// false if the proxy or i2p settings don't permit WebRTC
 		bool rtc_allowed() const;
+		bool rtc_accepts_peers() const;
 
 		void on_rtc_stream(aux::rtc_stream_init stream_init);
 #endif
@@ -964,8 +965,10 @@ namespace libtorrent::aux {
 #ifndef TORRENT_DISABLE_SUPERSEEDING
 		bool super_seeding() const
 		{
-			// we're not super seeding if we're not a seed
-			return m_super_seeding;
+			// m_super_seeding is only a request until the files are checked.
+			// After that it implies we're a seed, since a seed can only lose
+			// pieces by being rechecked
+			return m_super_seeding && m_files_checked;
 		}
 
 		void set_super_seeding(bool on);

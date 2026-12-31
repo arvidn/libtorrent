@@ -76,14 +76,12 @@ struct TORRENT_EXTRA_EXPORT rtc_signaling final : std::enable_shared_from_this<r
 	using offers_handler = std::function<void(error_code const&, std::vector<rtc_offer> const&)>;
 	using rtc_stream_handler = std::function<void(rtc_stream_init)>;
 
-	explicit rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler handler);
+	rtc_signaling(io_context& ioc, std::weak_ptr<torrent> t, rtc_stream_handler handler);
 	~rtc_signaling();
 	rtc_signaling& operator=(rtc_signaling const&) = delete;
 	rtc_signaling(rtc_signaling const&) = delete;
 	rtc_signaling& operator=(rtc_signaling&&) noexcept = delete;
 	rtc_signaling(rtc_signaling&&) noexcept = delete;
-
-	alert_manager& alerts() const;
 
 	void close();
 	void generate_offers(int count, offers_handler handler);
@@ -130,13 +128,16 @@ private:
 
 	rtc_offer_id generate_offer_id() const;
 
-	connection& create_connection(rtc_offer_id const& offer_id, description_handler handler);
+	connection& create_connection(
+		torrent const& t, rtc_offer_id const& offer_id, description_handler handler);
 	void on_generated_offer(error_code const& ec, rtc_offer offer);
 	void on_generated_answer(error_code const& ec, rtc_answer answer, rtc_offer offer);
 	void on_data_channel(error_code const& ec, rtc_offer_id offer_id, std::shared_ptr<rtc::DataChannel> dc);
 
 	io_context& m_io_context;
-	torrent* m_torrent;
+	// signaling outlives the torrent while connection timers and
+	// libdatachannel callbacks are pending
+	std::weak_ptr<torrent> m_torrent;
 	rtc_stream_handler m_rtc_stream_handler;
 
 	std::unordered_map<rtc_offer_id, connection, boost::hash<rtc_offer_id>> m_connections;

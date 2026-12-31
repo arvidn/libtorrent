@@ -1989,7 +1989,15 @@ TORRENT_TEST(resume_data_have_pieces)
 	auto const* rs = static_cast<save_resume_data_alert const*>(
 		wait_for_alert(ses, save_resume_data_alert::alert_type));
 	TEST_CHECK(rs != nullptr);
-	TEST_EQUAL(rs->params.unfinished_pieces.size(), 1);
+	if (rs == nullptr)
+		return;
+
+	// the disk threads may or may not have written the piece by the time the
+	// resume data is generated. We only have the piece once it's been written,
+	// until then it must be saved as unfinished
+	auto const& have = rs->params.have_pieces;
+	bool const written = !have.empty() && have.get_bit(0_piece);
+	TEST_EQUAL(rs->params.unfinished_pieces.size(), written ? 0u : 1u);
 }
 #endif
 
@@ -2136,6 +2144,22 @@ TORRENT_TEST(removed)
 	if (!triggered) return;
 	alert const* a = wait_for_alert(ses, save_resume_data_failed_alert::alert_type);
 	TEST_CHECK(a != nullptr);
+}
+
+TORRENT_TEST(piece_priority_need_save_resume)
+{
+	lt::session ses(settings());
+	add_torrent_params p = generate_torrent();
+	p.save_path = ".";
+	torrent_handle const h = ses.add_torrent(std::move(p));
+	wait_for_downloading(ses, "");
+
+	h.save_resume_data();
+	TEST_CHECK(wait_for_alert(ses, save_resume_data_alert::alert_type));
+	TEST_CHECK(!h.need_save_resume_data(torrent_handle::if_config_changed));
+
+	h.piece_priority(0_piece, dont_download);
+	TEST_CHECK(h.need_save_resume_data(torrent_handle::if_config_changed));
 }
 
 #if TORRENT_ABI_VERSION == 1

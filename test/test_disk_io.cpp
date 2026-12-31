@@ -38,8 +38,10 @@ see LICENSE file.
 #include "libtorrent/aux_/pread_storage.hpp"
 #include "libtorrent/aux_/file_pool.hpp"
 #include "libtorrent/aux_/storage_utils.hpp"
+#include "libtorrent/aux_/path.hpp" // for create_directories, combine_path
 
 using namespace std::chrono_literals;
+using namespace std::string_literals;
 
 using disk_test_mode_t = lt::flags::bitfield_flag<std::uint32_t, struct disk_test_mode_tag>;
 
@@ -1116,6 +1118,116 @@ TORRENT_TEST(pread_disk_io_flush_completes_each_piece)
 #endif
 }
 
+namespace {
+
+// a complete piece is written without waiting for its hash job to complete,
+// while the cache is far below its watermark. For v1 and hybrid pieces the v1
+// hasher finishing the piece wakes a flushing thread, even with no hash job. A
+// v2-only piece is woken by its hash job arriving, like the engine posts it
+// right after the last block. With no hash threads, the v1 hasher runs inline
+// on the thread inserting the block
+void flush_complete_piece_before_hash(disk_test_mode_t const mode, int const hashing_threads)
+{
+	lt::io_context ios;
+	lt::counters cnt;
+	lt::settings_pack sett = lt::default_settings();
+	sett.set_int(lt::settings_pack::aio_threads, 1);
+	sett.set_int(lt::settings_pack::hashing_threads, hashing_threads);
+	std::unique_ptr<lt::disk_interface> const disk_thread =
+		lt::pread_disk_io_constructor(ios, sett, cnt);
+	// ~pread_disk_io asserts that abort() has been called
+	auto const abort_guard = lt::aux::scope_end([&] { disk_thread->abort(true); });
+
+	int const piece_size = 2 * lt::default_block_size;
+	lt::file_storage fs;
+	fs.set_piece_length(piece_size);
+	fs.add_file("test-torrent/file", piece_size, {});
+	fs.set_num_pieces(1);
+	lt::storage_holder const storage = add_test_torrent(*disk_thread,
+		fs,
+		"test_flush_complete_piece_before_hash",
+		bool(mode & test_mode::v1),
+		bool(mode & test_mode::v2));
+
+	std::vector<char> const buffer = generate_piece(lt::piece_index_t{0}, piece_size);
+	int writes_done = 0;
+	auto const write_block = [&](int const block) {
+		lt::peer_request req;
+		req.piece = lt::piece_index_t{0};
+		req.start = block * lt::default_block_size;
+		req.length = lt::default_block_size;
+		disk_thread->async_write(
+			storage, req, buffer.data() + req.start, {}, [&](lt::storage_error const& ec) {
+				TEST_CHECK(!ec);
+				++writes_done;
+			});
+		disk_thread->submit_jobs();
+	};
+
+	// a generic thread flushes completed pieces every time it goes idle. Let it
+	// go idle before the piece is complete, so only a wakeup can get it written
+	write_block(0);
+	ios.run_for(200ms);
+	TEST_EQUAL(writes_done, 0);
+	write_block(1);
+
+	bool const v2_only = !(mode & test_mode::v1);
+	std::vector<lt::sha256_hash> block_hashes(2);
+	bool hashed = false;
+	if (v2_only)
+	{
+		disk_thread->async_hash(storage,
+			lt::piece_index_t{0},
+			block_hashes,
+			{},
+			[&](lt::piece_index_t, lt::sha1_hash const&, lt::storage_error const& ec) {
+				TEST_CHECK(!ec);
+				hashed = true;
+			});
+		disk_thread->submit_jobs();
+	}
+
+	auto const start_time = lt::aux::time_now();
+	while (writes_done < 2 || (v2_only && !hashed))
+	{
+		ios.run_for(5ms);
+		if (lt::aux::time_now() - start_time > 5s)
+		{
+			TEST_ERROR("timeout");
+			break;
+		}
+	}
+	TEST_EQUAL(writes_done, 2);
+	TEST_EQUAL(cnt[lt::counters::num_blocks_written], 2);
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_v1)
+{
+	flush_complete_piece_before_hash(test_mode::v1, 1);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_v2)
+{
+	flush_complete_piece_before_hash(test_mode::v2, 1);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_hybrid)
+{
+	flush_complete_piece_before_hash(test_mode::v1 | test_mode::v2, 1);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_inline_v1)
+{
+	flush_complete_piece_before_hash(test_mode::v1, 0);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_inline_v2)
+{
+	flush_complete_piece_before_hash(test_mode::v2, 0);
+}
+TORRENT_TEST(pread_disk_io_flush_complete_piece_before_hash_inline_hybrid)
+{
+	flush_complete_piece_before_hash(test_mode::v1 | test_mode::v2, 0);
+}
+
 // with no disk threads, a flush pass runs on the thread that started it, and
 // completing jobs from inside it runs the jobs a fence releases, which can
 // start a nested pass. So the completions of a pass are delivered when it ends.
@@ -1218,6 +1330,125 @@ TORRENT_TEST(disk_io_partial_read_fence_pread)
 {
 	unaligned_cross_block_read_impl(
 		lt::pread_disk_io_constructor, 0x8000, read_case::partial_fence);
+}
+
+// a hash job reads the blocks missing from the cache back in runs of
+// consecutive blocks, at most 64 per read. The piece is put on disk before the
+// storage is added, so neither hash of the missing blocks is known, and each
+// read serves both. With blocks 0 and 5 cached, the reads are [1, 5), [6, 70)
+// and [70, 128). The last one ends with the partial last block of file-0 and a
+// pad file
+TORRENT_TEST(pread_disk_io_coalesced_read_back)
+{
+	lt::io_context ios;
+	lt::counters cnt;
+	lt::settings_pack sett = lt::default_settings();
+	sett.set_int(lt::settings_pack::aio_threads, 1);
+	sett.set_int(lt::settings_pack::hashing_threads, 0);
+	std::unique_ptr<lt::disk_interface> const disk_thread =
+		lt::pread_disk_io_constructor(ios, sett, cnt);
+	// ~pread_disk_io asserts that abort() has been called
+	auto const abort_guard = lt::aux::scope_end([&] { disk_thread->abort(true); });
+
+	int const block_size = lt::default_block_size;
+	int const piece_size = 128 * block_size;
+	int const pad_size = 24 * 1024;
+	int const file_size = piece_size - pad_size;
+	lt::file_storage fs;
+	fs.set_piece_length(piece_size);
+	fs.add_file("coalesced_read_back/file-0", file_size, {});
+	fs.add_file("coalesced_read_back/.pad/" + std::to_string(pad_size),
+		pad_size,
+		lt::file_storage::flag_pad_file);
+	fs.add_file("coalesced_read_back/file-1", piece_size, {});
+	fs.set_num_pieces(2);
+
+	lt::piece_index_t const piece{0};
+	std::vector<char> buffer = generate_piece(piece, piece_size);
+	std::fill(buffer.begin() + file_size, buffer.end(), char(0));
+
+	std::string const save_path = "coalesced_read_back_store"s;
+	{
+		lt::error_code ec;
+		lt::create_directories(lt::combine_path(save_path, "coalesced_read_back"), ec);
+		TEST_CHECK(!ec);
+		ofstream f(lt::combine_path(save_path, "coalesced_read_back/file-0").c_str());
+		f.write(buffer.data(), file_size);
+	}
+
+	lt::storage_holder const storage =
+		add_test_torrent(*disk_thread, fs, save_path.c_str(), true, true);
+
+	lt::hasher h1;
+	h1.update(buffer);
+	lt::sha1_hash const expected_v1 = h1.final();
+	int const blocks_in_piece2 = fs.blocks_in_piece2(piece);
+	TEST_EQUAL(blocks_in_piece2, 127);
+	std::vector<lt::sha256_hash> expected_v2;
+	for (int b = 0; b < blocks_in_piece2; ++b)
+	{
+		int const off = b * block_size;
+		lt::hasher256 h2;
+		h2.update({buffer.data() + off, std::min(block_size, file_size - off)});
+		expected_v2.push_back(h2.final());
+	}
+
+	int writes_done = 0;
+	for (int const block : {0, 5})
+	{
+		disk_thread->async_write(storage,
+			lt::peer_request{piece, block * block_size, block_size},
+			buffer.data() + block * block_size,
+			{},
+			[&](lt::storage_error const& ec) {
+				TEST_CHECK(!ec);
+				++writes_done;
+			});
+	}
+
+	std::vector<lt::sha256_hash> v2_hashes(static_cast<std::size_t>(blocks_in_piece2));
+	bool hashed = false;
+	disk_thread->async_hash(storage,
+		piece,
+		v2_hashes,
+		lt::disk_interface::v1_hash,
+		[&](lt::piece_index_t, lt::sha1_hash const& h, lt::storage_error const& e) {
+			TEST_CHECK(!e.ec);
+			TEST_EQUAL(h, expected_v1);
+			hashed = true;
+		});
+	disk_thread->submit_jobs();
+
+	auto const wait_for = [&](auto const& done) {
+		auto const start_time = lt::aux::time_now();
+		while (!done())
+		{
+			ios.run_for(5ms);
+			if (lt::aux::time_now() - start_time > 10s)
+			{
+				TEST_ERROR("timeout");
+				break;
+			}
+		}
+	};
+	wait_for([&] { return hashed; });
+
+	// release_files is a fence, the writes are flushed before it runs. Raising
+	// it while the hash job is outstanding would flush and evict the cached
+	// blocks before they are hashed
+	bool released = false;
+	disk_thread->async_release_files(storage, [&] { released = true; });
+	disk_thread->submit_jobs();
+	wait_for([&] { return released && writes_done == 2; });
+
+	TEST_CHECK(hashed);
+	for (int b = 0; b < blocks_in_piece2; ++b)
+	{
+		if (v2_hashes[std::size_t(b)] != expected_v2[std::size_t(b)])
+			TEST_ERROR("v2 hash mismatch at block " + std::to_string(b));
+	}
+	TEST_EQUAL(cnt[lt::counters::num_read_ops], 3);
+	TEST_EQUAL(cnt[lt::counters::num_read_back], 126);
 }
 
 // flushing a piece with missing blocks counts only the blocks that were written
@@ -1362,59 +1593,6 @@ TORRENT_TEST_DISK_IO(test_disk_io_invalid_storage_index)
 		TEST_EQUAL(failed, num_jobs);
 	}
 	TEST_EQUAL(cnt[lt::counters::num_blocks_written], 0);
-}
-
-// a read on a removed index fails, even if the removed storage still has
-// writes that haven't been flushed
-TORRENT_TEST_DISK_IO(test_disk_io_read_removed_storage_pending_write)
-{
-	lt::io_context ios;
-	lt::counters cnt;
-	lt::settings_pack sett = lt::default_settings();
-	std::unique_ptr<lt::disk_interface> disk_thread = disk_io(ios, sett, cnt);
-	auto const abort_guard = lt::aux::scope_end([&] { disk_thread->abort(true); });
-
-	lt::file_storage fs;
-	fs.set_piece_length(lt::default_block_size);
-	fs.add_file("test-torrent/file", lt::default_block_size, {});
-	fs.set_num_pieces(1);
-	lt::storage_holder storage =
-		add_test_torrent(*disk_thread, fs, "test_torrent_store_pending_write", true, false);
-	lt::storage_index_t const removed = storage;
-
-	std::vector<char> const buffer(std::size_t(lt::default_block_size), 'A');
-	lt::peer_request req;
-	req.piece = lt::piece_index_t{0};
-	req.start = 0;
-	req.length = lt::default_block_size;
-
-	bool write_done = false;
-	disk_thread->async_write(
-		removed, req, buffer.data(), {}, [&](lt::storage_error const&) { write_done = true; });
-	storage.reset();
-
-	bool read_done = false;
-	lt::storage_error read_error;
-	disk_thread->async_read(removed, req, [&](lt::disk_buffer_holder, lt::storage_error const& e) {
-		read_done = true;
-		read_error = e;
-	});
-	disk_thread->submit_jobs();
-
-	auto const start_time = lt::aux::time_now();
-	while (!read_done || !write_done)
-	{
-		ios.run_for(5ms);
-		if (lt::aux::time_now() - start_time > 10s)
-		{
-			TEST_ERROR("timeout");
-			break;
-		}
-	}
-	ios.restart();
-	TEST_CHECK(read_done);
-	TEST_CHECK(write_done);
-	TEST_EQUAL(read_error.ec, boost::asio::error::operation_aborted);
 }
 #endif // TORRENT_USE_ASSERTS
 

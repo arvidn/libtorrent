@@ -602,6 +602,10 @@ routing_table::add_node_status_t routing_table::add_node_impl(node_entry e)
 	if (!native_endpoint(e.ep()))
 		return failed_to_add;
 
+	// a node on port 0 can't be contacted
+	if (e.port() == 0)
+		return failed_to_add;
+
 	if (m_log != nullptr && m_settings.get_bool(settings_pack::apply_filter_to_dht))
 	{
 		ip_filter const* filter = m_log->get_dht_ip_filter();

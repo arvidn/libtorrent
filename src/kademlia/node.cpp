@@ -16,6 +16,7 @@ see LICENSE file.
 #include "libtorrent/config.hpp"
 
 #include <utility>
+#include <algorithm>
 #include <cinttypes> // for PRId64 et.al.
 #include <functional>
 #include <tuple>
@@ -120,7 +121,12 @@ node::node(aux::listen_socket_handle const& sock, socket_manager* sock_man
 
 node::~node() = default;
 
-int node::branch_factor() const { return m_settings.get_int(settings_pack::dht_search_branching); }
+int node::branch_factor() const
+{
+	// traversal_algorithm caps outstanding requests at 255 minus the branch
+	// factor, this keeps that cap above the branch factor
+	return std::max(1, std::min(m_settings.get_int(settings_pack::dht_search_branching), 127));
+}
 
 void node::update_node_id()
 {

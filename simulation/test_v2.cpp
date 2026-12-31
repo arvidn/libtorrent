@@ -352,3 +352,42 @@ TORRENT_TEST(magnet_identical_files)
 
 	TEST_CHECK(finished);
 }
+
+// all v1 hashes of a hybrid torrent disagree with the v2 hashes, and two pieces
+// are being hashed at the same time. The first one to complete puts the torrent
+// in error state and drops the piece picker, before the second one completes
+TORRENT_TEST(inconsistent_hashes_two_pieces)
+{
+	int const num_pieces = 4;
+	int const blocks_per_piece = 2;
+	int const piece_size = blocks_per_piece * lt::default_block_size;
+
+	lt::add_torrent_params atp = ::create_test_torrent(num_pieces, {}, blocks_per_piece, 1, true);
+	atp.flags &= ~lt::torrent_flags::auto_managed;
+	atp.flags &= ~lt::torrent_flags::paused;
+
+	int errors = 0;
+	run_test([&](lt::session& ses0, lt::session&) { ses0.async_add_torrent(atp); },
+		[&](lt::session&, lt::alert const* a) {
+			if (auto const* tc = lt::alert_cast<lt::torrent_checked_alert>(a))
+			{
+				for (lt::piece_index_t const p : {lt::piece_index_t{0}, lt::piece_index_t{1}})
+				{
+					std::vector<char> piece(static_cast<std::size_t>(piece_size));
+					for (int i = 0; i < piece_size; i += lt::default_block_size)
+					{
+						generate_block(
+							piece.data() + i, {p, i, lt::default_block_size}, 0, piece_size, 0);
+					}
+					tc->handle.add_piece(p, std::move(piece));
+				}
+			}
+			else if (auto const* te = lt::alert_cast<lt::torrent_error_alert>(a))
+			{
+				++errors;
+				TEST_EQUAL(te->error, lt::error_code(lt::errors::torrent_inconsistent_hashes));
+			}
+		});
+
+	TEST_EQUAL(errors, 1);
+}

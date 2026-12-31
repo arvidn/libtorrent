@@ -14,6 +14,8 @@ see LICENSE file.
 #include "libtorrent/aux_/cpuid.hpp"
 #include "libtorrent/aux_/unique_ptr.hpp"
 
+#include <exception>
+
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
@@ -206,18 +208,9 @@ namespace libtorrent {
 		return count != num * 32 ? count : -1;
 	}
 
-	int bitfield::find_last_clear() const noexcept
-	{
-		int const num = num_words();
-		if (num == 0) return - 1;
-		int const size = this->size();
-		std::uint32_t const mask = 0xffffffff << (32 - (size & 31));
-		std::uint32_t const last = m_buf[num] ^ aux::host_to_network(mask);
-		int const ext = aux::count_trailing_ones(~last) - (31 - (size % 32));
-		return last != 0
-			? (num - 1) * 32 + ext
-			: size - (aux::count_trailing_ones({&m_buf[1], num - 1}) + ext);
-	}
+	// this function is never called by the library. it is only kept to preserve
+	// the ABI, it has been removed on master
+	int bitfield::find_last_clear() const noexcept { std::terminate(); }
 
 	static_assert(std::is_nothrow_move_constructible<bitfield>::value
 		, "should be nothrow move constructible");
