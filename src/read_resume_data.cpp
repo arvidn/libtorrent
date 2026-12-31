@@ -20,9 +20,12 @@ see LICENSE file.
 #include "libtorrent/read_resume_data.hpp"
 #include "libtorrent/add_torrent_params.hpp"
 #include "libtorrent/aux_/socket_io.hpp" // for read_*_endpoint()
+#include "libtorrent/aux_/escape_string.hpp" // for maybe_url_encode
+#include "libtorrent/aux_/parse_url.hpp" // for is_valid_tracker_url
 #include "libtorrent/hasher.hpp"
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/aux_/numeric_cast.hpp"
+#include "libtorrent/aux_/resolve_duplicate_filenames.hpp"
 #include "libtorrent/download_priority.hpp" // for default_priority
 
 namespace libtorrent {
@@ -136,6 +139,20 @@ namespace {
 				load_torrent_limits cfg{};
 				cfg.max_pieces = piece_limit;
 				auto ti = std::make_shared<torrent_info>(info, err, cfg, from_info_section);
+
+				// "mapped_files" may be missing the resolved duplicate filenames.
+				// Where it has them, it overrides these when parsed below. This
+				// is best effort, a torrent may have been loaded with a higher
+				// max_duplicate_filenames, in which case "mapped_files" has to
+				// be relied on
+				if (!err)
+				{
+					error_code dup_err;
+					ret.renamed_files = aux::resolve_duplicate_filenames(
+						ti->layout(), cfg.max_duplicate_filenames, dup_err);
+					if (dup_err)
+						ret.renamed_files.clear();
+				}
 
 				if (err)
 				{
@@ -290,6 +307,8 @@ namespace {
 		apply_flag(ret.flags, rd, "disable_lsd", torrent_flags::disable_lsd);
 		apply_flag(ret.flags, rd, "disable_pex", torrent_flags::disable_pex);
 		apply_flag(ret.flags, rd, "disable_v1_hashes", torrent_flags::disable_v1_hashes);
+		apply_flag(ret.flags, rd, "allow_i2p_peers", torrent_flags::allow_i2p_peers);
+		apply_flag(ret.flags, rd, "allow_clearnet_peers", torrent_flags::allow_clearnet_peers);
 
 		ret.save_path = rd.dict_find_string_value("save_path");
 		ret.part_file_dir = rd.dict_find_string_value("part_file_dir");
@@ -310,6 +329,21 @@ namespace {
 				ret.renamed_files[file_index_t(i)] = new_filename;
 			}
 		}
+
+#if TORRENT_ABI_VERSION < 4
+		// for backwards compatibility, make sure the file_storage returned by
+		// the deprecated files() has the final filenames as well
+		if (ret.ti)
+		{
+			file_index_t const end_file = ret.ti->layout().end_file();
+			for (auto const& entry : ret.renamed_files)
+			{
+				if (entry.first >= end_file)
+					continue;
+				ret.ti->rename_file(entry.first, entry.second);
+			}
+		}
+#endif
 
 		ret.added_time = std::time_t(rd.dict_find_int_value("added_time", 0));
 		ret.completed_time = std::time_t(rd.dict_find_int_value("completed_time", 0));
@@ -356,7 +390,12 @@ namespace {
 
 				for (int j = 0; j < tier_list.list_size(); ++j)
 				{
-					ret.trackers.emplace_back(tier_list.list_string_value_at(j));
+					string_view const url = tier_list.list_string_value_at(j);
+					// resume data is parsed input, like a .torrent file or a
+					// magnet link, so hold its tracker URLs to the same standard
+					if (!aux::is_valid_tracker_url(url))
+						continue;
+					ret.trackers.emplace_back(url);
 					ret.tracker_tiers.push_back(tier);
 #if TORRENT_USE_I2P
 					if (aux::is_i2p_url(ret.trackers.back())) ret.flags |= torrent_flags::i2p_torrent;
@@ -378,9 +417,11 @@ namespace {
 			ret.flags |= torrent_flags::deprecated_override_web_seeds;
 			for (int i = 0; i < url_list.list_size(); ++i)
 			{
-				auto url = url_list.list_string_value_at(i);
+				auto const url = url_list.list_string_value_at(i);
 				if (url.empty()) continue;
-				ret.url_seeds.emplace_back(url);
+				// url_seeds holds encoded URLs. this is the same treatment the
+				// url-list of a .torrent file gets when it is loaded
+				ret.url_seeds.push_back(maybe_url_encode(url));
 			}
 		}
 

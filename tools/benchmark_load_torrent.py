@@ -398,6 +398,7 @@ def wrap_with_profiler(cmd: list[str], output_dir: Path) -> tuple[list[str], str
             print(
                 "  warning: 'perf' is not installed; skipping profile."
                 " Install linux-tools-* (Debian/Ubuntu) or 'perf' (Fedora)."
+                " On SLES/openSUSE: sudo zypper install perf."
             )
             return cmd, ""
         wrap = [

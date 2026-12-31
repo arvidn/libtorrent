@@ -44,7 +44,9 @@ see LICENSE file.
 #include "libtorrent/aux_/readwrite.hpp"
 #include "libtorrent/load_torrent.hpp"
 
+#include <algorithm> // for transform(), replace()
 #include <array>
+#include <cctype> // for toupper()
 #include <atomic>
 #include <memory>
 #include <functional> // for bind
@@ -727,7 +729,8 @@ void test_pre_allocate()
 		else
 		{
 			TEST_CHECK(!ec);
-			std::cerr << "error: " << ec.message() << std::endl;
+			if (ec)
+				std::cerr << "error: " << ec.message() << std::endl;
 			TEST_EQUAL(st.file_size, fs.file_size(i));
 
 			if (supports_prealloc || fs.file_size(i) == 0)
@@ -753,7 +756,8 @@ void test_pre_allocate()
 		file_status st;
 		std::string const path = fs.file_path(i, test_path);
 		stat_file(path, &st, ec);
-		std::cerr << "error: " << ec.message() << std::endl;
+		if (ec)
+			std::cerr << "error: " << ec.message() << std::endl;
 		TEST_CHECK(!ec);
 
 		if (supports_prealloc || fs.file_size(i) == 0)
@@ -1970,6 +1974,198 @@ TORRENT_TEST(fastresume_spanning_piece_missing_file)
 
 namespace {
 
+// each unit test runs in its own empty directory
+std::string const has_any_file_save_path = ".";
+
+file_storage make_fs_with_pads(std::vector<file_ent> const& files, int const piece_length)
+{
+	file_storage fs;
+	int i = 0;
+	for (auto const& e : files)
+	{
+		fs.add_file("t/test" + std::to_string(i++),
+			e.size,
+			e.pad ? file_storage::flag_pad_file : file_flags_t{});
+	}
+	fs.set_piece_length(piece_length);
+	fs.set_num_pieces(aux::calc_num_pieces(fs));
+	return fs;
+}
+
+void write_test_file(file_storage const& fs, file_index_t const file, int const size)
+{
+	std::string const path = fs.file_path(file, has_any_file_save_path);
+	error_code ec;
+	create_directories(parent_path(path), ec);
+	TEST_CHECK(!ec);
+	ofstream(path.c_str()).write(std::string(std::size_t(size), 'x').data(), size);
+}
+
+// windows reports most unusable paths as "not found", so a stat failure that
+// isn't is injected through the cache instead
+void make_unstatable(aux::stat_cache& cache, file_index_t const file)
+{
+	cache.set_error(file,
+		error_code(boost::system::errc::permission_denied, boost::system::generic_category()));
+}
+
+std::string const has_any_file_part_file = combine_path(has_any_file_save_path, ".test.parts");
+
+bool has_any_file(file_storage const& fs, aux::stat_cache& cache, storage_error& se)
+{
+	lt::renamed_files const rf;
+	return aux::has_any_file(
+		lt::filenames(fs, rf), has_any_file_save_path, has_any_file_part_file, cache, se);
+}
+
+bool has_any_file(file_storage const& fs, storage_error& se)
+{
+	aux::stat_cache cache;
+	return has_any_file(fs, cache, se);
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(has_any_file_none)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_last)
+{
+	file_storage const fs =
+		make_fs_with_pads({{0x4000, false}, {0x4000, false}, {0x4000, false}}, 0x4000);
+	write_test_file(fs, 2_file, 1);
+	storage_error se;
+	TEST_CHECK(has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_empty_file)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}}, 0x4000);
+	write_test_file(fs, 0_file, 0);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_ignore_pad_file)
+{
+	file_storage const fs =
+		make_fs_with_pads({{0x2000, false}, {0x2000, true}, {0x4000, false}}, 0x4000);
+	// pad files are never stored on disk, so something at its path must not count
+	write_test_file(fs, 1_file, 1);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_pad_file_skipped)
+{
+	file_storage const fs =
+		make_fs_with_pads({{0x2000, false}, {0x2000, true}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 1_file);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, cache, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_stat_error_then_file)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 0_file);
+	write_test_file(fs, 1_file, 1);
+	storage_error se;
+	TEST_CHECK(has_any_file(fs, cache, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_stat_error_reported)
+{
+	file_storage const fs = make_fs_with_pads(
+		{{0x4000, false}, {0x4000, false}, {0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 1_file);
+	make_unstatable(cache, 3_file);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, cache, se));
+	TEST_CHECK(se);
+	TEST_CHECK(se.ec != boost::system::errc::no_such_file_or_directory);
+	TEST_EQUAL(se.file(), 1_file);
+	TEST_CHECK(se.operation == operation_t::file_stat);
+}
+
+TORRENT_TEST(has_any_file_no_part_file)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_part_file_only)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	ofstream(has_any_file_part_file.c_str()).write("x", 1);
+	storage_error se;
+	TEST_CHECK(has_any_file(fs, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_part_file_and_stat_error)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 0_file);
+	ofstream(has_any_file_part_file.c_str()).write("x", 1);
+	// failing to stat a file must not hide the part file
+	storage_error se;
+	TEST_CHECK(has_any_file(fs, cache, se));
+	TEST_CHECK(!se);
+}
+
+TORRENT_TEST(has_any_file_no_part_file_stat_error)
+{
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	make_unstatable(cache, 1_file);
+	storage_error se;
+	TEST_CHECK(!has_any_file(fs, cache, se));
+	TEST_CHECK(se);
+	TEST_EQUAL(se.file(), 1_file);
+	TEST_CHECK(se.operation == operation_t::file_stat);
+}
+
+// the part file isn't stat'ed through the cache, so this needs a path stat
+// really fails on, other than with "not found". Windows has none
+#ifndef TORRENT_WINDOWS
+TORRENT_TEST(has_any_file_part_file_stat_error)
+{
+	// longer than PATH_MAX
+	std::string part_file = "t";
+	for (int i = 0; i < 25; ++i)
+		part_file = combine_path(part_file, std::string(200, 'x'));
+
+	file_storage const fs = make_fs_with_pads({{0x4000, false}, {0x4000, false}}, 0x4000);
+	aux::stat_cache cache;
+	storage_error se;
+	lt::renamed_files const rf;
+	TEST_CHECK(
+		!aux::has_any_file(lt::filenames(fs, rf), has_any_file_save_path, part_file, cache, se));
+	TEST_CHECK(se);
+	TEST_EQUAL(se.file(), torrent_status::error_file_partfile);
+	TEST_CHECK(se.operation == operation_t::file_stat);
+}
+#endif
+
+namespace {
+
 bool got_file_rename_alert(alert const* a)
 {
 	return alert_cast<lt::file_renamed_alert>(a)
@@ -2016,8 +2212,7 @@ TORRENT_TEST(rename_file)
 
 	for (int i = 0; i < info->num_pieces(); ++i)
 	{
-		alert const* pf = wait_for_alert(ses, piece_finished_alert::alert_type
-			, "ses", pop_alerts::cache_alerts);
+		alert const* pf = wait_for_alert(ses, piece_finished_alert::alert_type, "ses");
 		TEST_CHECK(pf);
 	}
 
@@ -2031,8 +2226,7 @@ TORRENT_TEST(rename_file)
 	// wait for the files to have been renamed
 	for (int i = 0; i < info->num_files(); ++i)
 	{
-		alert const* fra = wait_for_alert(ses, file_renamed_alert::alert_type
-			, "ses", pop_alerts::cache_alerts);
+		alert const* fra = wait_for_alert(ses, file_renamed_alert::alert_type, "ses");
 		TEST_CHECK(fra);
 	}
 
@@ -2645,7 +2839,7 @@ TORRENT_TEST(move_storage_rollback_preserves_missing_source_files)
 }
 
 template <typename StorageType>
-void test_move_storage_to_self()
+void test_move_storage_to_self(move_flags_t const flags, std::string const& suffix)
 {
 	// call move_storage with the path to the existing storage. should be a no-op
 	std::string const save_path = current_working_directory();
@@ -2667,16 +2861,46 @@ void test_move_storage_to_self()
 	TEST_CHECK(exists(combine_path(test_path, combine_path("_folder3", "test4.tmp"))));
 	TEST_EQUAL(se.ec, boost::system::errc::success);
 
-	s->move_storage(save_path, move_flags_t::always_replace_files, se);
+	std::string const new_path = save_path + suffix;
+	status_t const ret = s->move_storage(new_path, flags, se).first;
 	TEST_EQUAL(se.ec, boost::system::errc::success);
-	std::cerr << "file: " << se.file() << '\n';
-	std::cerr << "op: " << int(se.operation) << '\n';
-	std::cerr << "ec: " << se.ec.message() << '\n';
+	TEST_CHECK(ret == status_t{});
+	if (se.ec)
+	{
+		std::cerr << "file: " << se.file() << '\n';
+		std::cerr << "op: " << int(se.operation) << '\n';
+		std::cerr << "ec: " << se.ec.message() << '\n';
+	}
 
 	TEST_CHECK(exists(test_path));
 
 	TEST_CHECK(exists(combine_path(test_path, combine_path("folder2", "test3.tmp"))));
 	TEST_CHECK(exists(combine_path(test_path, combine_path("_folder3", "test4.tmp"))));
+}
+
+template <typename StorageType>
+void test_move_storage_to_self()
+{
+	for (auto const flags : {move_flags_t::always_replace_files,
+			 move_flags_t::fail_if_exist,
+			 move_flags_t::dont_replace})
+	{
+		test_move_storage_to_self<StorageType>(flags, "");
+		test_move_storage_to_self<StorageType>(flags, "/");
+#ifndef TORRENT_WINDOWS
+		test_move_storage_to_self<StorageType>(flags, "/./");
+		test_move_storage_to_self<StorageType>(flags, "/temp_storage/..");
+#endif
+#if TORRENT_HAS_SYMLINK && !defined TORRENT_WINDOWS
+		error_code ec;
+		remove("self_link", ec);
+		storage_error se;
+		aux::create_symlink(".", complete("self_link"), se);
+		TEST_CHECK(!se);
+		test_move_storage_to_self<StorageType>(flags, "/self_link");
+		remove("self_link", ec);
+#endif
+	}
 }
 
 template <typename StorageType>
@@ -2741,9 +2965,12 @@ void test_move_storage_reset(move_flags_t const flags)
 	std::tie(ret, new_path) = s->move_storage(test_path, flags, se);
 	TEST_EQUAL(new_path, test_path);
 	TEST_EQUAL(se.ec, boost::system::errc::success);
-	std::cerr << "file: " << se.file() << '\n';
-	std::cerr << "op: " << int(se.operation) << '\n';
-	std::cerr << "ec: " << se.ec.message() << '\n';
+	if (se.ec)
+	{
+		std::cerr << "file: " << se.file() << '\n';
+		std::cerr << "op: " << int(se.operation) << '\n';
+		std::cerr << "ec: " << se.ec.message() << '\n';
+	}
 
 	// the root directory is created, but none of the files are moved
 	TEST_CHECK(exists(test_path));
@@ -2799,6 +3026,85 @@ TORRENT_TEST(move_pread_storage_reset)
 {
 	test_move_storage_reset<pread_storage>(move_flags_t::reset_save_path);
 	test_move_storage_reset<pread_storage>(move_flags_t::reset_save_path_unchecked);
+}
+
+TORRENT_TEST(same_directory)
+{
+	std::string const root = complete("same_directory");
+	std::string const a = combine_path(root, "a");
+	std::string const b = combine_path(root, "b");
+	delete_dirs(root);
+	error_code ec;
+	create_directories(combine_path(a, "sub"), ec);
+	TEST_CHECK(!ec);
+	create_directories(b, ec);
+	TEST_CHECK(!ec);
+
+	TEST_CHECK(aux::same_directory(a, a));
+	TEST_CHECK(aux::same_directory(a, a + "/"));
+	TEST_CHECK(!aux::same_directory(a, b));
+	TEST_CHECK(!aux::same_directory(a, combine_path(a, "sub")));
+
+	// a path that doesn't exist only matches its own spelling
+	std::string const missing = combine_path(root, "missing");
+	TEST_CHECK(aux::same_directory(missing, missing));
+	TEST_CHECK(!aux::same_directory(missing, missing + "/."));
+	TEST_CHECK(!aux::same_directory(a, missing));
+	TEST_CHECK(!aux::same_directory(missing, a));
+
+#ifdef TORRENT_WINDOWS
+	auto const upper = [](std::string p) {
+		std::transform(p.begin(), p.end(), p.begin(), [](char const c) {
+			return char(std::toupper(static_cast<unsigned char>(c)));
+		});
+		return p;
+	};
+	auto const forward_slashes = [](std::string p) {
+		std::replace(p.begin(), p.end(), '\\', '/');
+		return p;
+	};
+	TEST_CHECK(aux::same_directory(a, upper(a)));
+	TEST_CHECK(aux::same_directory(upper(a), a));
+	TEST_CHECK(!aux::same_directory(upper(a), b));
+	TEST_CHECK(!aux::same_directory(a, upper(b)));
+	TEST_CHECK(aux::same_directory(a, forward_slashes(a)));
+	TEST_CHECK(aux::same_directory(forward_slashes(a), a));
+	TEST_CHECK(aux::same_directory(a, a + "\\"));
+	TEST_CHECK(aux::same_directory(a, forward_slashes(a) + "\\"));
+	TEST_CHECK(aux::same_directory(upper(forward_slashes(a)) + "/", a));
+	TEST_CHECK(!aux::same_directory(a, forward_slashes(combine_path(a, "sub"))));
+
+	// a reserved DOS name is an ordinary directory under a "\\?\" path
+	std::string const con = combine_path(root, "con");
+	create_directories(con, ec);
+	TEST_CHECK(!ec);
+	TEST_CHECK(aux::same_directory(con, upper(con)));
+	TEST_CHECK(!aux::same_directory(con, a));
+
+	// it doesn't exist, so differing case isn't resolved
+	TEST_CHECK(!aux::same_directory(missing, upper(missing)));
+	TEST_CHECK(!aux::same_directory(missing, forward_slashes(missing)));
+#else
+	TEST_CHECK(aux::same_directory(a, a + "/."));
+	TEST_CHECK(aux::same_directory(combine_path(combine_path(a, "sub"), ".."), a));
+	TEST_CHECK(!aux::same_directory(combine_path(combine_path(a, "sub"), ".."), b));
+#endif
+
+#if TORRENT_HAS_SYMLINK
+	storage_error se;
+	aux::create_symlink("a", combine_path(root, "link_a"), se);
+	TEST_CHECK(!se);
+	TEST_CHECK(aux::same_directory(a, combine_path(root, "link_a")));
+	TEST_CHECK(aux::same_directory(combine_path(root, "link_a"), a));
+	TEST_CHECK(!aux::same_directory(b, combine_path(root, "link_a")));
+	TEST_CHECK(aux::same_directory(
+		combine_path(a, "sub"), combine_path(combine_path(root, "link_a"), "sub")));
+
+	// a dangling link doesn't name any directory
+	aux::create_symlink("missing", combine_path(root, "dangling"), se);
+	TEST_CHECK(!se);
+	TEST_CHECK(!aux::same_directory(missing, combine_path(root, "dangling")));
+#endif
 }
 
 TORRENT_TEST(storage_paths_string_pooling)
@@ -3368,3 +3674,671 @@ TORRENT_TEST(pread_write_vec_partfile_multi_buf)
 		test_write_vec_partfile({{1, 1_pri}, {2, 0_pri}, {1, 1_pri}}, sm);
 	}
 }
+
+#if TORRENT_HAS_SYMLINK
+namespace {
+
+bool exists_no_follow(std::string const& p)
+{
+	file_status s;
+	error_code ec;
+	stat_file(p, &s, ec, dont_follow_links);
+	return !ec;
+}
+
+}
+
+TORRENT_TEST(target_traverses_symlink)
+{
+	std::string const root = complete("traverses_symlink");
+	delete_dirs(root);
+
+	error_code ec;
+	create_directories(combine_path(root, "real/sub"), ec);
+	TEST_CHECK(!ec);
+	create_directories(combine_path(root, "t/sub"), ec);
+	TEST_CHECK(!ec);
+	std::string const real = combine_path(root, "real");
+	std::string const link_dir = combine_path(root, "link-dir");
+	storage_error se;
+	aux::create_symlink("t", link_dir, se);
+	TEST_CHECK(!se);
+
+	std::string const link = combine_path(link_dir, "link");
+	std::string const sub_link = combine_path(link_dir, "sub/link");
+	std::string const real_sub_link = combine_path(real, "sub/link");
+
+	// only directories the target steps out of are checked
+	TEST_CHECK(!aux::target_traverses_symlink("", link));
+	TEST_CHECK(!aux::target_traverses_symlink("file", link));
+	TEST_CHECK(!aux::target_traverses_symlink("sub/file", link));
+	TEST_CHECK(!aux::target_traverses_symlink("../file", sub_link));
+
+	// real directories
+	TEST_CHECK(!aux::target_traverses_symlink("../file", real_sub_link));
+	TEST_CHECK(!aux::target_traverses_symlink("../../file", real_sub_link));
+	TEST_CHECK(!aux::target_traverses_symlink("../../real/file", real_sub_link));
+
+	// stepping out of the symlink
+	TEST_CHECK(aux::target_traverses_symlink("../file", link));
+	TEST_CHECK(aux::target_traverses_symlink("../../file", sub_link));
+	TEST_CHECK(aux::target_traverses_symlink("../t/file", link));
+
+	// a directory that can't be inspected is assumed to be a symlink
+	TEST_CHECK(aux::target_traverses_symlink("../file", combine_path(root, "missing/link")));
+}
+
+// the target of a symlink is relative to the lexical path of the link. If one
+// of the directories the target steps out of (with "..") is a symlink on disk,
+// the link would point somewhere else
+TORRENT_TEST(create_symlink_through_symlink)
+{
+	std::string const root = complete("symlink_through_symlink");
+	delete_dirs(root);
+
+	error_code ec;
+	create_directories(combine_path(root, "t"), ec);
+	TEST_CHECK(!ec);
+
+	std::string const dir = combine_path(root, "a/b");
+	storage_error se;
+	aux::create_symlink("../../t", combine_path(dir, "link-dir"), se);
+	TEST_CHECK(!se);
+
+	// this would be created as "t/link"
+	aux::create_symlink("../../../file", combine_path(dir, "link-dir/link"), se);
+	TEST_CHECK(se.ec == boost::system::errc::too_many_symbolic_link_levels);
+	TEST_CHECK(se.operation == operation_t::symlink);
+	TEST_CHECK(!exists_no_follow(combine_path(root, "t/link")));
+
+	// the same is true one directory further down
+	se = storage_error();
+	aux::create_symlink("../../../../file", combine_path(dir, "link-dir/sub/link"), se);
+	TEST_CHECK(se.ec == boost::system::errc::too_many_symbolic_link_levels);
+	TEST_CHECK(!exists_no_follow(combine_path(root, "t/sub/link")));
+
+	// targets that don't step out of the symlinked directory are not affected
+	se = storage_error();
+	aux::create_symlink("file", combine_path(dir, "link-dir/link"), se);
+	TEST_CHECK(!se);
+	aux::create_symlink("../file", combine_path(dir, "link-dir/sub/link"), se);
+	TEST_CHECK(!se);
+
+	// and neither are links in actual directories
+	aux::create_symlink("../../../file", combine_path(dir, "dir/link"), se);
+	TEST_CHECK(!se);
+}
+
+// In the first torrent "a/b/L" is a symlink to a directory closer to the root.
+// In the second torrent, with the same name, it's a directory containing a
+// symlink. Both are valid on their own
+template <typename StorageType>
+void test_symlink_through_other_torrents_symlink()
+{
+	std::string const test_path = complete("symlink_overlap");
+	delete_dirs(test_path);
+
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/data", 0x4000);
+	// an empty file is created up-front, along with its directory
+	fs1.add_file("test/t/empty", 0);
+	fs1.add_file("test/a/b/L", 0, file_storage::flag_symlink, 0, "t");
+	fs1.set_num_pieces(1);
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/data", 0x4000);
+	fs2.add_file("test/a/b/L/link", 0, file_storage::flag_symlink, 0, "data");
+	fs2.set_num_pieces(1);
+
+	typename file_pool_type<StorageType>::type fp;
+	aux::session_settings set;
+	aux::vector<download_priority_t, file_index_t> priorities;
+	renamed_files rf1;
+	renamed_files rf2;
+
+	storage_params p1{
+		fs1, rf1, test_path, {}, storage_mode_sparse, priorities, sha1_hash{}, true, false};
+	auto s1 = make_storage<StorageType>(p1, fp);
+	storage_error se;
+	s1->initialize(set, se);
+	TEST_CHECK(!se);
+
+	error_code ec;
+	TEST_CHECK(is_directory(combine_path(test_path, "test/a/b/L"), ec));
+
+	storage_params p2{
+		fs2, rf2, test_path, {}, storage_mode_sparse, priorities, sha1_hash{}, true, false};
+	auto s2 = make_storage<StorageType>(p2, fp);
+	s2->initialize(set, se);
+	TEST_CHECK(!se);
+
+	// the link would have been created in "test/t", where its target resolves
+	// to a different file
+	TEST_CHECK(!exists_no_follow(combine_path(test_path, "test/t/link")));
+	TEST_CHECK(!exists_no_follow(combine_path(test_path, "test/a/b/L/link")));
+}
+
+#if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
+TORRENT_TEST(symlink_through_other_torrents_symlink_mmap)
+{
+	test_symlink_through_other_torrents_symlink<mmap_storage>();
+}
+#endif
+
+TORRENT_TEST(symlink_through_other_torrents_symlink_posix)
+{
+	test_symlink_through_other_torrents_symlink<posix_storage>();
+}
+
+TORRENT_TEST(symlink_through_other_torrents_symlink_pread)
+{
+	test_symlink_through_other_torrents_symlink<pread_storage>();
+}
+#endif // TORRENT_HAS_SYMLINK
+
+namespace {
+
+std::string file_content(std::string const& p)
+{
+	std::vector<char> v;
+	error_code ec;
+	load_file(p, v, ec);
+	TEST_CHECK(!ec);
+	return {v.begin(), v.end()};
+}
+
+template <typename StorageType>
+std::shared_ptr<StorageType> init_zero_prio_storage(file_storage const& fs,
+	std::string const& test_path,
+	typename file_pool_type<StorageType>::type& fp,
+	aux::session_settings const& set)
+{
+	aux::vector<download_priority_t, file_index_t> priorities(
+		std::size_t(fs.num_files()), dont_download);
+	renamed_files rf;
+	storage_params p{
+		fs, rf, test_path, {}, storage_mode_sparse, priorities, sha1_hash{}, true, false};
+	auto s = make_storage<StorageType>(p, fp);
+	storage_error se;
+	s->initialize(set, se);
+	TEST_CHECK(!se);
+	return s;
+}
+
+}
+
+// zero-sized files are only created by initialize_storage() if they have
+// non-zero priority. Raising the priority later creates them, but must never
+// truncate anything already at the path
+template <typename StorageType>
+void test_empty_file_priority(bool const creates_once)
+{
+	std::string const test_path = complete("empty_file_priority");
+	delete_dirs(test_path);
+
+	file_storage fs;
+	fs.set_piece_length(0x4000);
+	fs.add_file("test/data", 0x4000);
+	fs.add_file("test/sub/empty", 0);
+	fs.add_file("test/existing", 0);
+	fs.set_num_pieces(1);
+
+	std::string const empty = combine_path(test_path, "test/sub/empty");
+	std::string const existing = combine_path(test_path, "test/existing");
+	error_code ec;
+	create_directories(combine_path(test_path, "test"), ec);
+	TEST_CHECK(!ec);
+	ofstream(existing.c_str()) << "existing data";
+
+	typename file_pool_type<StorageType>::type fp;
+	aux::session_settings set;
+	auto s = init_zero_prio_storage<StorageType>(fs, test_path, fp, set);
+	TEST_CHECK(!exists(empty));
+
+	aux::vector<download_priority_t, file_index_t> prio(
+		std::size_t(fs.num_files()), default_priority);
+	storage_error se;
+	s->set_file_priority(set, prio, se);
+	TEST_CHECK(!se);
+	TEST_CHECK(exists(empty));
+	TEST_EQUAL(file_content(empty), "");
+	TEST_EQUAL(file_content(existing), "existing data");
+
+	if (!creates_once)
+		return;
+	remove(empty, ec);
+	TEST_CHECK(!ec);
+	aux::vector<download_priority_t, file_index_t> no_download(
+		std::size_t(fs.num_files()), dont_download);
+	s->set_file_priority(set, no_download, se);
+	TEST_CHECK(!se);
+	s->set_file_priority(set, prio, se);
+	TEST_CHECK(!se);
+	TEST_CHECK(!exists(empty));
+
+	// a force-recheck initializes the storage again
+	s->initialize(set, se);
+	TEST_CHECK(!se);
+	TEST_CHECK(exists(empty));
+}
+
+#if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
+TORRENT_TEST(empty_file_priority_mmap) { test_empty_file_priority<mmap_storage>(true); }
+#endif
+
+TORRENT_TEST(empty_file_priority_posix) { test_empty_file_priority<posix_storage>(false); }
+
+TORRENT_TEST(empty_file_priority_pread) { test_empty_file_priority<pread_storage>(true); }
+
+template <typename StorageType>
+void test_empty_file_attributes()
+{
+	std::string const test_path = complete("empty_file_attributes");
+	delete_dirs(test_path);
+
+	file_storage fs;
+	fs.set_piece_length(0x4000);
+	fs.add_file("test/data", 0x4000);
+	fs.add_file("test/exec", 0, file_storage::flag_executable);
+	fs.add_file("test/hidden", 0, file_storage::flag_hidden);
+	fs.set_num_pieces(1);
+
+	aux::vector<download_priority_t, file_index_t> priorities(
+		std::size_t(fs.num_files()), default_priority);
+	renamed_files rf;
+	storage_params p{
+		fs, rf, test_path, {}, storage_mode_sparse, priorities, sha1_hash{}, true, false};
+	typename file_pool_type<StorageType>::type fp;
+	auto s = make_storage<StorageType>(p, fp);
+	aux::session_settings set;
+	storage_error se;
+	s->initialize(set, se);
+	TEST_CHECK(!se);
+
+	error_code ec;
+	file_status st;
+	stat_file(combine_path(test_path, "test/exec"), &st, ec);
+	TEST_CHECK(!ec);
+#ifndef TORRENT_WINDOWS
+	TEST_CHECK(bool(st.mode & file_status::executable));
+#endif
+
+	stat_file(combine_path(test_path, "test/hidden"), &st, ec);
+	TEST_CHECK(!ec);
+#ifdef TORRENT_WINDOWS
+	TEST_CHECK(bool(st.mode & file_status::hidden));
+#endif
+}
+
+#if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
+TORRENT_TEST(empty_file_attributes_mmap) { test_empty_file_attributes<mmap_storage>(); }
+#endif
+
+TORRENT_TEST(empty_file_attributes_posix) { test_empty_file_attributes<posix_storage>(); }
+
+TORRENT_TEST(empty_file_attributes_pread) { test_empty_file_attributes<pread_storage>(); }
+
+#if TORRENT_HAS_SYMLINK
+// a session with symlink support may have left symlinks where a later session
+// without it expects empty files. Neither the link nor its target may be
+// touched
+template <typename StorageType>
+void test_empty_file_priority_over_symlink()
+{
+	std::string const test_path = complete("empty_file_priority_symlink");
+	delete_dirs(test_path);
+
+	file_storage fs;
+	fs.set_piece_length(0x4000);
+	fs.add_file("test/data", 0x4000);
+	fs.add_file("test/link", 0);
+	fs.add_file("test/dangling", 0);
+	fs.add_file("test/real_link", 0, file_storage::flag_symlink, 0, "target");
+	fs.set_num_pieces(1);
+
+	std::string const target = combine_path(test_path, "test/target");
+	std::string const missing = combine_path(test_path, "test/missing");
+	error_code ec;
+	create_directories(combine_path(test_path, "test"), ec);
+	TEST_CHECK(!ec);
+	ofstream(target.c_str()) << "target data";
+	storage_error se;
+	aux::create_symlink("target", combine_path(test_path, "test/link"), se);
+	TEST_CHECK(!se);
+	aux::create_symlink("missing", combine_path(test_path, "test/dangling"), se);
+	TEST_CHECK(!se);
+	aux::create_symlink("target", combine_path(test_path, "test/real_link"), se);
+	TEST_CHECK(!se);
+
+	typename file_pool_type<StorageType>::type fp;
+	aux::session_settings set;
+	auto s = init_zero_prio_storage<StorageType>(fs, test_path, fp, set);
+
+	aux::vector<download_priority_t, file_index_t> prio(
+		std::size_t(fs.num_files()), default_priority);
+	s->set_file_priority(set, prio, se);
+	TEST_CHECK(!se);
+	TEST_EQUAL(file_content(target), "target data");
+	TEST_CHECK(!exists_no_follow(missing));
+	file_status st;
+	stat_file(combine_path(test_path, "test/link"), &st, ec, dont_follow_links);
+	TEST_CHECK(!ec);
+	TEST_CHECK(bool(st.mode & file_status::symlink));
+}
+
+#if TORRENT_HAVE_MMAP || TORRENT_HAVE_MAP_VIEW_OF_FILE
+TORRENT_TEST(empty_file_priority_over_symlink_mmap)
+{
+	test_empty_file_priority_over_symlink<mmap_storage>();
+}
+#endif
+
+TORRENT_TEST(empty_file_priority_over_symlink_posix)
+{
+	test_empty_file_priority_over_symlink<posix_storage>();
+}
+
+TORRENT_TEST(empty_file_priority_over_symlink_pread)
+{
+	test_empty_file_priority_over_symlink<pread_storage>();
+}
+
+namespace {
+
+void write_test_file(std::string const& p, char const* content)
+{
+	error_code ec;
+	create_directories(parent_path(p), ec);
+	TEST_CHECK(!ec);
+	std::ofstream f(p.c_str());
+	f << content;
+}
+
+// job must call the handler it is given, or this never returns
+template <typename Job>
+storage_error add_and_run(lt::disk_io_constructor_type disk_io,
+	lt::add_torrent_params const& atp,
+	std::string const& save_path,
+	Job job)
+{
+	boost::asio::io_context ios;
+	counters cnt;
+	aux::session_settings sett;
+	std::unique_ptr<disk_interface> io = disk_io(ios, sett, cnt);
+	auto const abort_guard = lt::aux::scope_end([&] { io->abort(true); });
+	lt::storage_holder st = add_symlink_torrent(*io, ios, atp, save_path);
+	bool done = false;
+	storage_error ret;
+	job(*io, st, [&](storage_error const& e) {
+		ret = e;
+		done = true;
+	});
+	io->submit_jobs();
+	ios.restart();
+	run_until(ios, done);
+	close_symlink_torrent(*io, st, ios);
+	return ret;
+}
+
+void add_and_release(lt::disk_io_constructor_type disk_io,
+	lt::add_torrent_params const& atp,
+	std::string const& save_path)
+{
+	add_and_run(disk_io,
+		atp,
+		save_path,
+		[](disk_interface&, lt::storage_holder const&, auto const& handler) {
+			handler(storage_error{});
+		});
+}
+
+storage_error add_and_move(lt::disk_io_constructor_type disk_io,
+	lt::add_torrent_params const& atp,
+	std::string const& save_path,
+	std::string const& new_path)
+{
+	return add_and_run(disk_io,
+		atp,
+		save_path,
+		[&](disk_interface& io, lt::storage_holder const& st, auto const& handler) {
+			io.async_move_storage(st,
+				new_path,
+				move_flags_t::always_replace_files,
+				[handler](status_t, std::string const&, storage_error const& e) { handler(e); });
+		});
+}
+
+storage_error add_and_rename(lt::disk_io_constructor_type disk_io,
+	lt::add_torrent_params const& atp,
+	std::string const& save_path,
+	std::string const& new_name)
+{
+	return add_and_run(disk_io,
+		atp,
+		save_path,
+		[&](disk_interface& io, lt::storage_holder const& st, auto const& handler) {
+			io.async_rename_file(st,
+				1_file,
+				new_name,
+				[handler](
+					std::string const&, file_index_t, storage_error const& e) { handler(e); });
+		});
+}
+
+// a torrent rooted at "temp" moved from <save>/temp to <save> has its files
+// under Rn/a1/a2/a3 resolved through this link
+void plant_destination_link(lt::disk_io_constructor_type disk_io, std::string const& temp)
+{
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("Rn/q/e/L", 0x4000);
+	fs.emplace_back("Rn/a1/a2/a3", 0, file_storage::flag_symlink, 0, "q");
+	write_test_file(combine_path(temp, "Rn/q/e/L"), "KEEP");
+	add_and_release(disk_io, load_symlink_torrent(std::move(fs)), temp);
+}
+
+} // anonymous namespace
+
+// move_storage() of a symlink into a directory reached through a symlink must
+// keep it pointing at the file the torrent declares
+TORRENT_TEST_DISK_IO(move_storage_symlink_through_destination_link)
+{
+	std::string const base = complete("symlink_move_dest");
+	std::string const save = combine_path(base, "save");
+	std::string const temp = combine_path(save, "temp");
+	std::string const outside = combine_path(base, "outside");
+	delete_dirs(base);
+	write_test_file(combine_path(outside, "victim"), "ORIGINAL");
+	plant_destination_link(disk_io, temp);
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("temp/outside/decoy", 0x4000);
+	fs.emplace_back("temp/Rn/a1/a2/a3/e/L", 0, file_storage::flag_symlink, 0, "outside");
+	fs.emplace_back("temp/Rn/q/e/L/escaped", 0x4000);
+	fs.emplace_back("temp/Rn/q/e/L/victim", 0x4000);
+	lt::add_torrent_params const atp = load_symlink_torrent(std::move(fs));
+	write_test_file(combine_path(temp, "temp/Rn/q/e/L/escaped"), "ESCAPED");
+	write_test_file(combine_path(temp, "temp/Rn/q/e/L/victim"), "REPLACED");
+
+	TEST_CHECK(add_and_move(disk_io, atp, temp, save));
+	TEST_EQUAL(file_content(combine_path(outside, "victim")), "ORIGINAL");
+	TEST_CHECK(!exists_no_follow(combine_path(outside, "escaped")));
+	TEST_EQUAL(file_content(combine_path(temp, "Rn/q/e/L")), "KEEP");
+}
+
+// move_storage() must not move a symlink on disk that the torrent declares as
+// a regular file
+TORRENT_TEST_DISK_IO(move_storage_undeclared_symlink)
+{
+	std::string const base = complete("symlink_move_undeclared");
+	std::string const save = combine_path(base, "save");
+	std::string const temp = combine_path(save, "temp");
+	std::string const outside = combine_path(base, "outside");
+	delete_dirs(base);
+	write_test_file(combine_path(outside, "victim"), "ORIGINAL");
+	plant_destination_link(disk_io, temp);
+
+	std::vector<lt::create_file_entry> link_fs;
+	link_fs.emplace_back("temp/outside/decoy", 0x4000);
+	link_fs.emplace_back("temp/Rn/a1/a2/a3/e/L", 0, file_storage::flag_symlink, 0, "outside");
+	add_and_release(disk_io, load_symlink_torrent(std::move(link_fs)), temp);
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("temp/Rn/a1/a2/a3/e/L", 0);
+	fs.emplace_back("temp/Rn/q/e/L/escaped", 0x4000);
+	fs.emplace_back("temp/Rn/q/e/L/victim", 0x4000);
+	lt::add_torrent_params const atp = load_symlink_torrent(std::move(fs));
+	write_test_file(combine_path(temp, "temp/Rn/q/e/L/escaped"), "ESCAPED");
+	write_test_file(combine_path(temp, "temp/Rn/q/e/L/victim"), "REPLACED");
+
+	TEST_EQUAL(add_and_move(disk_io, atp, temp, save).ec, errors::mismatching_file_type);
+	TEST_EQUAL(file_content(combine_path(outside, "victim")), "ORIGINAL");
+	TEST_CHECK(!exists_no_follow(combine_path(outside, "escaped")));
+}
+
+// a declared symlink that was never created, because its directory is another
+// torrent's link, must be skipped by move_storage(), not created at the
+// destination
+TORRENT_TEST_DISK_IO(move_storage_missing_declared_symlink)
+{
+	std::string const base = complete("symlink_move_missing");
+	std::string const save = combine_path(base, "save");
+	std::string const dest = combine_path(base, "dest");
+	delete_dirs(base);
+
+	std::vector<lt::create_file_entry> link_fs;
+	link_fs.emplace_back("test/x", 0x4000);
+	link_fs.emplace_back("test/t/empty", 0);
+	link_fs.emplace_back("test/a/b/L", 0, file_storage::flag_symlink, 0, "t");
+	lt::add_torrent_params const link_atp = load_symlink_torrent(std::move(link_fs));
+	add_and_release(disk_io, link_atp, save);
+	add_and_release(disk_io, link_atp, dest);
+	error_code ec;
+	TEST_CHECK(is_directory(combine_path(dest, "test/a/b/L"), ec));
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("test/data", 0x4000);
+	fs.emplace_back("test/a/b/L/link", 0, file_storage::flag_symlink, 0, "data");
+	lt::add_torrent_params const atp = load_symlink_torrent(std::move(fs));
+	write_test_file(combine_path(save, "test/data"), "DATA");
+
+	TEST_CHECK(!add_and_move(disk_io, atp, save, dest));
+	TEST_EQUAL(file_content(combine_path(dest, "test/data")), "DATA");
+	TEST_CHECK(!exists_no_follow(combine_path(dest, "test/t/link")));
+}
+
+TORRENT_TEST_DISK_IO(move_storage_symlink_replaces_file)
+{
+	std::string const base = complete("symlink_move_replace_file");
+	std::string const save = combine_path(base, "save");
+	std::string const dest = combine_path(base, "dest");
+	delete_dirs(base);
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("T/data", 0x4000);
+	fs.emplace_back("T/link", 0, file_storage::flag_symlink, 0, "data");
+	lt::add_torrent_params const atp = load_symlink_torrent(std::move(fs));
+	write_test_file(combine_path(save, "T/data"), "DATA");
+	write_test_file(combine_path(dest, "T/link"), "EXISTING");
+
+	TEST_CHECK(!add_and_move(disk_io, atp, save, dest));
+	std::string const link = combine_path(dest, "T/link");
+	file_status s;
+	error_code ec;
+	stat_file(link, &s, ec, dont_follow_links);
+	TEST_CHECK(!ec && bool(s.mode & file_status::symlink));
+	TEST_EQUAL(file_content(link), "DATA");
+}
+
+TORRENT_TEST_DISK_IO(move_storage_symlink_does_not_replace_directory)
+{
+	std::string const base = complete("symlink_move_replace_dir");
+	std::string const save = combine_path(base, "save");
+	std::string const dest = combine_path(base, "dest");
+	delete_dirs(base);
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("T/data", 0x4000);
+	fs.emplace_back("T/link", 0, file_storage::flag_symlink, 0, "data");
+	lt::add_torrent_params const atp = load_symlink_torrent(std::move(fs));
+	write_test_file(combine_path(save, "T/data"), "DATA");
+	write_test_file(combine_path(dest, "T/link/inner"), "EXISTING");
+
+	storage_error const se = add_and_move(disk_io, atp, save, dest);
+	TEST_EQUAL(se.ec, boost::system::errc::file_exists);
+	TEST_EQUAL(file_content(combine_path(dest, "T/link/inner")), "EXISTING");
+	TEST_EQUAL(file_content(combine_path(save, "T/data")), "DATA");
+}
+
+// rename_file() of a symlink to a different depth must keep it pointing at
+// the file the torrent declares
+TORRENT_TEST_DISK_IO(rename_symlink_to_other_depth)
+{
+	std::string const base = complete("symlink_rename_depth");
+	std::string const save = combine_path(base, "save");
+	delete_dirs(base);
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("T/data", 0x4000);
+	fs.emplace_back("T/a/b/link", 0, file_storage::flag_symlink, 0, "data");
+	lt::add_torrent_params const atp = load_symlink_torrent(std::move(fs));
+	write_test_file(combine_path(save, "T/data"), "INSIDE");
+	write_test_file(combine_path(base, "data"), "OUTSIDE");
+
+	TEST_CHECK(!add_and_rename(disk_io, atp, save, combine_path("T", "link2")));
+	std::string const new_link = combine_path(save, combine_path("T", "link2"));
+	file_status s;
+	error_code ec;
+	stat_file(new_link, &s, ec, dont_follow_links);
+	TEST_CHECK(!ec && bool(s.mode & file_status::symlink));
+	TEST_EQUAL(file_content(new_link), "INSIDE");
+}
+
+// rename_file() must not rename a symlink on disk that the torrent declares as
+// a regular file
+TORRENT_TEST_DISK_IO(rename_undeclared_symlink)
+{
+	std::string const base = complete("symlink_rename_undeclared");
+	std::string const save = combine_path(base, "save");
+	delete_dirs(base);
+
+	std::vector<lt::create_file_entry> link_fs;
+	link_fs.emplace_back("T/data", 0x4000);
+	link_fs.emplace_back("T/a/b/link", 0, file_storage::flag_symlink, 0, "data");
+	add_and_release(disk_io, load_symlink_torrent(std::move(link_fs)), save);
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("T/dummy", 0x4000);
+	fs.emplace_back("T/a/b/link", 0);
+	lt::add_torrent_params const atp = load_symlink_torrent(std::move(fs));
+
+	TEST_EQUAL(add_and_rename(disk_io, atp, save, combine_path("T", "link2")).ec,
+		errors::mismatching_file_type);
+	TEST_CHECK(!exists_no_follow(combine_path(save, combine_path("T", "link2"))));
+}
+
+// a declared symlink whose type can't be established must fail the move,
+// not be recreated at the destination
+TORRENT_TEST_DISK_IO(move_storage_declared_symlink_stat_error)
+{
+	std::string const base = complete("symlink_move_stat_error");
+	std::string const save = combine_path(base, "save");
+	std::string const dest = combine_path(base, "dest");
+	delete_dirs(base);
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("T/data", 0x4000);
+	fs.emplace_back("T/f/link", 0, file_storage::flag_symlink, 0, "data");
+	lt::add_torrent_params const atp = load_symlink_torrent(std::move(fs));
+	write_test_file(combine_path(save, "T/data"), "DATA");
+	// makes lstat() of T/f/link fail with ENOTDIR
+	write_test_file(combine_path(save, "T/f"), "FILE");
+
+	storage_error const ret = add_and_move(disk_io, atp, save, dest);
+	TEST_EQUAL(ret.ec, boost::system::errc::not_a_directory);
+	TEST_CHECK(ret.operation == operation_t::file_stat);
+	TEST_CHECK(!exists_no_follow(combine_path(dest, "T/f/link")));
+	TEST_EQUAL(file_content(combine_path(save, "T/data")), "DATA");
+}
+#endif // TORRENT_HAS_SYMLINK

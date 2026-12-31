@@ -65,6 +65,9 @@ namespace aux {
 
 		status_t initialize(settings_interface const&, storage_error& ec);
 
+		storage_index_t storage_index() const { return {}; }
+		void set_storage_index(storage_index_t) {}
+
 	private:
 		// latched for the lifetime of the storage, it must agree with the
 		// torrent's view of the setting

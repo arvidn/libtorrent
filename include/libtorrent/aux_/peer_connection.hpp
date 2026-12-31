@@ -105,13 +105,17 @@ namespace libtorrent::aux {
 	struct pending_block
 	{
 		pending_block(piece_block const& b) // NOLINT
-			: block(b), send_buffer_offset(not_in_buffer), not_wanted(false)
-			, timed_out(false), busy(false)
+			: block(b)
+			, send_buffer_offset(not_in_buffer)
+			, not_wanted(false)
+			, timed_out(false)
+			, busy(false)
+			, unsolicited(false)
 		{}
 
 		piece_block block;
 
-		static constexpr std::uint32_t not_in_buffer = 0x1fffffff;
+		static constexpr std::uint32_t not_in_buffer = 0x0fffffff;
 
 		// the number of bytes into the send buffer this request is. Every time
 		// some portion of the send buffer is transmitted, this offset is
@@ -119,7 +123,7 @@ namespace libtorrent::aux {
 		// request_time field is set to the current time.
 		// if the request has not been written to the send buffer, this field
 		// remains not_in_buffer.
-		std::uint32_t send_buffer_offset:29;
+		std::uint32_t send_buffer_offset:28;
 
 		// if any of these are set to true, this block
 		// is not allocated
@@ -135,6 +139,11 @@ namespace libtorrent::aux {
 		// request was queued. We only allow a single
 		// busy request at a time in each peer's queue
 		std::uint32_t busy:1;
+
+		// the peer sent this block without it being requested (or cancelled).
+		// It's queued while being received, and then discarded. If a plugin's
+		// on_piece() consumes the block, the entry is left behind
+		std::uint32_t unsolicited:1;
 
 		bool operator==(pending_block const& b) const
 		{
@@ -446,6 +455,15 @@ namespace libtorrent::aux {
 		// on which protocol version this connection is using
 		sha1_hash associated_info_hash() const;
 
+		// whether this connection uses the v2 protocol. This is established
+		// by the handshake, unlike torrent_peer::protocol_v2, which is only a
+		// hint for which protocol to try on the next outgoing connection
+		bool protocol_v2() const { return m_protocol_v2; }
+
+		// also records the protocol in the torrent_peer, as the hint for the
+		// next outgoing connection
+		void set_protocol_v2(bool v2);
+
 		aux::stat const& statistics() const override { return m_statistics; }
 		void add_stat(std::int64_t downloaded, std::int64_t uploaded) override;
 		void sent_bytes(int bytes_payload, int bytes_protocol);
@@ -630,6 +648,10 @@ namespace libtorrent::aux {
 		// speaks our protocol (be it bittorrent or http).
 		virtual bool in_handshake() const = 0;
 
+		// whether the peer sends an explicit reject for every request it
+		// doesn't serve (the FAST extension)
+		virtual bool supports_fast() const { return false; }
+
 		// returns the block currently being
 		// downloaded. And the progress of that
 		// block. If the peer isn't downloading
@@ -809,6 +831,8 @@ namespace libtorrent::aux {
 		// be 0, in case the connection is incoming
 		// and hasn't been added to a torrent yet.
 		aux::torrent_peer* m_peer_info;
+
+		bool m_protocol_v2 = false;
 
 		// stats counters
 		counters& m_counters;

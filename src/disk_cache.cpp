@@ -198,10 +198,8 @@ disk_cache::disk_cache(io_context& ios)
 // thread, clear it: abort all write jobs (returned in `aborted`), drop any
 // v2 hash queue entries, and reset cursors/flags. Returns true when the
 // caller can post the clear_piece job as complete now. Returns false if the
-// clear must be deferred -- the clear_piece job is parked on the cpe and
-// will be dispatched by whichever path eventually releases the gate that
-// blocked us (flush_piece_impl's scope_end for flushing_flag, or
-// drain_v2_hash_queue for v2_pending).
+// clear must be deferred, in which case j is parked on the cpe and posted by
+// finish_parked_clear().
 bool disk_cache::try_clear_piece(piece_location const loc, disk_job* j, jobqueue_t& aborted)
 {
 	std::unique_lock<std::mutex> l(m_mutex);
@@ -221,10 +219,8 @@ bool disk_cache::try_clear_piece(piece_location const loc, disk_job* j, jobqueue
 
 	// clear_piece is also issued on a disk write failure (peer_connection.cpp's
 	// on_disk_write_complete error path), and that can race with a hasher that
-	// was already kicked for earlier blocks of the same piece. Park the clear;
-	// flush_piece_impl's scope_end will dispatch it the next time a flush
-	// touches this piece (the hasher's Path 2/3 exit sets force_flush_flag so
-	// the next optimistic flush picks it up).
+	// was already kicked for earlier blocks of the same piece. Hasher kicks are
+	// not disk jobs, so the fence doesn't wait for them.
 	if (i->flags & cached_piece_entry::hashing_flag)
 	{
 		view.modify(i, [&](cached_piece_entry& e) { e.clear_piece = j; });
@@ -253,7 +249,6 @@ bool disk_cache::try_clear_piece(piece_location const loc, disk_job* j, jobqueue
 
 // Transfer one write buffer from pending accounting into the cache. The
 // combined back-pressure level does not change during this operation.
-// Returns true if this piece needs to have its hasher kicked.
 insert_result_flags disk_cache::insert(piece_location const loc,
 	int const block_idx,
 	bool const force_flush,
@@ -340,7 +335,8 @@ insert_result_flags disk_cache::insert(piece_location const loc,
 
 	bool const effective_force_flush = force_flush || compute_force_flush(*i);
 	view.modify(i, [effective_force_flush](cached_piece_entry& e) {
-		if (effective_force_flush) e.flags |= cached_piece_entry::force_flush_flag;
+		if (effective_force_flush)
+			e.flags |= cached_piece_entry::force_flush_flag;
 		++e.num_jobs;
 	});
 
@@ -415,6 +411,14 @@ disk_cache::hash_result disk_cache::try_hash_piece(piece_location const loc, dis
 	auto& view = m_pieces.template get<0>();
 	auto i = view.find(loc);
 	if (i == view.end()) return hash_result::post_job;
+
+	// The hash job means the piece is complete. With no v1 hash to compute, its
+	// blocks can be flushed without waiting for the hash job to complete. A v2
+	// hash queue entry owns its buffer until hashed, and blocks missing from
+	// the cache (on disk at startup) are read back by the hash job.
+	if (!(i->flags & cached_piece_entry::v1_hashes_flag))
+		view.modify(
+			i, [](cached_piece_entry& e) { e.flags |= cached_piece_entry::force_flush_flag; });
 
 	if (!(i->flags & cached_piece_entry::hashing_flag) && i->hasher_cursor == i->blocks_in_piece())
 	{
@@ -693,7 +697,9 @@ keep_going:
 
 // returns true if any piece finished hashing, and is ready to be flushed to
 // disk. Any such piece will also have had the force_flush_flag set.
-bool disk_cache::kick_pending_hashers(jobqueue_t& completed_jobs, jobqueue_t& retry_jobs)
+bool disk_cache::kick_pending_hashers(jobqueue_t& completed_jobs,
+	jobqueue_t& retry_jobs,
+	std::function<void(jobqueue_t, disk_job*)> const& clear_piece_fun)
 {
 	bool needs_flush = false;
 	std::unique_lock<std::mutex> l(m_mutex);
@@ -720,7 +726,9 @@ bool disk_cache::kick_pending_hashers(jobqueue_t& completed_jobs, jobqueue_t& re
 				| cached_piece_entry::hashing_flag;
 		});
 
-		needs_flush |= kick_hasher(it, l, completed_jobs, retry_jobs);
+		bool const hashed = kick_hasher(it, l, completed_jobs, retry_jobs);
+		finish_parked_clear(view, it, clear_piece_fun);
+		needs_flush |= hashed && it->need_force_flush();
 	}
 	return needs_flush;
 }
@@ -731,7 +739,8 @@ Iter disk_cache::flush_piece_impl(View& view,
 	std::function<int(bitfield&, span<disk_job* const>)> const& f,
 	std::unique_lock<std::mutex>& l,
 	span<cached_block_entry> const blocks,
-	std::function<void(jobqueue_t, disk_job*)> clear_piece_fun)
+	std::function<void(jobqueue_t, disk_job*)> clear_piece_fun,
+	std::int64_t& written_blocks)
 {
 	TORRENT_ASSERT(l.owns_lock());
 	// when "blocks" covers the whole piece we can use the maintained per-piece
@@ -795,6 +804,7 @@ Iter disk_cache::flush_piece_impl(View& view,
 	// now that we hold the mutex again, we can update the entries for
 	// all the blocks that were flushed
 	std::uint16_t jobs = 0;
+	bool damaged = false;
 
 	// note that i is not the block index in the piece. the "blocks" span may
 	// be a subspan of the whole piece. When comparing against the
@@ -836,6 +846,10 @@ Iter disk_cache::flush_piece_impl(View& view,
 			{
 				TORRENT_ASSERT(m_num_unhashed > 0);
 				--m_num_unhashed;
+				// a queue-owned buffer may be re-parked by the v2 drain, which
+				// decides the damage for it
+				if (cache_owned)
+					damaged = true;
 			}
 			if (cache_owned)
 			{
@@ -847,35 +861,29 @@ Iter disk_cache::flush_piece_impl(View& view,
 		++jobs;
 	}
 
+	written_blocks += jobs;
+
 	// Compute next_iter before the view.modify below as the element may be
 	// moved when modified.
 	auto next_iter = std::next(piece_iter);
 	bool const force_flush = compute_force_flush(*piece_iter);
-	view.modify(piece_iter, [jobs, force_flush](cached_piece_entry& e) {
-		span<cached_block_entry const> const all_blocks = e.get_blocks();
-		e.flushed_cursor = compute_flushed_cursor(all_blocks);
-		if (force_flush) e.flags |= cached_piece_entry::force_flush_flag;
+	if (damaged && !(piece_iter->flags & cached_piece_entry::damaged_flag))
+		++m_stats.damaged_pieces;
+	view.modify(piece_iter, [jobs, force_flush, damaged](cached_piece_entry& e) {
+		// only v1 hashing can need read-back, see flushed_cursor
+		if (e.flags & cached_piece_entry::v1_hashes_flag)
+			e.flushed_cursor = compute_flushed_cursor(e.get_blocks());
+		if (force_flush)
+			e.flags |= cached_piece_entry::force_flush_flag;
+		if (damaged)
+			e.flags |= cached_piece_entry::damaged_flag;
 		TORRENT_ASSERT(e.num_jobs >= jobs);
 		e.num_jobs -= jobs;
 	});
 	DLOG("flush_piece_impl: piece: %d flushed_cursor: %d force_flush: %d\n"
 		, static_cast<int>(piece_iter->piece.piece), piece_iter->flushed_cursor, bool(piece_iter->flags & cached_piece_entry::force_flush_flag));
 	TORRENT_ASSERT(count <= blocks.size());
-	if (piece_iter->clear_piece)
-	{
-		jobqueue_t aborted;
-		disk_job* clear_piece = nullptr;
-		view.modify(piece_iter, [&](cached_piece_entry& e) {
-			clear_piece_impl(e, aborted);
-			// if a v2 drain still owes us a callback, leave e.clear_piece
-			// armed so drain_v2_hash_queue finishes the clear once
-			// v2_pending hits zero (the late store_precomputed_v2() must
-			// land before drop_precomputed_v2()).
-			if (e.v2_pending == 0) clear_piece = std::exchange(e.clear_piece, nullptr);
-		});
-		if (clear_piece != nullptr || !aborted.empty())
-			clear_piece_fun(std::move(aborted), clear_piece);
-	}
+	finish_parked_clear(view, piece_iter, clear_piece_fun);
 
 	return next_iter;
 }
@@ -990,10 +998,12 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		}
 		span<cached_block_entry> blocks = piece_iter->get_blocks();
 
-		auto const next_iter = flush_piece_impl(view, piece_iter, f, l
-			, blocks, clear_piece_fun);
+		auto const next_iter = flush_piece_impl(
+			view, piece_iter, f, l, blocks, clear_piece_fun, m_stats.complete_blocks);
 
-		if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece()
+		// with the hash returned, no write jobs left means everything is on
+		// disk, also for blocks flushed_cursor doesn't count (see hash_piece())
+		if (piece_iter->num_jobs == 0
 			&& bool(piece_iter->flags & cached_piece_entry::piece_hash_returned_flag)
 			&& !(piece_iter->flags & cached_piece_entry::flushing_flag)
 			&& !(piece_iter->flags & cached_piece_entry::hashing_flag))
@@ -1027,12 +1037,13 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		if (buffer_level() <= target_blocks)
 			return;
 
-		int const num_eligible_blocks = piece_iter->hasher_cursor - piece_iter->flushed_cursor;
+		int const num_eligible_blocks = piece_iter->cheap_to_flush();
 
 		// the pieces are ordered by the number of blocks that are cheap to
 		// flush (i.e. won't require read-back later)
 		// if we encounter a 0, all the remaining ones will also be zero
 		if (num_eligible_blocks <= 0) break;
+		TORRENT_ASSERT(piece_iter->flags & cached_piece_entry::v1_hashes_flag);
 
 		if (piece_iter->flags & cached_piece_entry::flushing_flag)
 		{
@@ -1044,8 +1055,8 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 			piece_iter->flushed_cursor
 			, num_eligible_blocks);
 
-		piece_iter = flush_piece_impl(view2, piece_iter, f, l
-			, blocks, clear_piece_fun);
+		piece_iter = flush_piece_impl(
+			view2, piece_iter, f, l, blocks, clear_piece_fun, m_stats.cheap_blocks);
 	}
 
 	// before doing any more disk I/O, drop buffers that were kept alive
@@ -1080,6 +1091,7 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 		int const hasher_cursor = piece_iter->hasher_cursor;
 		bool const is_v1 = bool(piece_iter->flags & cached_piece_entry::v1_hashes_flag);
 		span<cached_block_entry> const blocks = piece_iter->get_blocks();
+		bool damaged = false;
 		for (int i = 0; i < int(blocks.size()); ++i)
 		{
 			auto& blk = blocks[i];
@@ -1091,14 +1103,25 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 			{
 				TORRENT_ASSERT(m_num_unhashed > 0);
 				--m_num_unhashed;
+				damaged = true;
 			}
+		}
+		if (damaged && !(piece_iter->flags & cached_piece_entry::damaged_flag))
+			++m_stats.damaged_pieces;
+		if (damaged)
+		{
+			view3.modify(piece_iter,
+				[](cached_piece_entry& e) { e.flags |= cached_piece_entry::damaged_flag; });
 		}
 		++piece_iter;
 	}
 
 	// we may still need to flush blocks at this point, even though we
 	// would require read-back later to compute the piece hash
-	auto& view4 = m_pieces.template get<0>();
+	//
+	// pieces that won't need read-back, or already need it, are visited
+	// first. See cached_piece_entry::flush_order()
+	auto& view4 = m_pieces.template get<5>();
 	for (auto piece_iter = view4.begin(); piece_iter != view4.end();)
 	{
 		// safety-net pass: exit only on the actual level. See the comment
@@ -1121,7 +1144,8 @@ void disk_cache::flush_to_disk(std::function<int(bitfield&, span<disk_job* const
 
 		span<cached_block_entry> const blocks = piece_iter->get_blocks();
 
-		piece_iter = flush_piece_impl(view4, piece_iter, f, l, blocks, clear_piece_fun);
+		piece_iter = flush_piece_impl(
+			view4, piece_iter, f, l, blocks, clear_piece_fun, m_stats.expensive_blocks);
 	}
 }
 
@@ -1207,7 +1231,8 @@ void disk_cache::flush_storage(std::function<int(bitfield&, span<disk_job* const
 		if (num_blocks == 0) continue;
 
 		span<cached_block_entry> const blocks = piece_iter->get_blocks();
-		flush_piece_impl(view, piece_iter, f, l, blocks, clear_piece_fun);
+		std::int64_t storage_blocks = 0;
+		flush_piece_impl(view, piece_iter, f, l, blocks, clear_piece_fun, storage_blocks);
 		TORRENT_ASSERT(l.owns_lock());
 		TORRENT_ASSERT(!(piece_iter->flags & cached_piece_entry::flushing_flag));
 	}
@@ -1286,11 +1311,15 @@ std::size_t disk_cache::size() const
 	return static_cast<std::size_t>(m_blocks) + m_v2_hash_queue.size();
 }
 
-std::tuple<std::int64_t, std::int64_t> disk_cache::stats() const
+disk_cache_stats disk_cache::stats() const
 {
 	std::unique_lock<std::mutex> l(m_mutex);
 	INVARIANT_CHECK;
-	return {std::int64_t(m_blocks) + std::int64_t(m_v2_hash_queue.size()), m_num_unhashed};
+	disk_cache_stats ret = m_stats;
+	ret.cached_blocks = std::int64_t(m_blocks) + std::int64_t(m_v2_hash_queue.size());
+	ret.unhashed_blocks = m_num_unhashed;
+	ret.back_pressure_time = m_back_pressure.blocked_time();
+	return ret;
 }
 
 #if TORRENT_USE_INVARIANT_CHECKS
@@ -1334,6 +1363,7 @@ void disk_cache::check_invariant() const
 		span<cached_block_entry> const blocks = piece_entry.get_blocks();
 
 		TORRENT_ASSERT(piece_entry.flushed_cursor <= num_blocks);
+		TORRENT_ASSERT(is_v1 || piece_entry.flushed_cursor == 0);
 		TORRENT_ASSERT(piece_entry.hasher_cursor <= num_blocks);
 
 		// each block can contribute at most one v2 hash queue entry
@@ -1382,10 +1412,13 @@ void disk_cache::check_invariant() const
 
 				if (idx < piece_entry.flushed_cursor)
 					TORRENT_ASSERT(be.get_write_job() == nullptr);
-				else if (idx == piece_entry.flushed_cursor)
+				else if (is_v1 && idx == piece_entry.flushed_cursor)
 					TORRENT_ASSERT(!be.is_flushed());
 
-				if (piece_entry.flags & cached_piece_entry::force_flush_flag)
+				// a piece without v1 hashing is flagged once its hash job arrives,
+				// also with blocks only on disk
+				if ((piece_entry.flags & cached_piece_entry::force_flush_flag)
+					&& (piece_entry.flags & cached_piece_entry::v1_hashes_flag))
 					TORRENT_ASSERT(be.get_write_job() != nullptr
 						|| be.is_flushed()
 						|| piece_entry.hasher_cursor == piece_entry.blocks_in_piece());
@@ -1469,9 +1502,9 @@ void disk_cache::clear_piece_impl(cached_piece_entry& cpe, jobqueue_t& aborted)
 		if (cbe.is_flushed())
 			cbe.write_state = std::monostate{};
 	}
-	cpe.flags &= ~(cached_piece_entry::force_flush_flag
-		| cached_piece_entry::piece_hash_returned_flag
-		| cached_piece_entry::needs_hasher_kick_flag);
+	cpe.flags &=
+		~(cached_piece_entry::force_flush_flag | cached_piece_entry::piece_hash_returned_flag
+			| cached_piece_entry::needs_hasher_kick_flag | cached_piece_entry::damaged_flag);
 	cpe.hasher_cursor = 0;
 	cpe.flushed_cursor = 0;
 	TORRENT_ASSERT(cpe.num_jobs >= jobs);

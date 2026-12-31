@@ -34,7 +34,10 @@ see LICENSE file.
 #include <libtorrent/hex.hpp> // to_hex
 #endif
 
+#include <algorithm> // for min
+
 using namespace std::placeholders;
+using namespace std::chrono_literals;
 
 namespace libtorrent::dht {
 
@@ -371,13 +374,20 @@ namespace libtorrent::dht {
 		TORRENT_ASSERT(it.is_mutable());
 		if (authoritative) --ctx->active_traversals;
 		authoritative = authoritative && ctx->active_traversals == 0;
-		if ((ctx->it.empty() && !it.empty()) || (ctx->it.seq() < it.seq()))
+		// there's one traversal per DHT node, a node that didn't find the item
+		// must not discard what another node found
+		if (!it.empty() && (ctx->it.empty() || ctx->it.seq() < it.seq()))
 		{
 			ctx->it = it;
 			f(it, authoritative);
 		}
 		else if (authoritative)
-			f(it, authoritative);
+		{
+			// the traversal completing last is not necessarily the one that
+			// found the latest version. If none of them found anything, pass
+			// on the empty item, it still has the public key and salt
+			f(ctx->it.empty() ? it : ctx->it, authoritative);
+		}
 	}
 
 	struct put_item_ctx
@@ -643,14 +653,13 @@ namespace {
 		// allow 3 seconds worth of burst
 		std::int64_t const max_accrue = std::min(3 * limit, std::int64_t(std::numeric_limits<int>::max()));
 
-		if (delta >= seconds(3)
-			|| delta >= microseconds(std::numeric_limits<int>::max() / limit))
+		if (delta >= 3s)
 		{
 			m_send_quota = aux::numeric_cast<int>(max_accrue);
 			return true;
 		}
 
-		int const add = aux::numeric_cast<int>(limit * total_microseconds(delta) / 1000000);
+		std::int64_t const add = limit * total_microseconds(delta) / 1000000;
 
 		if (max_accrue - m_send_quota < add)
 		{
@@ -660,7 +669,7 @@ namespace {
 		else
 		{
 			// add any new quota we've accrued since last time
-			m_send_quota += add;
+			m_send_quota += static_cast<int>(add);
 		}
 		TORRENT_ASSERT(m_send_quota <= max_accrue);
 		return m_send_quota > 0;
@@ -671,9 +680,11 @@ namespace {
 		TORRENT_ASSERT(m_nodes.find(s) != m_nodes.end());
 
 		static_assert(lt::version_minor < 16, "version number not supported by DHT");
-		static_assert(lt::version_tiny < 16, "version number not supported by DHT");
-		static char const ver[] = {'L', 'T'
-			, lt::version_major, (lt::version_minor << 4) | lt::version_tiny};
+		// tiny only has 4 bits, saturate rather than overflow into minor
+		static char const ver[] = {'L',
+			'T',
+			lt::version_major,
+			char((lt::version_minor << 4) | std::min(lt::version_tiny, 15))};
 		e["v"] = std::string(ver, ver+ 4);
 
 		m_send_buf.clear();

@@ -75,6 +75,10 @@ namespace libtorrent::aux {
 #ifndef TORRENT_DISABLE_EXTENSIONS
 	void alert_manager::add_extension(std::shared_ptr<plugin> ext)
 	{
+		// maybe_notify() walks m_ses_extensions with m_mutex held, and it does
+		// so on whichever thread posted or popped the alert, not just on the
+		// thread adding the plugin
+		std::lock_guard<std::recursive_mutex> lock(m_mutex);
 		m_ses_extensions.push_back(std::move(ext));
 	}
 #endif

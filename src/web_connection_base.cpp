@@ -131,7 +131,7 @@ namespace libtorrent::aux {
 			request += "\r\nAuthorization: Basic ";
 			request += m_basic_auth;
 		}
-		if (sett.get_int(settings_pack::proxy_type) == settings_pack::http_pw)
+		if (using_proxy && sett.get_int(settings_pack::proxy_type) == settings_pack::http_pw)
 		{
 			request += "\r\nProxy-Authorization: Basic ";
 			request += base64encode(sett.get_str(settings_pack::proxy_username)

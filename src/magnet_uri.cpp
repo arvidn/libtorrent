@@ -333,8 +333,12 @@ namespace libtorrent {
 			else if (aux::string_equal_no_case(name, "ws"_sv)) // web seed
 			{
 				error_code e;
-				std::string webseed = unescape_string(value, e);
-				if (!e) p.url_seeds.push_back(std::move(webseed));
+				std::string const webseed = unescape_string(value, e);
+				// the value is percent-decoded above, but url_seeds holds encoded
+				// URLs, so encode it again. this is the same treatment the
+				// url-list of a .torrent file gets when it is loaded
+				if (!e)
+					p.url_seeds.push_back(maybe_url_encode(webseed));
 			}
 			else if (aux::string_equal_no_case(name, "xt"_sv))
 			{

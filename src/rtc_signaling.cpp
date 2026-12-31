@@ -51,16 +51,19 @@ public:
 	// is held for its whole body (not just the m_ses read) so unset_session()
 	// can't clear the pointer out from under an in-flight write(), which
 	// would otherwise race with the session being destroyed right after
-	void set_session(aux::session_interface* ses)
+	// keyed on the signaling object, the torrent (and its session) may
+	// already be gone when it's destroyed
+	void set_session(aux::session_interface* ses, void const* owner)
 	{
 		std::lock_guard<std::mutex> l(m_mutex);
 		m_ses = ses;
+		m_owner = owner;
 	}
 
-	void unset_session(aux::session_interface* ses)
+	void unset_session(void const* owner)
 	{
 		std::lock_guard<std::mutex> l(m_mutex);
-		if (m_ses == ses)
+		if (m_owner == owner)
 			m_ses = nullptr;
 	}
 
@@ -82,6 +85,7 @@ public:
 private:
 	std::mutex m_mutex;
 	aux::session_interface* m_ses = nullptr;
+	void const* m_owner = nullptr;
 };
 
 static rtc_log_appender appender;
@@ -89,9 +93,9 @@ static rtc_log_appender appender;
 
 }
 
-rtc_signaling::rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler handler)
+rtc_signaling::rtc_signaling(io_context& ioc, std::weak_ptr<torrent> t, rtc_stream_handler handler)
 	: m_io_context(ioc)
-	, m_torrent(t)
+	, m_torrent(std::move(t))
 	, m_rtc_stream_handler(std::move(handler))
 {
 #ifndef TORRENT_DISABLE_LOGGING
@@ -101,7 +105,8 @@ rtc_signaling::rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler han
 	static std::once_flag flag;
 #if DEBUG_RTC
 	std::call_once(flag, [this]() {
-		appender.set_session(&m_torrent->session());
+		if (auto const t = m_torrent.lock())
+			appender.set_session(&t->session(), this);
 
 		using namespace std::placeholders;
 		rtc::InitLogger(rtc::LogLevel::Debug
@@ -116,22 +121,28 @@ rtc_signaling::rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler han
 
 rtc_signaling::~rtc_signaling()
 {
-	close();
+	// not close(), the offer handlers may refer to objects already destroyed
+	m_connections.clear();
 
 #if DEBUG_RTC
-	appender.unset_session(&m_torrent->session());
+	appender.unset_session(this);
 #endif
-}
-
-alert_manager& rtc_signaling::alerts() const
-{
-	return m_torrent->alerts();
 }
 
 void rtc_signaling::close()
 {
+	// collected first since the handlers may re-enter
+	std::vector<std::shared_ptr<offer_batch>> batches;
+	for (auto& c : m_connections)
+	{
+		if (c.second.batch)
+			batches.push_back(std::move(c.second.batch));
+	}
 	m_connections.clear();
 	m_num_incoming_connections = 0;
+
+	for (auto const& b : batches)
+		b->abort();
 }
 
 rtc_offer_id rtc_signaling::generate_offer_id() const
@@ -146,26 +157,33 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling generating %d offers", count);
 #endif
-	m_offer_batches.emplace(count, std::move(handler));
+	auto const t = m_torrent.lock();
+	if (!t)
+	{
+		handler(boost::asio::error::operation_aborted, {});
+		return;
+	}
+	auto const batch = std::make_shared<offer_batch>(count, std::move(handler));
 	while (count--)
 	{
 		rtc_offer_id offer_id = generate_offer_id();
-		peer_id pid = m_torrent->pid();
+		peer_id const pid = t->pid();
 
-		auto& conn = create_connection(offer_id, [weak_this = weak_from_this(), offer_id, pid]
-			(error_code const& ec, std::string sdp)
-		{
-			auto self = weak_this.lock();
-			if (!self) return;
+		auto& conn = create_connection(*t,
+			offer_id,
+			[weak_this = weak_from_this(), offer_id, pid](error_code const& ec, std::string sdp) {
+				auto self = weak_this.lock();
+				if (!self)
+					return;
 
-			auto& io_context = self->m_io_context;
-			rtc_offer offer{std::move(offer_id), std::move(pid), std::move(sdp), {}};
-			post(io_context, std::bind(&rtc_signaling::on_generated_offer
-				, std::move(self)
-				, ec
-				, std::move(offer)
-			));
-		});
+				auto& io_context = self->m_io_context;
+				rtc_offer offer{std::move(offer_id), std::move(pid), std::move(sdp), {}};
+				post(io_context,
+					std::bind(
+						&rtc_signaling::on_generated_offer, std::move(self), ec, std::move(offer)));
+			});
+
+		conn.batch = batch;
 
 		auto dc = conn.peer_connection->createDataChannel("webtorrent");
 		dc->onOpen([weak_this = weak_from_this(), offer_id, weak_dc = make_weak_ptr(dc)]()
@@ -191,6 +209,10 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 
 void rtc_signaling::process_offer(rtc_offer const& offer)
 {
+	auto const t = m_torrent.lock();
+	if (!t)
+		return;
+
 	if (m_connections.find(offer.id) != m_connections.end())
 	{
 #ifndef TORRENT_DISABLE_LOGGING
@@ -200,8 +222,7 @@ void rtc_signaling::process_offer(rtc_offer const& offer)
 		return;
 	}
 
-	int const max_offers =
-		std::max(m_torrent->settings().get_int(settings_pack::max_webtorrent_offers), 0);
+	int const max_offers = std::max(t->settings().get_int(settings_pack::max_webtorrent_offers), 0);
 	if (m_num_incoming_connections >= max_offers)
 	{
 #ifndef TORRENT_DISABLE_LOGGING
@@ -213,21 +234,21 @@ void rtc_signaling::process_offer(rtc_offer const& offer)
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling processing remote offer");
 #endif
-	auto& conn = create_connection(offer.id, [weak_this = weak_from_this(), offer]
-		(error_code const& ec, std::string sdp)
-	{
-		auto self = weak_this.lock();
-		if (!self) return;
+	auto& conn = create_connection(
+		*t, offer.id, [weak_this = weak_from_this(), offer](error_code const& ec, std::string sdp) {
+			auto self = weak_this.lock();
+			if (!self)
+				return;
 
-		rtc_answer answer{offer.id, offer.pid, std::move(sdp)};
-		auto& io_context = self->m_io_context;
-		post(io_context, std::bind(&rtc_signaling::on_generated_answer
-			, std::move(self)
-			, ec
-			, std::move(answer)
-			, std::move(offer)
-		));
-	});
+			rtc_answer answer{offer.id, offer.pid, std::move(sdp)};
+			auto& io_context = self->m_io_context;
+			post(io_context,
+				std::bind(&rtc_signaling::on_generated_answer,
+					std::move(self),
+					ec,
+					std::move(answer),
+					std::move(offer)));
+		});
 
 	conn.pid = offer.pid;
 	conn.incoming = true;
@@ -293,7 +314,8 @@ void rtc_signaling::process_answer(rtc_answer const& answer)
 	}
 }
 
-rtc_signaling::connection& rtc_signaling::create_connection(rtc_offer_id const& offer_id, description_handler handler)
+rtc_signaling::connection& rtc_signaling::create_connection(
+	torrent const& t, rtc_offer_id const& offer_id, description_handler handler)
 {
 	if (auto it = m_connections.find(offer_id); it != m_connections.end())
 		return it->second;
@@ -303,7 +325,7 @@ rtc_signaling::connection& rtc_signaling::create_connection(rtc_offer_id const& 
 #endif
 
 	rtc::Configuration config;
-	std::string stun_server = m_torrent->settings().get_str(settings_pack::webtorrent_stun_server);
+	std::string stun_server = t.settings().get_str(settings_pack::webtorrent_stun_server);
 	if (!stun_server.empty())
 		config.iceServers.emplace_back(std::move(stun_server));
 
@@ -366,7 +388,8 @@ rtc_signaling::connection& rtc_signaling::create_connection(rtc_offer_id const& 
 		));
 	});
 
-	int const connection_timeout = m_torrent->settings().get_int(settings_pack::webtorrent_connection_timeout);
+	int const connection_timeout =
+		t.settings().get_int(settings_pack::webtorrent_connection_timeout);
 	time_duration const timeout = seconds(std::max(connection_timeout, 1));
 	connection conn(m_io_context);
 	conn.peer_connection = std::move(pc);
@@ -384,14 +407,17 @@ rtc_signaling::connection& rtc_signaling::create_connection(rtc_offer_id const& 
 
 void rtc_signaling::on_generated_offer(error_code const& ec, rtc_offer offer)
 {
+	// the connection failed, timed out or was closed and its batch has
+	// already been told
+	auto const it = m_connections.find(offer.id);
+	if (it == m_connections.end() || !it->second.batch)
+		return;
+
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling generated offer");
 #endif
-	while (!m_offer_batches.empty() && m_offer_batches.front().is_complete())
-		m_offer_batches.pop();
-
-	if (!m_offer_batches.empty())
-		m_offer_batches.front().add(ec, std::forward<rtc_offer>(offer));
+	auto const batch = std::move(it->second.batch);
+	batch->add(ec, std::move(offer));
 }
 
 void rtc_signaling::on_generated_answer(error_code const& ec, rtc_answer answer, rtc_offer offer)
@@ -403,11 +429,14 @@ void rtc_signaling::on_generated_answer(error_code const& ec, rtc_answer answer,
 	}
 	if (m_connections.find(answer.offer_id) == m_connections.end())
 		return;
+	auto const t = m_torrent.lock();
+	if (!t)
+		return;
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling generated answer");
 #endif
 	TORRENT_ASSERT(offer.answer_callback);
-	offer.answer_callback(m_torrent->pid(), answer);
+	offer.answer_callback(t->pid(), answer);
 }
 
 void rtc_signaling::on_data_channel(error_code const& ec
@@ -426,6 +455,11 @@ void rtc_signaling::on_data_channel(error_code const& ec
 
 	connection conn = std::move(it->second);
 	m_connections.erase(it);
+
+	// the local offer was never generated, e.g. ICE gathering outlasted the
+	// connection timeout. Without this the batch would never complete
+	if (conn.batch)
+		conn.batch->add(ec ? ec : error_code(boost::asio::error::connection_aborted), {});
 
 	if (ec)
 	{
@@ -455,7 +489,18 @@ void rtc_signaling::offer_batch::add(error_code const& ec, rtc_offer offer)
 	if (!ec) m_offers.push_back(std::move(offer));
 	else --m_count;
 
-	if (is_complete()) m_handler(ec, m_offers);
+	// a partially failed batch still carries usable offers
+	if (is_complete())
+		m_handler(m_offers.empty() ? ec : error_code(), m_offers);
+}
+
+void rtc_signaling::offer_batch::abort()
+{
+	if (is_complete())
+		return;
+	m_offers.clear();
+	m_count = 0;
+	m_handler(boost::asio::error::operation_aborted, {});
 }
 
 bool rtc_signaling::offer_batch::is_complete() const
@@ -466,17 +511,20 @@ bool rtc_signaling::offer_batch::is_complete() const
 #ifndef TORRENT_DISABLE_LOGGING
 bool rtc_signaling::should_log() const
 {
-	return alerts().should_post<torrent_log_alert>();
+	auto const t = m_torrent.lock();
+	return t && t->alerts().should_post<torrent_log_alert>();
 }
 
 TORRENT_FORMAT(2,3)
 void rtc_signaling::debug_log(char const* fmt, ...) const noexcept try
 {
-	if (!alerts().should_post<torrent_log_alert>()) return;
+	auto const t = m_torrent.lock();
+	if (!t || !t->alerts().should_post<torrent_log_alert>())
+		return;
 
 	va_list v;
 	va_start(v, fmt);
-	alerts().emplace_alert<torrent_log_alert>(m_torrent->get_handle(), fmt, v);
+	t->alerts().emplace_alert<torrent_log_alert>(t->get_handle(), fmt, v);
 	va_end(v);
 }
 catch (std::exception const&) {}

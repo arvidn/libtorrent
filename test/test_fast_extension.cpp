@@ -32,6 +32,7 @@ see LICENSE file.
 #include "libtorrent/aux_/torrent_peer.hpp"
 #include "libtorrent/aux_/session_impl.hpp"
 
+#include <array>
 #include <cstring>
 #include <functional>
 #include <future>
@@ -194,6 +195,19 @@ void send_suggest_piece(tcp::socket& s, int piece)
 	if (ec) TEST_ERROR(ec.message());
 }
 
+void send_have(tcp::socket& s, int piece)
+{
+	log("==> have: %d", piece);
+	using namespace lt::aux;
+	char msg[] = "\0\0\0\x05\x04\0\0\0\0";
+	char* ptr = msg + 5;
+	write_int32(piece, ptr);
+	error_code ec;
+	boost::asio::write(s, boost::asio::buffer(msg, 9), boost::asio::transfer_all(), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+}
+
 void send_keepalive(tcp::socket& s)
 {
 	log("==> keepalive");
@@ -291,14 +305,16 @@ void send_bitfield(tcp::socket& s, char const* bits)
 	if (ec) TEST_ERROR(ec.message());
 }
 
-void do_handshake(tcp::socket& s, info_hash_t const& ih, char* buffer)
+void do_handshake(tcp::socket& s, info_hash_t const& ih, char* buffer, char const pid_fill = 'a')
 {
-	char handshake[] = "\x13" "BitTorrent protocol\0\0\0\0\0\x10\0\x04"
-		"                    " // space for info-hash
-		"aaaaaaaaaaaaaaaaaaaa"; // peer-id
+	char handshake[] = "\x13"
+					   "BitTorrent protocol\0\0\0\0\0\x10\0\x04"
+					   "                    " // space for info-hash
+					   "                    "; // space for peer-id
 	log("==> handshake");
 	error_code ec;
 	std::memcpy(handshake + 28, ih.v1.data(), 20);
+	std::memset(handshake + 48, pid_fill, 20);
 	boost::asio::write(s, boost::asio::buffer(handshake, sizeof(handshake) - 1)
 		, boost::asio::transfer_all(), ec);
 	if (ec)
@@ -458,12 +474,17 @@ entry read_ut_metadata_msg(tcp::socket& s, span<char> recv_buffer)
 }
 #endif // TORRENT_DISABLE_EXTENSIONS
 
-std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s, io_context& ioc
-	, info_hash_t& ih
-	, std::shared_ptr<lt::session>& ses, bool incoming = true
-	, bool const magnet_link = false, bool const dht = false
-	, torrent_flags_t const flags = torrent_flags_t{}
-	, torrent_handle* th = nullptr)
+std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s,
+	io_context& ioc,
+	info_hash_t& ih,
+	std::shared_ptr<lt::session>& ses,
+	bool incoming = true,
+	bool const magnet_link = false,
+	bool const dht = false,
+	torrent_flags_t const flags = torrent_flags_t{},
+	torrent_handle* th = nullptr,
+	int const num_pieces = 13,
+	int const announce_port = 0)
 {
 	std::ofstream out_file;
 	std::ofstream* file = nullptr;
@@ -481,7 +502,7 @@ std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s, io_context& ioc
 		if (ec) log("remove(): %s", ec.message().c_str());
 	}
 
-	add_torrent_params p = ::create_torrent(file);
+	add_torrent_params p = ::create_torrent(file, "temporary", 16 * 1024, num_pieces);
 	out_file.close();
 	ih = p.ti->info_hashes();
 	auto const ti = p.ti;
@@ -496,6 +517,7 @@ std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s, io_context& ioc
 	sett.set_int(settings_pack::out_enc_policy, settings_pack::pe_disabled);
 	sett.set_bool(settings_pack::enable_outgoing_utp, false);
 	sett.set_bool(settings_pack::enable_incoming_utp, false);
+	sett.set_int(settings_pack::announce_port, announce_port);
 #if TORRENT_ABI_VERSION == 1
 	sett.set_bool(settings_pack::rate_limit_utp, true);
 #endif
@@ -584,6 +606,58 @@ bool wait_for_counter(lt::session& ses, char const* name, std::int64_t const val
 
 
 } // anonymous namespace
+
+// the incoming fast extension messages are supposed to be counted by their
+// own session stats counters. They used to be added to counters further down
+// the list, for outgoing messages
+TORRENT_TEST(fast_extension_counters)
+{
+	info_hash_t ih;
+	std::shared_ptr<lt::session> ses;
+	io_context ios;
+	tcp::socket s(ios);
+	setup_peer(s, ios, ih, ses);
+
+	auto const before = get_counters(*ses);
+
+	char recv_buffer[1000];
+	do_handshake(s, ih, recv_buffer);
+	send_have_all(s);
+	send_allow_fast(s, 0);
+	send_allow_fast(s, 1);
+	send_suggest_piece(s, 0);
+
+	// once we get the reject message, we know the messages before it have
+	// been handled too
+	peer_request req;
+	req.piece = 0_piece;
+	req.start = 0;
+	req.length = 0x4000;
+	send_request(s, req);
+	for (;;)
+	{
+		int const len = read_message(s, recv_buffer);
+		if (len == -1)
+			break;
+		if (len == 13 && recv_buffer[0] == 0x10)
+			break;
+	}
+
+	auto const after = get_counters(*ses);
+	auto const diff = [&](char const* name) { return after.at(name) - before.at(name); };
+
+	TEST_EQUAL(diff("ses.num_incoming_have_all"), 1);
+	TEST_EQUAL(diff("ses.num_incoming_allowed_fast"), 2);
+	TEST_EQUAL(diff("ses.num_incoming_suggest"), 1);
+	TEST_EQUAL(diff("ses.num_incoming_request"), 1);
+
+	// we only sent the handshake and a reject
+	TEST_EQUAL(diff("ses.num_outgoing_reject"), 1);
+	TEST_EQUAL(diff("ses.num_outgoing_piece"), 0);
+	TEST_EQUAL(diff("ses.num_outgoing_not_interested"), 0);
+	TEST_EQUAL(diff("ses.num_outgoing_have"), 0);
+	s.close();
+}
 
 // makes sure that pieces that are allowed and then
 // rejected aren't requested again
@@ -789,6 +863,59 @@ TORRENT_TEST(suggested_piece_survives_metadata)
 	TEST_EQUAL(read_request_piece(s, recv_buffer), suggested_piece);
 	s.close();
 }
+
+#ifndef TORRENT_DISABLE_SUPERSEEDING
+// until we have the metadata, the size of a peer's bitfield is whatever its
+// HAVE and BITFIELD messages made it. When the metadata is received, the
+// connections are initialized one at a time, and for a super seeding torrent
+// the first one asks all the other ones which pieces they have
+TORRENT_TEST(have_before_metadata_super_seeding)
+{
+	info_hash_t ih;
+	torrent_handle th;
+	std::shared_ptr<lt::session> ses;
+	io_context ios;
+	tcp::socket s1(ios);
+	auto const ti =
+		setup_peer(s1, ios, ih, ses, true, true, false, torrent_flags::super_seeding, &th);
+	TEST_CHECK(ti->num_pieces() > 1);
+
+	tcp::socket s2(ios);
+	error_code ec;
+	s2.connect(ep("127.0.0.1", ses->listen_port()), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+
+	char recv_buffer[1000];
+	do_handshake(s1, ih, recv_buffer);
+	do_handshake(s2, ih, recv_buffer, 'b');
+
+	// this makes the bitfield of each peer a single bit
+	send_have(s1, 0);
+	send_have(s2, 0);
+	if (!wait_for_counter(*ses, "ses.num_incoming_have", 2))
+	{
+		TEST_ERROR("expected two have messages");
+		return;
+	}
+	print_session_log(*ses);
+
+	TEST_CHECK(th.set_metadata(ti->info_section()));
+	print_session_log(*ses);
+
+	std::vector<peer_info> pi;
+	th.get_peer_info(pi);
+	TEST_EQUAL(int(pi.size()), 2);
+	for (auto const& p : pi)
+	{
+		TEST_EQUAL(p.pieces.size(), ti->num_pieces());
+		TEST_EQUAL(p.pieces.count(), 1);
+	}
+
+	s1.close();
+	s2.close();
+}
+#endif // TORRENT_DISABLE_SUPERSEEDING
 
 #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES
 TORRENT_TEST(reject_predictive_piece_requests)
@@ -1338,6 +1465,65 @@ TORRENT_TEST(invalid_metadata_request)
 	print_session_log(*ses);
 }
 
+// extension message IDs are a single byte on the wire. A peer announcing an
+// ID that doesn't fit used to have it truncated (300 turns into 44), and
+// trigger an assert when writing it
+TORRENT_TEST(out_of_range_extension_id)
+{
+	using namespace lt::aux;
+
+	info_hash_t ih;
+	std::shared_ptr<lt::session> ses;
+	io_context ios;
+	tcp::socket s(ios);
+	setup_peer(s, ios, ih, ses);
+
+	char recv_buffer[1000];
+	do_handshake(s, ih, recv_buffer);
+	print_session_log(*ses);
+	send_have_none(s);
+	print_session_log(*ses);
+
+	entry extensions;
+	extensions["m"]["ut_metadata"] = 300;
+	send_extension_handshake(s, extensions);
+
+	extensions = read_extension_handshake(s, recv_buffer);
+
+	int const ut_metadata = int(extensions["m"]["ut_metadata"].integer());
+
+	// request the first metadata piece. Since the ut_metadata ID we announced
+	// is invalid, we don't support the extension as far as the other end is
+	// concerned. It's expected to disconnect us, without sending a response
+	// to some other ID
+	send_ut_metadata_msg(s, ut_metadata, 0, 0);
+
+	for (;;)
+	{
+		error_code ec;
+		boost::asio::read(s, boost::asio::buffer(recv_buffer, 4), boost::asio::transfer_all(), ec);
+		if (ec)
+			break;
+		char const* ptr = recv_buffer;
+		int const len = read_int32(ptr);
+		TEST_CHECK(len <= int(sizeof(recv_buffer)));
+		if (len > int(sizeof(recv_buffer)))
+			break;
+		boost::asio::read(
+			s, boost::asio::buffer(recv_buffer, std::size_t(len)), boost::asio::transfer_all(), ec);
+		if (ec)
+			break;
+		auto const buffer = span<char const>(recv_buffer).first(len);
+		print_message(buffer);
+
+		// the only extension message we expect is the handshake
+		if (len >= 2 && buffer[0] == 20)
+			TEST_EQUAL(int(buffer[1]), 0);
+	}
+
+	print_session_log(*ses);
+}
+
 namespace {
 
 // announces the specified listen port in the extension handshake and returns
@@ -1395,6 +1581,37 @@ TORRENT_TEST(extension_handshake_listen_port)
 	TEST_CHECK(announce_listen_port(65558, false) != 22);
 	TEST_CHECK(announce_listen_port(0x100000016, false) != 22);
 	TEST_CHECK(announce_listen_port(22, true) != 22);
+}
+
+TORRENT_TEST(extension_handshake_announce_port)
+{
+	auto const outgoing_port = [](int const announce_port) {
+		info_hash_t ih;
+		std::shared_ptr<lt::session> ses;
+		io_context ios;
+		tcp::socket s(ios);
+		setup_peer(
+			s, ios, ih, ses, false, false, false, torrent_flags_t{}, nullptr, 13, announce_port);
+
+		char recv_buffer[1000];
+		do_handshake(s, ih, recv_buffer);
+		entry const extensions = read_extension_handshake(s, recv_buffer);
+		int const p = int(extensions["p"].integer());
+		int const listen_port = ses->listen_port();
+		s.close();
+		wait_for_disconnect(*ses, "ses");
+		return std::pair<int, int>{p, listen_port};
+	};
+
+	{
+		auto const [p, listen_port] = outgoing_port(0);
+		TEST_EQUAL(p, listen_port);
+	}
+	{
+		auto const [p, listen_port] = outgoing_port(9641);
+		TEST_CHECK(listen_port != 9641);
+		TEST_EQUAL(p, 9641);
+	}
 }
 #endif // TORRENT_DISABLE_EXTENSIONS
 
@@ -1462,6 +1679,95 @@ TORRENT_TEST(invalid_request_length_overflow)
 		rejected = true;
 	}
 	TEST_CHECK(rejected);
+}
+
+// an unsolicited PIECE message before we have the metadata must disconnect
+// the peer
+TORRENT_TEST(piece_before_metadata)
+{
+	using namespace lt::aux;
+
+	info_hash_t ih;
+	std::shared_ptr<lt::session> ses;
+	io_context ios;
+	tcp::socket s(ios);
+	setup_peer(s, ios, ih, ses, true, true);
+
+	std::array<char, 1000> recv_buffer;
+	do_handshake(s, ih, recv_buffer.data());
+	print_session_log(*ses);
+
+	int const block_size = 0x4000;
+	std::vector<char> msg(std::size_t(4 + 9 + block_size), 0);
+	char* ptr = msg.data();
+	write_uint32(9 + block_size, ptr);
+	write_uint8(7, ptr); // piece
+	write_uint32(0, ptr);
+	write_uint32(0, ptr);
+	log("==> piece 0 (0,%d)", block_size);
+	error_code ec;
+	boost::asio::write(s, boost::asio::buffer(msg), boost::asio::transfer_all(), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+
+	// drain until the session closes the connection
+	for (;;)
+	{
+		boost::asio::read(
+			s, boost::asio::buffer(recv_buffer), boost::asio::transfer_at_least(1), ec);
+		if (ec)
+			break;
+	}
+	print_session_log(*ses);
+	TEST_EQUAL(ec, boost::asio::error::eof);
+}
+
+// in end-game, a block is requested from more than one peer. Once one copy
+// arrives, the other requests must be cancelled
+TORRENT_TEST(end_game_cancel)
+{
+	using namespace lt::aux;
+
+	info_hash_t ih;
+	std::shared_ptr<lt::session> ses;
+	io_context ios;
+	tcp::socket s1(ios);
+	// a single block, so the second peer can only be asked for it in end-game
+	setup_peer(s1, ios, ih, ses, true, false, false, torrent_flags_t{}, nullptr, 1);
+
+	tcp::socket s2(ios);
+	error_code ec;
+	s2.connect(ep("127.0.0.1", ses->listen_port()), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+
+	std::array<char, 1000> recv_buffer;
+	do_handshake(s1, ih, recv_buffer.data());
+	do_handshake(s2, ih, recv_buffer.data(), 'b');
+	print_session_log(*ses);
+
+	send_have_all(s1);
+	send_unchoke(s1);
+	TEST_EQUAL(read_request_piece(s1, recv_buffer), 0_piece);
+
+	send_have_all(s2);
+	send_unchoke(s2);
+	TEST_EQUAL(read_request_piece(s2, recv_buffer), 0_piece);
+
+	int const block_size = 0x4000;
+	std::vector<char> msg(std::size_t(4 + 9 + block_size), 0);
+	char* ptr = msg.data();
+	write_uint32(9 + block_size, ptr);
+	write_uint8(7, ptr); // piece
+	write_uint32(0, ptr);
+	write_uint32(0, ptr);
+	log("==> piece 0 (0,%d)", block_size);
+	boost::asio::write(s1, boost::asio::buffer(msg), boost::asio::transfer_all(), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+
+	TEST_CHECK(wait_for_counter(*ses, "ses.num_outgoing_cancel", 1));
+	print_session_log(*ses);
 }
 
 namespace {

@@ -195,7 +195,7 @@ Request:
 			"seq": *<monotonically increasing sequence number (integer)>*,
 			"sig": *<ed25519 signature (64 bytes string)>*,
 			"token": *<write-token (string)>*,
-			"v": *<any bencoded type, whose encoded size < 1000>*
+			"v": *<any bencoded type, whose encoded size <= 1000>*
 		},
 		"t": *<transaction-id (string)>*,
 		"y": "q",

@@ -18,7 +18,6 @@ see LICENSE file.
 #include "settings.hpp"
 
 #include "libtorrent/alert.hpp"
-#include "libtorrent/aux_/random.hpp"
 #include "libtorrent/alert_types.hpp"
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/aux_/path.hpp"
@@ -78,13 +77,7 @@ session_proxy test_proxy(settings_pack::proxy_type_t proxy_type, flags_t flags)
 	sett.set_bool(settings_pack::enable_lsd, false);
 	sett.set_bool(settings_pack::enable_dht, true);
 
-	// since multiple sessions may exist simultaneously (because of the
-	// pipelining of the tests) they actually need to use different ports
-	static int listen_port = 10000 + int(aux::random(50000));
-	char iface[200];
-	std::snprintf(iface, sizeof(iface), "127.0.0.1:%d", listen_port);
-	listen_port += aux::random(10) + 1;
-	sett.set_str(settings_pack::listen_interfaces, iface);
+	sett.set_str(settings_pack::listen_interfaces, test_listen_interface());
 
 	// if we don't do this, the peer connection test
 	// will be delayed by several seconds, by first

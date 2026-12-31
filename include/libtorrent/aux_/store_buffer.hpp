@@ -12,6 +12,7 @@ see LICENSE file.
 
 #include <unordered_map>
 #include <mutex>
+#include <algorithm>
 
 #include "libtorrent/storage_defs.hpp"
 #include "libtorrent/aux_/back_pressure.hpp"
@@ -126,10 +127,24 @@ struct store_buffer
 		m_back_pressure.check_buffer_level(static_cast<int>(m_store_buffer.size()));
 	}
 
+	std::int64_t blocked_time() const
+	{
+		std::lock_guard<std::mutex> l(m_mutex);
+		return m_back_pressure.blocked_time();
+	}
+
 #if TORRENT_USE_ASSERTS
 	std::size_t size() const
 	{
 		return m_store_buffer.size();
+	}
+
+	bool has_storage(storage_index_t const idx) const
+	{
+		std::lock_guard<std::mutex> l(m_mutex);
+		return std::any_of(m_store_buffer.begin(), m_store_buffer.end(), [idx](auto const& e) {
+			return e.first.torrent == idx;
+		});
 	}
 #endif
 

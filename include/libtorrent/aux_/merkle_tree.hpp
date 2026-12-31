@@ -84,7 +84,9 @@ struct TORRENT_EXTRA_EXPORT merkle_tree
 	std::vector<sha256_hash> build_vector() const;
 	std::pair<std::vector<sha256_hash>, bitfield> build_sparse_vector() const;
 
-	// get bits indicating if each leaf hash is verified
+	// get bits indicating if each leaf hash is verified. An empty bitfield
+	// means none are, which is the case when only the root or the piece
+	// layer is known, with more than one block per piece.
 	bitfield verified_leafs() const;
 
 	// returns true if the entire tree is known and verified

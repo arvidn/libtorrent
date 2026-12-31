@@ -22,6 +22,8 @@ see LICENSE file.
 #include <libtorrent/aux_/time.hpp>
 #include <libtorrent/ip_filter.hpp>
 
+#include <limits>
+
 #ifndef TORRENT_DISABLE_LOGGING
 #include <libtorrent/hex.hpp> // to_hex
 #endif
@@ -233,28 +235,30 @@ void traversal_algorithm::add_entry(node_id const& id
 
 	if (m_results.size() > 100)
 	{
-		std::for_each(m_results.begin() + 100, m_results.end()
-			, [this](std::shared_ptr<observer> const& ptr)
+		// dropping the last outstanding request, possibly the one whose reply is
+		// being processed, would leave nothing to advance the traversal. The
+		// branch factor bounds how far past the limit this can grow
+		auto const in_flight = [](observer_ptr const& ob) {
+			return (ob->flags
+					   & (observer::flag_queried | observer::flag_failed | observer::flag_alive))
+				== observer::flag_queried;
+		};
+
+		// some of the removed entries may be in the sorted prefix. The new
+		// boundary must be counted before remove_if() compacts the range. Both
+		// scans only cover the few entries past the limit
+		auto const first_dropped = m_results.begin() + 100;
+		if (m_sorted_results > 100)
 		{
-			if ((ptr->flags & (observer::flag_queried | observer::flag_failed | observer::flag_alive))
-				== observer::flag_queried)
-			{
-				// set the done flag on any outstanding queries to prevent them from
-				// calling finished() or failed()
-				ptr->flags |= observer::flag_done;
-				TORRENT_ASSERT(m_invoke_count > 0);
-				--m_invoke_count;
-
-				if (ptr->flags & observer::flag_short_timeout)
-					restore_branch_factor();
-			}
-
-#if TORRENT_USE_ASSERTS
-			ptr->m_was_abandoned = true;
-#endif
-		});
-		m_results.resize(100);
-		m_sorted_results = std::min(std::int8_t(100), m_sorted_results);
+			m_sorted_results = aux::numeric_cast<std::int16_t>(100
+				+ std::count_if(first_dropped, m_results.begin() + m_sorted_results, in_flight));
+		}
+		// TODO: use std::erase_if() in C++20
+		m_results.erase(std::remove_if(first_dropped,
+							m_results.end(),
+							[&](observer_ptr const& ob) { return !in_flight(ob); }),
+			m_results.end());
+		TORRENT_ASSERT(std::size_t(m_sorted_results) <= m_results.size());
 	}
 }
 
@@ -300,6 +304,10 @@ void traversal_algorithm::traverse(node_id const& id, udp::endpoint const& addr)
 
 bool traversal_algorithm::filtered(udp::endpoint const& addr) const
 {
+	// a request to port 0 fails immediately, such entries would only take up
+	// slots in the result list without ever being queried
+	if (addr.port() == 0)
+		return true;
 	if (m_node.observer() == nullptr)
 		return false;
 	if (!m_node.settings().get_bool(settings_pack::apply_filter_to_dht))
@@ -314,6 +322,8 @@ void traversal_algorithm::finished(observer_ptr o)
 	auto i = std::find(m_results.begin(), m_results.end(), o);
 	TORRENT_ASSERT(i != m_results.end());
 #endif
+	// the trim in add_entry() relies on completed observers being marked done
+	TORRENT_ASSERT(o->flags & observer::flag_done);
 
 	// if this flag is set, it means we increased the
 	// branch factor for it, and we should restore it
@@ -358,9 +368,9 @@ void traversal_algorithm::failed(observer_ptr o, traversal_flags_t const flags)
 		// around for some more, but open up the slot
 		// by increasing the branch factor
 		TORRENT_ASSERT(o->flags & observer::flag_short_timeout);
-		// saturating, the flag stays set either way so the short timeout is
-		// not reported again
-		if (m_branch_factor < std::numeric_limits<std::int8_t>::max())
+		// add_requests() caps m_invoke_count so this can't saturate, unless
+		// dht_search_branching is lowered mid-lookup
+		if (m_branch_factor < std::numeric_limits<std::uint8_t>::max())
 			++m_branch_factor;
 #ifndef TORRENT_DISABLE_LOGGING
 		log_timeout(o, "1ST_");
@@ -496,6 +506,10 @@ bool traversal_algorithm::add_requests()
 	// we just keep any branch-factor outstanding requests
 	bool const agg = m_node.settings().get_bool(settings_pack::dht_aggressive_lookups);
 
+	// each outstanding short timeout raises m_branch_factor by one, this cap
+	// keeps it from saturating
+	int const max_invoke_count = std::numeric_limits<std::uint8_t>::max() - m_node.branch_factor();
+
 	// Find the first node that hasn't already been queried.
 	// and make sure that the 'm_branch_factor' top nodes
 	// stay queried at all times (obviously ignoring failed nodes)
@@ -504,12 +518,9 @@ bool traversal_algorithm::add_requests()
 	// limits the number of outstanding requests, this limits the
 	// number of good outstanding requests. It will use more traffic,
 	// but is intended to speed up lookups
-	for (auto i = m_results.begin()
-		, end(m_results.end()); i != end
-		&& results_target > 0
-		&& (agg ? outstanding < m_branch_factor
-			: m_invoke_count < m_branch_factor);
-		++i)
+	for (auto i = m_results.begin(), end(m_results.end()); i != end && results_target > 0
+		 && (agg ? outstanding < m_branch_factor : m_invoke_count < m_branch_factor);
+		 ++i)
 	{
 		observer* o = i->get();
 		if (o->flags & observer::flag_alive)
@@ -527,6 +538,12 @@ bool traversal_algorithm::add_requests()
 
 			continue;
 		}
+
+		// in aggressive mode the loop condition doesn't bound m_invoke_count.
+		// Keep scanning at the cap, the completion check needs the alive and
+		// in-flight counts
+		if (m_invoke_count >= max_invoke_count)
+			continue;
 
 #ifndef TORRENT_DISABLE_LOGGING
 		dht_observer* logger = get_node().observer();
@@ -549,7 +566,7 @@ bool traversal_algorithm::add_requests()
 		o->flags |= observer::flag_queried;
 		if (invoke(*i))
 		{
-			TORRENT_ASSERT(m_invoke_count < std::numeric_limits<std::int8_t>::max());
+			TORRENT_ASSERT(m_invoke_count < max_invoke_count);
 			++m_invoke_count;
 			++outstanding;
 		}
@@ -589,7 +606,7 @@ void traversal_algorithm::add_router_entries()
 void traversal_algorithm::init()
 {
 	INVARIANT_CHECK;
-	m_branch_factor = aux::numeric_cast<std::int8_t>(m_node.branch_factor());
+	m_branch_factor = aux::numeric_cast<std::uint8_t>(m_node.branch_factor());
 	m_node.add_traversal_algorithm(this);
 
 #if TORRENT_USE_ASSERTS
@@ -661,16 +678,15 @@ void traversal_algorithm::check_invariant() const
 #if TORRENT_USE_ASSERTS
 		TORRENT_ASSERT(!o.m_in_constructor);
 		TORRENT_ASSERT(o.m_in_use);
-		TORRENT_ASSERT(o.m_was_sent == bool(o.flags & observer::flag_queried) || (o.flags & observer::flag_failed));
-		if (o.m_was_abandoned)
-			TORRENT_ASSERT(o.flags & observer::flag_done);
+		TORRENT_ASSERT(o.m_was_sent == bool(o.flags & observer::flag_queried)
+			|| (o.flags & observer::flag_failed));
 #endif
 	}
 
 	if (m_initialized)
 	{
-		int const default_branch_factor = aux::numeric_cast<std::int8_t>(m_node.branch_factor());
-		// the branch factor saturates, so it may fall behind the count
+		int const default_branch_factor = aux::numeric_cast<std::uint8_t>(m_node.branch_factor());
+		// not ==, dht_search_branching may be raised mid-lookup
 		TORRENT_ASSERT(outstanding_short_timeout + default_branch_factor >= m_branch_factor);
 	}
 	TORRENT_ASSERT(outstanding_requests == m_invoke_count);
@@ -716,12 +732,17 @@ void traversal_observer::reply(msg const& m)
 	dht_observer* logger = get_observer();
 	if (logger != nullptr && logger->should_log(dht_logger::traversal))
 	{
-		char hex_id[41];
-		aux::to_hex({id.string_ptr(), 20}, hex_id);
-		logger->log(dht_logger::traversal
-			, "[%u] RESPONSE id: %s invoke-count: %d addr: %s type: %s"
-			, algorithm()->id(), hex_id, algorithm()->invoke_count()
-			, aux::print_endpoint(target_ep()).c_str(), algorithm()->name());
+		std::array<char, 41> hex_id{};
+		bool const valid_id = id && id.string_length() == 20;
+		if (valid_id)
+			aux::to_hex({id.string_ptr(), 20}, hex_id.data());
+		logger->log(dht_logger::traversal,
+			"[%u] RESPONSE id: %s invoke-count: %d addr: %s type: %s",
+			algorithm()->id(),
+			valid_id ? hex_id.data() : "<invalid>",
+			algorithm()->invoke_count(),
+			aux::print_endpoint(target_ep()).c_str(),
+			algorithm()->name());
 	}
 #endif
 

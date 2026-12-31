@@ -15,6 +15,7 @@ see LICENSE file.
 #include "libtorrent/aux_/export.hpp"
 #include "libtorrent/io_context.hpp"
 #include "libtorrent/disk_observer.hpp"
+#include "libtorrent/time.hpp"
 
 namespace libtorrent {
 	struct disk_observer;
@@ -29,6 +30,9 @@ struct TORRENT_EXTRA_EXPORT back_pressure
 	std::optional<int> should_flush(int const level) const;
 	bool has_back_pressure(int level, std::shared_ptr<disk_observer> o);
 	void check_buffer_level(int level);
+
+	// total microseconds between applying back-pressure and resuming peers
+	std::int64_t blocked_time() const;
 
 private:
 
@@ -45,6 +49,9 @@ private:
 	// flushing, we don't stop flushing until we hit the low watermark. Then we
 	// set this to false.
 	bool m_exceeded_max_size = false;
+
+	time_point m_exceeded_since;
+	std::int64_t m_blocked_time = 0;
 
 	// if we exceed the max number of buffers, we start
 	// adding up callbacks to this queue. Once the number

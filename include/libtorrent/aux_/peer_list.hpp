@@ -33,6 +33,7 @@ see LICENSE file.
 #include "libtorrent/aux_/deque.hpp"
 #include "libtorrent/peer_info.hpp" // for peer_source_flags_t
 #include "libtorrent/string_view.hpp"
+#include "libtorrent/span.hpp"
 #include "libtorrent/pex_flags.hpp"
 
 namespace libtorrent::aux {
@@ -68,9 +69,16 @@ namespace libtorrent::aux {
 		// a connect candidate
 		int max_failcount = 3;
 
+#if TORRENT_USE_I2P
+		// set when the torrent can't start any more i2p destination lookups.
+		// Peers whose destination hasn't been resolved are then skipped as
+		// connect candidates
+		bool skip_unresolved_i2p = false;
+#endif
+
 		// if any peer were removed during this call, they are returned in
-		// this vector. The caller would want to make sure there are no
-		// references to these torrent_peers anywhere
+		// this vector. They have been freed, so the caller must make sure there
+		// are no references to them anywhere, see torrent::peers_erased()
 		std::vector<torrent_peer*> erased;
 	};
 
@@ -88,45 +96,76 @@ namespace libtorrent::aux {
 		peer_list(peer_list const&) = delete;
 		peer_list& operator=(peer_list const&) = delete;
 
+		using peers_t = aux::deque<torrent_peer*>;
+		using iterator = peers_t::iterator;
+		using const_iterator = peers_t::const_iterator;
+
+		// These functions may erase entries from the peer list. The protocol
+		// for calling them is:
+		//
+		// * pass a torrent_state freshly built by torrent::get_peer_list_state()
+		// * erased entries are freed and returned in state->erased. Pass them to
+		//   torrent::peers_erased(), regardless of the return value, to clear
+		//   the pointers the piece picker and smart_ban hold to them
+		// * don't use any torrent_peer pointer obtained before the call, other
+		//   than the one returned, it may have been erased. This includes the
+		//   torrent_peer passed to update_peer_port() when it returns false, and
+		//   the one belonging to the connection passed to connection_closed()
+		// * new_connection(), update_peer_port(), apply_ip_filter() and
+		//   apply_port_filter() may disconnect other peer connections. That
+		//   re-enters torrent::remove_peer() before they return, so don't hold
+		//   iterators into the torrent's connections or into this peer list
+		//   across the call
 #if TORRENT_USE_I2P
+		// destination is the base64 destination. Returns nullptr if it's invalid
 		torrent_peer* add_i2p_peer(string_view destination
 			, peer_source_flags_t src, pex_flags_t flags
 			, torrent_state* state);
-#endif
 
+		// adds a peer only known by the hash of its destination. Its
+		// destination has to be resolved before connecting to it
+		torrent_peer* add_i2p_peer(sha256_hash const& dest_hash,
+			peer_source_flags_t src,
+			pex_flags_t flags,
+			torrent_state* state);
+
+		torrent_peer* find_i2p_peer(sha256_hash const& dest_hash) const;
+
+		// dest must be a valid destination whose hash is p's destination hash
+		void set_i2p_destination(torrent_peer* p, string_view dest);
+#endif
 #if TORRENT_USE_RTC
-        torrent_peer* add_rtc_peer(tcp::endpoint const& remote
-            , peer_source_flags_t src, pex_flags_t flags
-            , torrent_state* state);
+		torrent_peer* add_rtc_peer(tcp::endpoint const& remote,
+			peer_source_flags_t src,
+			pex_flags_t flags,
+			torrent_state* state);
 #endif
-
 		// this is called once for every torrent_peer we get from
 		// the tracker, pex, lsd or dht.
 		torrent_peer* add_peer(tcp::endpoint const& remote
 			, peer_source_flags_t, pex_flags_t, torrent_state*);
-
-		// false means duplicate connection
-		bool update_peer_port(int port, torrent_peer* p
-			, peer_source_flags_t src
-			, torrent_state* state);
-
+		// false means duplicate connection, p's connection has been
+		// disconnected and p has been erased
+		bool update_peer_port(
+			int port, torrent_peer* p, peer_source_flags_t src, torrent_state* state);
 		// called when an incoming connection is accepted
 		// false means the connection was refused or failed
 		bool new_connection(peer_connection_interface& c, int session_time, torrent_state* state);
-
 		// the given connection was just closed
 		void connection_closed(const peer_connection_interface& c
 			, int session_time, torrent_state* state);
+		// these return the endpoints of the connections they disconnected
+		std::vector<address> apply_ip_filter(ip_filter const& filter, torrent_state* state);
+		std::vector<tcp::endpoint> apply_port_filter(
+			port_filter const& filter, torrent_state* state);
+		torrent_peer* connect_one_peer(int session_time, torrent_state* state);
+		void erase_peer(torrent_peer* p, torrent_state* state);
+		void erase_peer(iterator i, torrent_state* state);
 
 		bool ban_peer(torrent_peer* p);
 		void set_connection(torrent_peer* p, peer_connection_interface* c);
 		void set_failcount(torrent_peer* p, int f);
 		void inc_failcount(torrent_peer* p);
-
-		void apply_ip_filter(ip_filter const& filter, torrent_state* state
-			, std::vector<address>& banned);
-		void apply_port_filter(port_filter const& filter, torrent_state* state
-			, std::vector<tcp::endpoint>& banned);
 
 		void set_seed(torrent_peer* p, bool s);
 		void set_upload_only(torrent_peer* p, bool s);
@@ -145,9 +184,6 @@ namespace libtorrent::aux {
 		int num_peers() const { return int(m_peers.size()); }
 		int num_candidate_cache() const { return int(m_candidate_cache.size()); }
 
-		using peers_t = aux::deque<torrent_peer*>;
-		using iterator = peers_t::iterator;
-		using const_iterator = peers_t::const_iterator;
 		iterator begin() { return m_peers.begin(); }
 		iterator end() { return m_peers.end(); }
 		const_iterator begin() const { return m_peers.begin(); }
@@ -169,15 +205,10 @@ namespace libtorrent::aux {
 				m_peers.begin(), m_peers.end(), a, peer_address_compare());
 		}
 
-		torrent_peer* connect_one_peer(int session_time, torrent_state* state);
-
 		bool has_peer(torrent_peer const* p) const;
 
 		int num_seeds() const { return int(m_num_seeds); }
 		int num_connect_candidates() const { return m_num_connect_candidates; }
-
-		void erase_peer(torrent_peer* p, torrent_state* state);
-		void erase_peer(iterator i, torrent_state* state);
 
 		void set_max_failcount(torrent_state* st);
 
@@ -199,6 +230,9 @@ namespace libtorrent::aux {
 		bool is_erase_candidate(torrent_peer const& p) const;
 		bool is_force_erase_candidate(torrent_peer const& pe) const;
 		bool should_erase_immediately(torrent_peer const& p) const;
+
+		void disconnect_and_erase(
+			span<torrent_peer* const> peers, error_code const& ec, torrent_state* state);
 
 		static inline constexpr erase_peer_flags_t force_erase = 1_bit;
 		void erase_peers(torrent_state* state, erase_peer_flags_t flags = {});

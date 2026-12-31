@@ -24,6 +24,7 @@ see LICENSE file.
 #include "libtorrent/address.hpp"
 #include "libtorrent/aux_/invariant_check.hpp"
 
+#include <algorithm>
 #include <functional>
 
 #ifndef BOOST_NO_EXCEPTIONS
@@ -626,6 +627,9 @@ struct utp_socket_impl
 
 	enum packet_flags_t { pkt_ack = 1, pkt_fin = 2 };
 	bool send_pkt(int flags = 0);
+	// true if a packet of size bytes isn't full and an undersized packet is
+	// still in flight
+	bool nagle_hold(int size, int full_size) const;
 	bool resend_packet(packet* p, bool fast_resend = false);
 	void send_reset(std::uint16_t ack_nr);
 	std::pair<std::uint32_t, int> parse_sack(std::uint16_t packet_ack, std::uint8_t const* ptr
@@ -688,6 +692,11 @@ struct utp_socket_impl
 	bool null_buffers() const { return m_null_buffers; }
 
 private:
+	// the max number of packets each of the reorder buffer and the receive
+	// buffer may hold. Pool packets are allocated in fixed slab sizes
+	// regardless of payload, so tiny payloads are bounded by packet count
+	// rather than bytes. Full-sized packets hit the byte limit first
+	int max_buffered_packets() const { return std::max(16, m_receive_buffer_capacity / 1100); }
 
 	// it's important that these match the enums in performance_counters for
 	// num_utp_idle etc.

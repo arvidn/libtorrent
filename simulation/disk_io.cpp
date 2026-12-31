@@ -544,6 +544,9 @@ struct test_disk_io final : lt::disk_interface
 	{
 		TORRENT_ASSERT(m_files);
 
+		if (m_state.hash_jobs)
+			++*m_state.hash_jobs;
+
 		auto const seek_time = disk_seek(piece, 0, m_blocks_per_piece * lt::default_block_size);
 
 		auto const delay = seek_time
@@ -551,7 +554,17 @@ struct test_disk_io final : lt::disk_interface
 			+ m_state.hash_time * m_blocks_per_piece
 			+ m_state.hash_time * block_hashes.size();
 
-		queue_event(delay, [this, piece, block_hashes, h=std::move(handler)] () mutable {
+		queue_event(delay, [this, piece, block_hashes, h = std::move(handler)]() mutable {
+			if (piece == m_state.hash_error_piece && !std::exchange(m_hash_error_sent, true))
+			{
+				lt::storage_error const err(lt::error_code(boost::system::errc::permission_denied,
+												boost::system::generic_category()),
+					lt::file_index_t{0},
+					lt::operation_t::file_read);
+				complete_hash(
+					piece, [h = std::move(h), piece, err] { h(piece, lt::sha1_hash{}, err); });
+				return;
+			}
 
 			int const piece_size = m_files->piece_size(piece);
 			int const pad_bytes = pads_in_piece(m_pad_bytes, piece);
@@ -570,7 +583,8 @@ struct test_disk_io final : lt::disk_interface
 					ph = rand_sha1();
 				}
 				// If we're missing a block, return an invalid hash
-				post(m_ioc, [h=std::move(h), piece, ph]{ h(piece, ph, lt::storage_error{}); });
+				complete_hash(
+					piece, [h = std::move(h), piece, ph] { h(piece, ph, lt::storage_error{}); });
 				return;
 			}
 
@@ -587,7 +601,8 @@ struct test_disk_io final : lt::disk_interface
 					block_hashes,
 					pads_in_piece(m_pad_bytes, piece),
 					m_state.content_period);
-			post(m_ioc, [h=std::move(h), piece, hash]{ h(piece, hash, lt::storage_error{}); });
+			complete_hash(
+				piece, [h = std::move(h), piece, hash] { h(piece, hash, lt::storage_error{}); });
 		});
 	}
 
@@ -754,6 +769,18 @@ private:
 		return true;
 	}
 
+	void complete_hash(lt::piece_index_t const piece, std::function<void()> f)
+	{
+		if (piece != m_state.slow_hash_piece)
+		{
+			post(m_ioc, std::move(f));
+			return;
+		}
+		auto timer = std::make_shared<lt::aux::deadline_timer>(m_ioc);
+		timer->expires_after(m_state.slow_hash_delay);
+		timer->async_wait([timer, f = std::move(f)](lt::error_code const&) { f(); });
+	}
+
 	void queue_event(lt::time_duration dt, std::function<void()> f)
 	{
 		TORRENT_ASSERT(dt > lt::milliseconds(0));
@@ -826,6 +853,8 @@ private:
 	lt::bitfield m_have;
 
 	int m_blocks_per_piece = 0;
+
+	bool m_hash_error_sent = false;
 
 	// callbacks are posted on this
 	lt::io_context& m_ioc;

@@ -1,5 +1,31 @@
-2.1.3 not released
+2.1.4 not released
 
+	* only seeds can be in super-seeding mode
+	* bump default disk cache to 200 MiB
+	* fix whole_pieces_threshold never taking effect for torrents with pieces larger than 8 MiB
+	* preserve exponential backoff when reconnecting to the i2p SAM bridge
+	* fix i2p peers connecting to each other at the same time losing both connections
+	* ignore UPnP devices whose control URL holds un-encoded control characters
+	* look up i2p peer destinations when connecting, rather than when learning about them
+	* fix data race adding a session plugin while another thread pops alerts
+	* reject IPv4-mapped IPv6 UPnP device hosts that resolve to the local host
+	* fix incoming i2p connections after the SAM bridge restarts
+	* reconnect when the i2p SAM bridge restarts on the same port
+	* fix per socket-type peer counters for SSL peers, SSL uTP peers were counted as half-open
+	* also treat torrents added with i2p trackers in add_torrent_params::trackers as i2p torrents
+	* add allow_i2p_peers and allow_clearnet_peers torrent flags, to control peer networks per torrent
+	* enable i2p_pex on any torrent that allows i2p peers, not just i2p torrents
+	* fix SSL torrents shutdown edge case
+	* raise UDP socket receive buffer and cap uTP receive window to it
+
+2.1.3 released
+
+	* fix signed overflow on a web seed Retry-After header larger than a week
+	* apply the IP filter to WebRTC peers
+	* fix pread_disk_io use-after-free when a cached piece is evicted while another thread flushes it
+	* fix race between removing a torrent and a hash job parked in the pread disk cache
+	* fix file order when creating hybrid torrents
+	* fix web seed redirects
 	* limit the size of the allowed-fast set received from a peer
 	* validate the listen port in a peer's extension handshake (range, port filter and no_connect_privileged_ports)
 	* fix auto managed seeds being paused before they can be classified as inactive
@@ -86,8 +112,25 @@
 	* added support for WebTorrent
 	* removed support for BEP 17 web seeds (in favor of BEP 19)
 
-2.0.16 not released
+2.0.17 not released
 
+	* fix crash when a hybrid torrent with inconsistent v1 and v2 hashes has more than one piece being hashed
+	* improve detection of network changes on linux
+	* fix hybrid torrents failing with "v1 and v2 hashes do not describe the same data" when a piece failed twice
+	* fix hash request loop with peers rejecting hash requests
+	* on macOS, load trusted root certificates from the system keychain
+	* fix use-after-free in http_connection
+	* improve detection of existing files
+	* fix piece picker bug when losing a partially downloaded piece
+	* fix edge cases with creating empty files when changing priority
+	* improve validation of metadata against info-hashes
+
+2.0.16 released
+
+	* harden HTTP redirects
+	* on POSIX, pass filenames to the OS as UTF-8, independent of the locale
+	* fix is_i2p_url() treating IPv6 literals with a crafted zone ID as i2p URLs
+	* fix DHT put of an item erasing from an empty table when dht_max_dht_items is 0
 	* fix announce_to_all_tiers and announce_to_all_trackers names being swapped
 	* only count the final timeout of a DHT request as a node failure, not the short timeout
 	* fix a few DHT routing table and storage bugs

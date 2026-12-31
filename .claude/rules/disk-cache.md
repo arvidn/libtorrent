@@ -11,7 +11,7 @@ The disk cache (`src/disk_cache.cpp`, `include/libtorrent/aux_/disk_cache.hpp`) 
 
 **Data structures:**
 
-- `disk_cache` — the cache itself; holds a `boost::multi_index_container` of `cached_piece_entry` objects, protected by a single `std::mutex`. The container has five indices: by `piece_location` (ordered), by `cheap_to_flush()` (ordered descending), by `need_force_flush()` (ordered descending), by `piece_location` (hashed, for fast lookup), and by `needs_hasher_kick()` (ordered descending).
+- `disk_cache` — the cache itself; holds a `boost::multi_index_container` of `cached_piece_entry` objects, protected by a single `std::mutex`. The container has five indices: by `piece_location` (ordered), by `cheap_to_flush()` (ordered descending), by `force_flush_order()` (force-flush pieces first, then by piece index, so contiguous pieces are flushed in order without favoring one torrent), by `piece_location` (hashed, for fast lookup), and by `needs_hasher_kick()` (ordered descending).
 - `cached_piece_entry` — one entry per in-flight piece. Contains an array of `cached_block_entry` (one per block), an optional `piece_hasher` (`ph`, v1 only), an optional `block_hashes` array (`sha256_hash[]`, v2 only), and the cursors/flags described below.
 - `cached_block_entry::write_state` — `std::variant` with three mutually exclusive states:
   - `std::monostate` — no data present (the block has never been written, or its data has been fully released).
@@ -21,8 +21,8 @@ The disk cache (`src/disk_cache.cpp`, `include/libtorrent/aux_/disk_cache.hpp`) 
 **Cursors:**
 
 - `hasher_cursor` — index of the first block not yet hashed (v1 SHA-1 only; hashing is always contiguous from block 0). Owned by the hashing thread while `hashing_flag` is set.
-- `flushed_cursor` — index of the first block not yet confirmed flushed to disk. Updated under the mutex after each flush completes.
-- `cheap_to_flush()` returns `hasher_cursor - flushed_cursor`: blocks that have been hashed but not yet flushed can be flushed without ever needing read-back.
+- `flushed_cursor` — index of the first block not yet confirmed flushed to disk. Updated under the mutex after each flush completes. Only maintained for pieces with v1 hashing; it stays 0 for pieces without (v2-only, `disable_hash_checks`), which never need read-back. It also stops at a block that is only on disk (a piece partially on disk at startup), so nothing uses it to tell whether a piece is fully flushed: eviction (pass 1 and `hash_piece`) checks `num_jobs == 0` with `piece_hash_returned_flag`.
+- `cheap_to_flush()` returns `hasher_cursor - flushed_cursor`: blocks that have been hashed but not yet flushed can be flushed without ever needing read-back. It is 0 for pieces without v1 hashing, so they sort last and the cheap pass never visits them; the expensive pass visits them first instead.
 
 **Flags on `cached_piece_entry`:**
 
@@ -30,8 +30,8 @@ Flags are stored in `cached_piece_flags flags` (a `bitfield_flag<uint8_t>` bitfi
 
 - `hashing_flag` — set under the mutex by the thread about to hash blocks. While set, that thread has exclusive access to `ph` (the v1 `piece_hasher`) and may advance `hasher_cursor`. No other thread may touch these. Cleared under the mutex when hashing is complete.
 - `flushing_flag` — set under the mutex by the thread about to write blocks to disk. While set, that thread has exclusive access to the block buffers being flushed. No other thread will attempt to flush the same piece. Cleared under the mutex when flushing is complete.
-- `force_flush_flag` — set when the piece has all blocks populated; prioritises this piece for flushing. Cleared once all blocks are flushed.
-- `piece_hash_returned_flag` — set once the piece hash has been computed and returned to the BitTorrent engine. The hash job is also the only signal that a piece is complete: it is what allows `flush_to_disk` to evict the `cached_piece_entry`, and what gets a piece force-flushed when the v1 hasher could not reach the end on its own (pure-v2 pieces, or pieces partially on disk at startup). When `disable_hash_checks` is set the engine still posts the job; the setting is latched into the storage (and into `torrent`) when the storage is created, at add time or when metadata arrives for a magnet link, so a later change never applies to it. In that mode `insert_write` caches the piece as neither v1 nor v2, so nothing is hashed on write, and `do_job(hash)` runs `hash_piece()` with a no-op callback purely for that bookkeeping and returns zero hashes.
+- `force_flush_flag` — set when the piece is complete; prioritises this piece for flushing. It stays set until the piece is cleared or evicted, so a fully flushed piece waiting for its hash job keeps it. For a v1 or hybrid piece it is set when the v1 hasher reaches the end of the piece (`kick_hasher`, which reports it so the caller wakes a generic thread). For a piece without v1 hashing (v2-only, or `disable_hash_checks`), `try_hash_piece` sets it when the hash job arrives, independent of whether it parks the job, also when some blocks are only on disk (the hash job reads those back); `async_hash` then wakes a generic thread. The engine posts `async_hash` right after the last block's `async_write`, so this is when the cache learns the piece is complete. The block hashes don't depend on the cache keeping the buffers, since the v2 hash queue owns them until hashed.
+- `piece_hash_returned_flag` — set once the piece hash has been computed and returned to the BitTorrent engine. The hash job is also the only signal that a piece is complete: it is what allows `flush_to_disk` to evict the `cached_piece_entry`, and what gets a piece force-flushed when the v1 hasher could not reach the end on its own (pieces partially on disk at startup); for v2-only pieces the hash job's arrival does it (see `force_flush_flag`). When `disable_hash_checks` is set the engine still posts the job; the setting is latched into the storage (and into `torrent`) when the storage is created, at add time or when metadata arrives for a magnet link, so a later change never applies to it. In that mode `insert_write` caches the piece as neither v1 nor v2, so nothing is hashed on write, and `do_job(hash)` runs `hash_piece()` with a no-op callback purely for that bookkeeping and returns zero hashes.
 - `v1_hashes_flag` — set if this piece requires v1 SHA-1 hashing (`ph` is allocated).
 - `v2_hashes_flag` — set if this piece requires v2 SHA-256 block hashing (`block_hashes` is allocated).
 - `needs_hasher_kick_flag` — set when a block is inserted and the hasher thread should be woken; cleared when the hasher picks it up. Coalesces multiple insertions into one wakeup.
@@ -40,6 +40,21 @@ Flags are stored in `cached_piece_flags flags` (a `bitfield_flag<uint8_t>` bitfi
 In both hashing and flushing cases, the lock is **released** for the duration of the actual I/O (hashing or `pwrite()`), then re-acquired to update cursors/flags and potentially free buffers.
 
 **Deferred clear:** If `try_clear_piece()` is called while `flushing_flag` or `hashing_flag` is set, the clear job is stored in `cached_piece_entry::clear_piece` and executed by the owning thread once it clears its flag.
+
+**The `async_hash` contract the cache relies on:**
+
+`disk_interface::async_hash()` documents it (`include/libtorrent/disk_interface.hpp`): the engine issues `async_hash()` **at most once per piece between two fences** on the storage. Within that span a piece sees zero or more `async_write()`s followed by one `async_hash()`, and then nothing more for that piece until the next fence (normally `async_clear_piece()` after a hash failure). The only exception is a piece hashed with no writes since the last fence (checking files already on disk): once that hash has completed, the piece may be written and hashed again without a fence. While it is outstanding, nothing else is issued for the piece.
+
+This contract is immutable. The cache does not defend against violations beyond `TORRENT_ASSERT`s (`try_hash_piece`, `hash_piece`, `insert`), and several parts are only memory-safe because of it:
+
+- `take_precomputed_v2()` removes the v2 block hashes it returns. Under the contract, every block a hash job finds in the cache has its SHA-256 either in `m_precomputed_v2` or still pending in the v2 hash queue (`do_job(hash)` waits for it via `wait_for_v2_queue()`). So `hash_partial_piece` never reads a cached block's buffer below `hasher_cursor`; it reads such blocks only when they are not cached (null snapshot pointer, read from disk).
+- `hashing_flag` pins only the buffers at or past `hasher_cursor` (see below). A second hash job on a cached piece would find no precomputed hashes and read every block below the cursor from buffers a concurrent flush may free -- a use-after-free.
+- `hash_piece` leaves `hasher_cursor` at the end of the piece and sets `piece_hash_returned_flag`. `insert` asserts neither condition holds, since a write after the hash is a violation.
+- A second hash job hung on a piece by `try_hash_piece` while `hash_piece` holds `hashing_flag` is never posted, and a hung `hash_job` is overwritten rather than queued.
+
+The fences reset what matters: `async_clear_piece()` clears the piece's cached blocks and drops its precomputed v2 hashes; `async_check_files()` (`do_job(check_fastresume)`) flushes, removes all of the storage's pieces from the cache, and `initialize()` clears `m_precomputed_v2`. So a check job always starts on an empty cache, and a check hash of a piece that is not cached creates no `cached_piece_entry`, which is why the write-after-check exception is safe.
+
+`async_hash2()` is outside this contract: it calls `take_precomputed_v2_block()`, which would make a later `async_hash()` of the same piece read that block's buffer below the cursor. The engine never calls it, and `disk_interface` documents it as deprecated.
 
 **Held-alive buffers and the flush/hasher race:**
 
@@ -51,8 +66,8 @@ The held-alive buffer is reclaimed when `kick_hasher` next advances the cursor p
 
 **Flush strategy (`flush_to_disk`), in order:**
 
-1. Force-flush pass (`view`) — flush pieces with `force_flush` set (piece fully downloaded and hashed); ordered by `need_force_flush()`.
-2. Cheap flush pass (`view2`) — flush blocks in the range `[flushed_cursor, hasher_cursor)` (already hashed, no future read-back needed); pieces ordered by `cheap_to_flush()` descending.
+1. Force-flush pass (`view`) — flush pieces with `force_flush` set (piece fully downloaded, and either v1-hashed or without v1 hashing); ordered by `need_force_flush()`.
+2. Cheap flush pass (`view2`) — flush blocks in the range `[flushed_cursor, hasher_cursor)` (already hashed, no future read-back needed); pieces ordered by `cheap_to_flush()` descending. v1 and hybrid pieces only.
 3. Drop held-alive pass (`view3`) — for each piece without `flushing_flag` or `hashing_flag`, free all blocks where `has_buf()` (held-alive `disk_buffer_ref{buf}`). No I/O — the data is already on disk. Done before the expensive pass because it's free; only skipped if the target is already met. Loses the v1 read-back optimization for these blocks; a subsequent `async_hash` will read them from disk.
 4. Expensive flush pass (`view4`) — flush any dirty blocks even if they haven't been hashed yet, requiring a read-back later to complete the piece hash. Used only when the cache exceeds the high-water mark.
 

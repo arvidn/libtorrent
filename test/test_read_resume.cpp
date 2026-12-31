@@ -11,6 +11,7 @@ see LICENSE file.
 
 #include "test.hpp"
 #include "test_utils.hpp"
+#include "setup_transfer.hpp"
 
 #include <vector>
 #include <iostream>
@@ -179,31 +180,6 @@ TORRENT_TEST(read_resume_missing_file_format)
 	TEST_EQUAL(ec, error_code(errors::invalid_file_tag));
 }
 
-namespace {
-add_torrent_params generate_torrent()
-{
-	std::vector<lt::create_file_entry> fs;
-	fs.emplace_back("test_resume/tmp1", 128 * 1024 * 8);
-	fs.emplace_back("test_resume/tmp2", 128 * 1024);
-	fs.emplace_back("test_resume/tmp3", 128 * 1024);
-	lt::create_torrent t(std::move(fs), 128 * 1024);
-
-	t.add_tracker("http://torrent-file-tracker.com/announce");
-	t.add_url_seed("http://torrent-file-url-seed.com/");
-
-	int num = t.num_pieces();
-	TEST_CHECK(num > 0);
-	for (auto const i : t.piece_range())
-	{
-		sha1_hash ph;
-		aux::random_bytes(ph);
-		t.set_hash(i, ph);
-	}
-
-	return load_torrent_buffer(bencode(t.generate()));
-}
-} // anonymous namespace
-
 TORRENT_TEST(read_resume_torrent)
 {
 	add_torrent_params p = generate_torrent();
@@ -221,6 +197,93 @@ TORRENT_TEST(read_resume_torrent)
 
 	TEST_EQUAL(atp.ti->info_hashes(), p.ti->info_hashes());
 	TEST_EQUAL(atp.ti->name(), p.ti->name());
+}
+
+namespace {
+// read back resume data of a torrent with duplicate filenames, saved with
+// only the given renames in "mapped_files"
+add_torrent_params read_back(add_torrent_params p, std::map<file_index_t, std::string> renamed)
+{
+	p.renamed_files = std::move(renamed);
+	error_code ec;
+	add_torrent_params ret = read_resume_data(write_resume_data_buf(p), ec);
+	TEST_CHECK(!ec);
+	TEST_CHECK(ret.ti);
+	return ret;
+}
+} // anonymous namespace
+
+TORRENT_TEST(read_resume_duplicate_filenames)
+{
+	add_torrent_params const p =
+		make_torrent({{"dup/foo.txt", 1024}, {"dup/foo.txt", 1024}, {"dup/other.txt", 1024}},
+			16 * 1024,
+			lt::create_torrent::v1_only);
+	std::string const resolved_name = combine_path("dup", "foo.1.txt");
+	TEST_CHECK(p.renamed_files == (std::map<file_index_t, std::string>{{1_file, resolved_name}}));
+
+	// "mapped_files" missing the resolved name
+	{
+		add_torrent_params const atp = read_back(p, {});
+		TEST_CHECK(atp.renamed_files == p.renamed_files);
+#if TORRENT_ABI_VERSION < 4
+		TEST_EQUAL(atp.ti->files().file_path(1_file), resolved_name);
+#endif
+	}
+
+	// "mapped_files" with only an unrelated rename
+	std::string const other_name = combine_path("dup", "renamed.txt");
+	TEST_CHECK(read_back(p, {{2_file, other_name}}).renamed_files
+		== (std::map<file_index_t, std::string>{{1_file, resolved_name}, {2_file, other_name}}));
+
+	// "mapped_files" overrides the resolved name
+	std::string const user_name = combine_path("dup", "bar.txt");
+	{
+		add_torrent_params const atp = read_back(p, {{1_file, user_name}});
+		TEST_CHECK(atp.renamed_files == (std::map<file_index_t, std::string>{{1_file, user_name}}));
+#if TORRENT_ABI_VERSION < 4
+		TEST_EQUAL(atp.ti->files().file_path(1_file), user_name);
+#endif
+	}
+
+	// "mapped_files" with more entries than there are files
+	{
+		std::string const bogus_name = combine_path("dup", "bogus.txt");
+		add_torrent_params const atp = read_back(p, {{10_file, bogus_name}});
+		TEST_CHECK(atp.renamed_files
+			== (std::map<file_index_t, std::string>{
+				{1_file, resolved_name}, {10_file, bogus_name}}));
+#if TORRENT_ABI_VERSION < 4
+		TEST_EQUAL(atp.ti->files().num_files(), 3);
+		TEST_EQUAL(atp.ti->files().file_path(1_file), resolved_name);
+#endif
+	}
+}
+
+TORRENT_TEST(read_resume_duplicate_filenames_above_limit)
+{
+	// more duplicates than the default max_duplicate_filenames. Each pair
+	// is one collision
+	int const num_pairs = load_torrent_limits{}.max_duplicate_filenames + 1;
+	std::vector<lt::create_file_entry> fs;
+	for (int i = 0; i < num_pairs; ++i)
+	{
+		fs.emplace_back("dup/" + std::to_string(i), 1);
+		fs.emplace_back("dup/" + std::to_string(i), 1);
+	}
+	lt::create_torrent t(std::move(fs), 16 * 1024, lt::create_torrent::v1_only);
+	t.set_hash(0_piece, sha1_hash::max());
+	load_torrent_limits cfg;
+	cfg.max_duplicate_filenames = num_pairs;
+	add_torrent_params const p = load_torrent_buffer(bencode(t.generate()), cfg);
+	TEST_EQUAL(int(p.renamed_files.size()), num_pairs);
+
+	// complete "mapped_files" is used as-is
+	TEST_CHECK(read_back(p, p.renamed_files).renamed_files == p.renamed_files);
+
+	// without "mapped_files" the duplicates can't be resolved, but the
+	// resume data is still loaded
+	TEST_CHECK(read_back(p, {}).renamed_files.empty());
 }
 
 TORRENT_TEST(mismatching_v1_hash)
@@ -444,6 +507,9 @@ TORRENT_TEST(round_trip_flags)
 #if TORRENT_USE_I2P
 		torrent_flags::i2p_torrent,
 #endif
+		torrent_flags::allow_i2p_peers,
+		torrent_flags::allow_clearnet_peers,
+		torrent_flags::allow_i2p_peers | torrent_flags::allow_clearnet_peers,
 	};
 
 	for (auto const& f : flags)
@@ -452,6 +518,38 @@ TORRENT_TEST(round_trip_flags)
 		atp.flags = f;
 		test_roundtrip(atp);
 	}
+}
+
+TORRENT_TEST(peer_network_flags)
+{
+	auto const network_flags = torrent_flags::allow_i2p_peers | torrent_flags::allow_clearnet_peers;
+	for (auto const f : {torrent_flags_t{},
+			 torrent_flags::allow_i2p_peers,
+			 torrent_flags::allow_clearnet_peers,
+			 network_flags})
+	{
+		add_torrent_params atp;
+		atp.flags = f;
+		auto const buf = write_resume_data_buf(atp);
+		error_code ec;
+		auto const out = read_resume_data(buf, ec);
+		TEST_CHECK(!ec);
+		TEST_CHECK((out.flags & network_flags) == f);
+	}
+
+	// resume data without the keys leaves the torrent in automatic mode,
+	// which falls back to the i2p_torrent flag and allow_i2p_mixed
+	entry rd;
+	rd["file-format"] = "libtorrent resume file";
+	rd["file-version"] = 1;
+	rd["info-hash"] = "abcdefghijklmnopqrst";
+	rd["i2p"] = 1;
+	std::vector<char> buf;
+	bencode(std::back_inserter(buf), rd);
+	error_code ec;
+	auto const out = read_resume_data(buf, ec);
+	TEST_CHECK(!ec);
+	TEST_CHECK(!(out.flags & network_flags));
 }
 
 TORRENT_TEST(round_trip_info_hash)
@@ -693,6 +791,43 @@ TORRENT_TEST(unfinished_bitmask_overflow)
 	error_code ec;
 	read_resume_data(bencode(rd), ec);
 	TEST_EQUAL(ec, error_code(errors::too_many_pieces_in_torrent));
+}
+
+TORRENT_TEST(read_resume_tracker_control_characters)
+{
+	entry rd;
+	rd["file-format"] = "libtorrent resume file";
+	rd["file-version"] = 1;
+	rd["info-hash"] = "abcdefghijklmnopqrst";
+	entry::list_type tier;
+	// not a valid tracker URL, it is expected to be dropped
+	tier.emplace_back(
+		"http://127.0.0.1:8080/announce\r\n\r\nGET /admin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+	tier.emplace_back("http://valid.com/announce");
+	rd["trackers"].list().emplace_back(tier);
+
+	add_torrent_params const atp = read_resume_data(bencode(rd));
+
+	TEST_EQUAL(atp.trackers.size(), 1);
+	TEST_EQUAL(atp.trackers[0], "http://valid.com/announce");
+	TEST_EQUAL(atp.tracker_tiers.size(), 1);
+}
+
+TORRENT_TEST(read_resume_url_seed_control_characters)
+{
+	entry rd;
+	rd["file-format"] = "libtorrent resume file";
+	rd["file-version"] = 1;
+	rd["info-hash"] = "abcdefghijklmnopqrst";
+	auto& url_list = rd["url-list"].list();
+	url_list.emplace_back("http://foo.com/bar\r\nX-Evil: 1");
+	url_list.emplace_back("http://foo.com/baz");
+
+	add_torrent_params const atp = read_resume_data(bencode(rd));
+
+	TEST_EQUAL(atp.url_seeds.size(), 2);
+	TEST_EQUAL(atp.url_seeds[0], "http://foo.com/bar%0d%0aX-Evil%3a%201");
+	TEST_EQUAL(atp.url_seeds[1], "http://foo.com/baz");
 }
 
 TORRENT_TEST(read_resume_banned_peers)

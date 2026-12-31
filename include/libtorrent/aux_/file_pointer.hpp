@@ -21,11 +21,12 @@ namespace aux {
 
 struct file_pointer
 {
-	file_pointer() : ptr(nullptr) {}
+	file_pointer() = default;
 	explicit file_pointer(FILE* p) : ptr(p) {}
 	~file_pointer() { if (ptr != nullptr) ::fclose(ptr); }
 	file_pointer(file_pointer const&) = delete;
 	file_pointer(file_pointer&& f) : ptr(f.ptr) { f.ptr = nullptr; }
+	explicit operator bool() const { return ptr != nullptr; }
 	file_pointer& operator=(file_pointer const&) = delete;
 	file_pointer& operator=(file_pointer&& f)
 	{
@@ -34,7 +35,7 @@ struct file_pointer
 	}
 	FILE* file() const { return ptr; }
 private:
-	FILE* ptr;
+	FILE* ptr = nullptr;
 };
 
 inline int portable_fseeko(FILE* const f, std::int64_t const offset, int const whence)

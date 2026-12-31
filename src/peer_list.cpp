@@ -119,6 +119,17 @@ namespace {
 		return lhs_peer_rank > rhs_peer_rank;
 	}
 
+	bool deferred_i2p_peer(aux::torrent_peer const& p, aux::torrent_state const& state)
+	{
+#if TORRENT_USE_I2P
+		return state.skip_unresolved_i2p && p.is_i2p_addr && p.dest().empty();
+#else
+		TORRENT_UNUSED(p);
+		TORRENT_UNUSED(state);
+		return false;
+#endif
+	}
+
 } // anonymous namespace
 
 namespace libtorrent::aux {
@@ -160,55 +171,29 @@ namespace libtorrent::aux {
 	// with torrent_peer pointers that were removed from the peer list. Any
 	// references to these peers must be cleared immediately after this call
 	// returns. For instance, in the piece picker.
-	void peer_list::apply_ip_filter(ip_filter const& filter
-		, torrent_state* state, std::vector<address>& banned)
+	std::vector<address> peer_list::apply_ip_filter(ip_filter const& filter, torrent_state* state)
 	{
 		TORRENT_ASSERT(is_single_thread());
 		INVARIANT_CHECK;
 
-		for (auto i = m_peers.begin(); i != m_peers.end();)
+		std::vector<address> banned;
+		std::vector<torrent_peer*> blocked;
+		for (torrent_peer* const p : m_peers)
 		{
-			if ((filter.access((*i)->address()) & ip_filter::blocked) == 0)
-			{
-				++i;
+			if (p == m_locked_peer)
 				continue;
-			}
-			if (*i == m_locked_peer)
-			{
-				++i;
+#if TORRENT_USE_I2P
+			if (p->is_i2p_addr)
 				continue;
-			}
-
-			int const current = int(i - m_peers.begin());
-			TORRENT_ASSERT(current >= 0);
-			TORRENT_ASSERT(m_peers.size() > 0);
-			TORRENT_ASSERT(i != m_peers.end());
-
-			if ((*i)->connection)
-			{
-				// disconnecting the peer here may also delete the
-				// peer_info_struct. If that is the case, just continue
-				size_t count = m_peers.size();
-				peer_connection_interface* p = (*i)->connection;
-
-				banned.push_back(p->remote().address());
-
-				p->disconnect(errors::banned_by_ip_filter
-					, operation_t::bittorrent);
-
-				// what *i refers to has changed, i.e. cur was deleted
-				if (m_peers.size() < count)
-				{
-					i = m_peers.begin() + current;
-					continue;
-				}
-				TORRENT_ASSERT((*i)->connection == nullptr
-					|| (*i)->connection->peer_info_struct() == nullptr);
-			}
-
-			erase_peer(i, state);
-			i = m_peers.begin() + current;
+#endif
+			if ((filter.access(p->address()) & ip_filter::blocked) == 0)
+				continue;
+			if (p->connection)
+				banned.push_back(p->connection->remote().address());
+			blocked.push_back(p);
 		}
+		disconnect_and_erase(blocked, errors::banned_by_ip_filter, state);
+		return banned;
 	}
 
 	void peer_list::clear_peer_prio()
@@ -222,52 +207,61 @@ namespace libtorrent::aux {
 	// fills in 'erased' with torrent_peer pointers that were removed
 	// from the peer list. Any references to these peers must be cleared
 	// immediately after this call returns. For instance, in the piece picker.
-	void peer_list::apply_port_filter(port_filter const& filter
-		, torrent_state* state, std::vector<tcp::endpoint>& banned)
+	std::vector<tcp::endpoint> peer_list::apply_port_filter(
+		port_filter const& filter, torrent_state* state)
 	{
 		TORRENT_ASSERT(is_single_thread());
 		INVARIANT_CHECK;
 
-		for (auto i = m_peers.begin(); i != m_peers.end();)
+		std::vector<tcp::endpoint> banned;
+		std::vector<torrent_peer*> blocked;
+		for (torrent_peer* const p : m_peers)
 		{
-			if ((filter.access((*i)->port) & port_filter::blocked) == 0)
-			{
-				++i;
+			if (p == m_locked_peer)
 				continue;
-			}
-			if (*i == m_locked_peer)
-			{
-				++i;
+#if TORRENT_USE_I2P
+			if (p->is_i2p_addr)
 				continue;
-			}
+#endif
+#if TORRENT_USE_RTC
+			// we never initiate connections to rtc peers, and the remote port
+			// of a WebRTC connection is not a service port the filter protects
+			if (p->is_rtc_addr)
+				continue;
+#endif
+			if ((filter.access(p->port) & port_filter::blocked) == 0)
+				continue;
+			if (p->connection)
+				banned.push_back(p->connection->remote());
+			blocked.push_back(p);
+		}
+		disconnect_and_erase(blocked, errors::banned_by_port_filter, state);
+		return banned;
+	}
 
-			int const current = int(i - m_peers.begin());
-			TORRENT_ASSERT(current >= 0);
-			TORRENT_ASSERT(m_peers.size() > 0);
-			TORRENT_ASSERT(i != m_peers.end());
+	void peer_list::disconnect_and_erase(
+		span<torrent_peer* const> const peers, error_code const& ec, torrent_state* state)
+	{
+		// disconnect all of them before erasing any entry. Disconnecting
+		// re-enters torrent::remove_peer(), which must not run while the piece
+		// picker still refers to entries we've already freed. Each entry is
+		// locked while it's disconnected, to keep connection_closed() from
+		// erasing it, since we hold pointers to them
+		TORRENT_ASSERT(m_locked_peer == nullptr);
+		for (torrent_peer* const p : peers)
+		{
+			if (p->connection == nullptr)
+				continue;
+			m_locked_peer = p;
+			p->connection->disconnect(ec, operation_t::bittorrent);
+			m_locked_peer = nullptr;
+		}
 
-			if ((*i)->connection)
-			{
-				// disconnecting the peer here may also delete the
-				// peer_info_struct. If that is the case, just continue
-				int count = int(m_peers.size());
-				peer_connection_interface* p = (*i)->connection;
-
-				banned.push_back(p->remote());
-
-				p->disconnect(errors::banned_by_port_filter, operation_t::bittorrent);
-				// what *i refers to has changed, i.e. cur was deleted
-				if (int(m_peers.size()) < count)
-				{
-					i = m_peers.begin() + current;
-					continue;
-				}
-				TORRENT_ASSERT((*i)->connection == nullptr
-					|| (*i)->connection->peer_info_struct() == nullptr);
-			}
-
-			erase_peer(i, state);
-			i = m_peers.begin() + current;
+		for (torrent_peer* const p : peers)
+		{
+			TORRENT_ASSERT(
+				p->connection == nullptr || p->connection->peer_info_struct() == nullptr);
+			erase_peer(p, state);
 		}
 	}
 
@@ -280,9 +274,7 @@ namespace libtorrent::aux {
 		TORRENT_ASSERT(m_locked_peer != p);
 
 		auto const range = std::equal_range(m_peers.begin(), m_peers.end(), p, peer_address_compare{});
-		auto const iter = std::find_if(range.first, range.second, [&](torrent_peer const* needle) {
-			return torrent_peer_equal(needle, p);
-		});
+		auto const iter = std::find(range.first, range.second, p);
 		if (iter == range.second) return;
 		erase_peer(iter, state);
 	}
@@ -553,6 +545,8 @@ namespace libtorrent::aux {
 			++m_round_robin;
 
 			if (!is_connect_candidate(pe)) continue;
+			if (deferred_i2p_peer(pe, *state))
+				continue;
 
 			if (pe.last_connected
 				&& session_time - pe.last_connected <
@@ -620,12 +614,12 @@ namespace libtorrent::aux {
 #if TORRENT_USE_I2P
 			if (!i2p_dest.empty())
 			{
+				sha256_hash const dest_hash = i2p_destination_hash(i2p_dest);
 				iter = std::lower_bound(
-					m_peers.begin(), m_peers.end()
-					, i2p_dest, peer_address_compare()
-					);
+					m_peers.begin(), m_peers.end(), dest_hash, peer_address_compare());
 
-				if (iter != m_peers.end() && (*iter)->is_i2p_addr && (*iter)->dest() == i2p_dest)
+				if (iter != m_peers.end() && (*iter)->is_i2p_addr
+					&& (*iter)->destination_hash() == dest_hash)
 				{
 					TORRENT_ASSERT((*iter)->in_use);
 					found = true;
@@ -658,6 +652,10 @@ namespace libtorrent::aux {
 		{
 			i = *iter;
 			TORRENT_ASSERT(i->in_use);
+#if TORRENT_USE_I2P
+			if (!i2p_dest.empty() && i->dest().empty())
+				set_i2p_destination(i, i2p_dest);
+#endif
 			TORRENT_ASSERT(i->connection != &c);
 			TORRENT_ASSERT(i->address() == c.remote().address());
 
@@ -689,9 +687,13 @@ namespace libtorrent::aux {
 			{
 				bool self_connection = false;
 #if TORRENT_USE_I2P
+				// only outgoing i2p connections know our own destination
+				std::string const& our_dest =
+					c.is_outgoing() ? c.local_i2p_endpoint() : i->connection->local_i2p_endpoint();
+
 				if (!i2p_dest.empty())
 				{
-					self_connection = i->connection->local_i2p_endpoint() == i2p_dest;
+					self_connection = our_dest == i2p_dest;
 				}
 				else
 #endif
@@ -719,28 +721,39 @@ namespace libtorrent::aux {
 					c.disconnect(errors::duplicate_peer_id, operation_t::bittorrent);
 					return false;
 				}
+				else if (i->connection->failed())
+				{
+					// the existing connection is going away, keep the new one
+					TORRENT_ASSERT(m_locked_peer == nullptr);
+					m_locked_peer = i;
+					i->connection->disconnect(errors::duplicate_peer_id, operation_t::bittorrent);
+					m_locked_peer = nullptr;
+				}
 #if TORRENT_USE_I2P
 				else if (!i2p_dest.empty())
 				{
 					// duplicate connection resolution for i2p connections is
-					// simple. The smaller address takes priority for making the
-					// outgoing connection
+					// simple. The end with the smaller destination keeps its
+					// outgoing connection. Both ends compare the same two
+					// destinations, so they agree on which connection to close
 
-					std::string const& other_dest = i->connection->destination();
-
-					// decide which peer connection to disconnect
-					// if the ports are equal, pick on at random
-					bool disconnect1 = c.is_outgoing() && i2p_dest > other_dest;
+					bool const disconnect1 = c.is_outgoing() == (i2p_dest < our_dest);
 
 #ifndef TORRENT_DISABLE_LOGGING
 					if (c.should_log(peer_log_alert::info))
 					{
-						c.peer_log(peer_log_alert::info, peer_log_alert::duplicate_peer_resolution
-							, "our: %s other: %s disconnecting: %s"
-							, i2p_dest.c_str(), other_dest.c_str(), disconnect1 ? "yes" : "no");
-						i->connection->peer_log(peer_log_alert::info, peer_log_alert::duplicate_peer_resolution
-							, "our: %s other: %s disconnecting: %s"
-							, other_dest.c_str(), i2p_dest.c_str(), disconnect1 ? "no" : "yes");
+						c.peer_log(peer_log_alert::info,
+							peer_log_alert::duplicate_peer_resolution,
+							"our: %s other: %s disconnecting: %s",
+							our_dest.c_str(),
+							i2p_dest.c_str(),
+							disconnect1 ? "yes" : "no");
+						i->connection->peer_log(peer_log_alert::info,
+							peer_log_alert::duplicate_peer_resolution,
+							"our: %s other: %s disconnecting: %s",
+							our_dest.c_str(),
+							i2p_dest.c_str(),
+							disconnect1 ? "no" : "yes");
 					}
 #endif
 
@@ -776,10 +789,9 @@ namespace libtorrent::aux {
 
 					// decide which peer connection to disconnect
 					// if the ports are equal, pick on at random
-					bool disconnect1 = ((our_port < other_port) && !outgoing1)
+					bool const disconnect1 = ((our_port < other_port) && !outgoing1)
 						|| ((our_port > other_port) && outgoing1)
 						|| ((our_port == other_port) && random(1));
-					disconnect1 &= !i->connection->failed();
 
 #ifndef TORRENT_DISABLE_LOGGING
 					if (c.should_log(peer_log_alert::info))
@@ -1028,8 +1040,7 @@ namespace libtorrent::aux {
 			if (p->is_i2p_addr)
 			{
 				iter = std::lower_bound(
-					m_peers.begin(), m_peers.end()
-					, p->dest(), peer_address_compare());
+					m_peers.begin(), m_peers.end(), p->destination_hash(), peer_address_compare());
 			}
 			else
 #endif
@@ -1076,10 +1087,26 @@ namespace libtorrent::aux {
 		bool const was_conn_cand = is_connect_candidate(*p);
 
 		TORRENT_ASSERT(p->in_use);
-		p->connectable = true;
-
 		TORRENT_ASSERT(p->address() == remote.address());
-		p->port = remote.port();
+
+		// pex and DHT are sources where a third party names the port, so they
+		// must not overwrite a listen port we already hold, since any peer or
+		// DHT node could otherwise poison the port of every peer in the
+		// swarm. Once we have given up on the port we hold there is nothing
+		// left to poison, so any source may replace it. While connected, only
+		// the peer itself (via its extension handshake) may change the port,
+		// other sources are applied once the connection is gone
+		bool const gave_up = int(p->failcount) >= m_max_failcount;
+		bool const untrusted = bool(src & (peer_info::pex | peer_info::dht));
+		bool const confirmed = p->connection && p->connectable;
+		if (!confirmed && (!p->connectable || !untrusted || gave_up))
+		{
+			// the failures were against the old port
+			if (gave_up && p->port != remote.port())
+				p->failcount = 0;
+			p->port = remote.port();
+			p->connectable = true;
+		}
 		p->source |= static_cast<std::uint8_t>(src);
 
 		// if this peer has failed before, decrease the
@@ -1089,17 +1116,12 @@ namespace libtorrent::aux {
 		if (p->failcount > 0 && src == peer_info::tracker)
 			--p->failcount;
 
-		// if we're connected to this peer
-		// we already know if it's a seed or not
-		// so we don't have to trust this source
-		if ((flags & pex_seed) && !p->connection)
-			p->maybe_upload_only = true;
-		if (flags & pex_utp)
-			p->supports_utp = true;
+		// the seed, uTP and v2 flags are learned from connecting to the peer,
+		// so gossip is only honored when the peer is first added. Holepunch
+		// support is only ever gossiped, and a false claim just costs a
+		// rendezvous message to the peer that made it
 		if (flags & pex_holepunch)
 			p->supports_holepunch = true;
-		if (flags & pex_lt_v2)
-			p->protocol_v2 = true;
 
 		if (was_conn_cand != is_connect_candidate(*p))
 		{
@@ -1125,28 +1147,41 @@ namespace libtorrent::aux {
 		, torrent_state* state)
 	{
 		TORRENT_ASSERT(is_single_thread());
-		INVARIANT_CHECK;
-
-		auto iter = std::lower_bound(m_peers.begin(), m_peers.end()
-			, destination, peer_address_compare());
-
-		if (iter != m_peers.end() && (*iter)->dest() == destination)
-		{
-			update_peer(*iter, src, flags, tcp::endpoint());
-			return *iter;
-		}
 
 		// trackers may send arbitrary strings as destinations. Everything
 		// downstream assumes the destination is valid
 		if (!is_valid_i2p_destination(destination))
 			return nullptr;
 
+		torrent_peer* const p = add_i2p_peer(i2p_destination_hash(destination), src, flags, state);
+		if (p != nullptr && p->dest().empty())
+			set_i2p_destination(p, destination);
+		return p;
+	}
+
+	torrent_peer* peer_list::add_i2p_peer(sha256_hash const& dest_hash,
+		peer_source_flags_t const src,
+		pex_flags_t const flags,
+		torrent_state* state)
+	{
+		TORRENT_ASSERT(is_single_thread());
+		INVARIANT_CHECK;
+
+		auto iter =
+			std::lower_bound(m_peers.begin(), m_peers.end(), dest_hash, peer_address_compare());
+
+		if (iter != m_peers.end() && (*iter)->destination_hash() == dest_hash)
+		{
+			update_peer(*iter, src, flags, tcp::endpoint());
+			return *iter;
+		}
+
 		// we don't have any info about this peer.
 		// add a new entry
 		torrent_peer* p = m_peer_allocator.allocate_peer_entry(
 			torrent_peer_allocator_interface::i2p_peer_type);
 		if (p == nullptr) return nullptr;
-		p = new (p) i2p_peer(destination, true, src);
+		p = new (p) i2p_peer(dest_hash, {}, true, src);
 
 		if (!insert_peer(p, iter, flags, state))
 		{
@@ -1154,6 +1189,25 @@ namespace libtorrent::aux {
 			return nullptr;
 		}
 		return p;
+	}
+
+	torrent_peer* peer_list::find_i2p_peer(sha256_hash const& dest_hash) const
+	{
+		TORRENT_ASSERT(is_single_thread());
+		auto const iter =
+			std::lower_bound(m_peers.begin(), m_peers.end(), dest_hash, peer_address_compare());
+		if (iter != m_peers.end() && (*iter)->destination_hash() == dest_hash)
+			return *iter;
+		return nullptr;
+	}
+
+	void peer_list::set_i2p_destination(torrent_peer* p, string_view const dest)
+	{
+		TORRENT_ASSERT(is_single_thread());
+		TORRENT_ASSERT(p->is_i2p_addr);
+		TORRENT_ASSERT(is_valid_i2p_destination(dest));
+		TORRENT_ASSERT(i2p_destination_hash(dest) == p->destination_hash());
+		static_cast<i2p_peer*>(p)->destination = aux::string_ptr(dest);
 	}
 #endif // TORRENT_USE_I2P
 
@@ -1291,7 +1345,7 @@ namespace libtorrent::aux {
 		// are connection candidates
 		for (auto i = m_candidate_cache.begin(); i != m_candidate_cache.end();)
 		{
-			if (!is_connect_candidate(**i))
+			if (!is_connect_candidate(**i) || deferred_i2p_peer(**i, *state))
 				i = m_candidate_cache.erase(i);
 			else
 				++i;
@@ -1427,15 +1481,26 @@ namespace libtorrent::aux {
 		auto const iter = std::lower_bound(m_peers.begin(), m_peers.end()
 			, c->remote().address(), peer_address_compare());
 
-		if (iter != m_peers.end() && (*iter)->address() == c->remote().address())
+		// every i2p peer has the address 0.0.0.0, so only the connection
+		// pointer identifies them
+		if (iter != m_peers.end()
+#if TORRENT_USE_I2P
+			&& !(*iter)->is_i2p_addr
+#endif
+			&& (*iter)->address() == c->remote().address())
 			return true;
 
 		return std::any_of(m_peers.begin(), m_peers.end()
 			, [c](torrent_peer const* p)
 			{
 				TORRENT_ASSERT(p->in_use);
-				return p->connection == c
-					|| (p->ip() == c->remote() && p->connectable);
+				if (p->connection == c)
+					return true;
+#if TORRENT_USE_I2P
+				if (p->is_i2p_addr)
+					return false;
+#endif
+				return p->ip() == c->remote() && p->connectable;
 			});
 	}
 #endif
@@ -1457,7 +1522,7 @@ namespace libtorrent::aux {
 			if (i == m_peers.begin() + 1) prev = m_peers.begin();
 			if (prev != m_peers.end())
 			{
-				TORRENT_ASSERT(!((*i)->address() < (*prev)->address()));
+				TORRENT_ASSERT(!peer_address_compare()(*i, *prev));
 			}
 			torrent_peer const& p = **i;
 			TORRENT_ASSERT(p.in_use);

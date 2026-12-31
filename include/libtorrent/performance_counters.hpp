@@ -348,6 +348,13 @@ namespace libtorrent {
 			disk_read_latency19,
 			disk_read_latency20,
 
+			flush_complete_blocks,
+			flush_cheap_blocks,
+			flush_expensive_blocks,
+			num_damaged_pieces,
+			num_pieces_read_back,
+			back_pressure_time,
+
 			num_stats_counters
 		};
 
@@ -380,6 +387,7 @@ namespace libtorrent {
 			num_http_proxy_peers,
 			num_utp_peers,
 			num_i2p_peers,
+			num_rtc_peers,
 			num_ssl_peers,
 			num_ssl_socks5_peers,
 			num_ssl_http_proxy_peers,

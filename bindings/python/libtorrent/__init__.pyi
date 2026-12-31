@@ -1845,6 +1845,11 @@ class info_hash_t(metaclass=_BoostBaseClass):
         __init__( (object)arg1, (sha1_hash)sha1_hash, (sha256_hash)sha256_hash) -> None :
         """
 
+    def contains(self, _ih: info_hash_t) -> bool:
+        """
+        contains( (info_hash_t)arg1, (info_hash_t)arg2) -> bool :
+        """
+
     def get(self, _v: protocol_version | int) -> sha1_hash:
         """
         get( (info_hash_t)arg1, (protocol_version)arg2) -> sha1_hash :
@@ -4105,6 +4110,8 @@ class torrent_finished_alert(torrent_alert): ...
 
 class torrent_flags(metaclass=_BoostBaseClass):
     __instance_size__: int
+    allow_clearnet_peers: int
+    allow_i2p_peers: int
     apply_ip_filter: int
     auto_managed: int
     default_dont_download: int
@@ -4113,6 +4120,7 @@ class torrent_flags(metaclass=_BoostBaseClass):
     disable_lsd: int
     disable_pex: int
     duplicate_is_error: int
+    i2p_torrent: int
     no_verify_files: int
     override_trackers: int
     override_web_seeds: int

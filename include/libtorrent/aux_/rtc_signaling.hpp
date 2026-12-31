@@ -76,14 +76,12 @@ struct TORRENT_EXTRA_EXPORT rtc_signaling final : std::enable_shared_from_this<r
 	using offers_handler = std::function<void(error_code const&, std::vector<rtc_offer> const&)>;
 	using rtc_stream_handler = std::function<void(rtc_stream_init)>;
 
-	explicit rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler handler);
+	rtc_signaling(io_context& ioc, std::weak_ptr<torrent> t, rtc_stream_handler handler);
 	~rtc_signaling();
 	rtc_signaling& operator=(rtc_signaling const&) = delete;
 	rtc_signaling(rtc_signaling const&) = delete;
 	rtc_signaling& operator=(rtc_signaling&&) noexcept = delete;
 	rtc_signaling(rtc_signaling&&) noexcept = delete;
-
-	alert_manager& alerts() const;
 
 	void close();
 	void generate_offers(int count, offers_handler handler);
@@ -98,6 +96,20 @@ struct TORRENT_EXTRA_EXPORT rtc_signaling final : std::enable_shared_from_this<r
 private:
 	using description_handler = std::function<void(error_code const&, std::string const& description)>;
 
+	struct offer_batch
+	{
+		offer_batch(int count, offers_handler handler);
+
+		void add(error_code const& ec, rtc_offer offer);
+		void abort();
+		bool is_complete() const;
+
+	private:
+		int m_count;
+		offers_handler m_handler;
+		std::vector<rtc_offer> m_offers;
+	};
+
 	struct connection
 	{
 		explicit connection(io_context& ioc) : timer(ioc) {}
@@ -107,38 +119,30 @@ private:
 		std::optional<peer_id> pid;
 		bool incoming = false;
 
+		// set on an outgoing connection until its local offer has been
+		// reported to the batch
+		std::shared_ptr<offer_batch> batch;
+
 		deadline_timer timer;
 	};
 
 	rtc_offer_id generate_offer_id() const;
 
-	connection& create_connection(rtc_offer_id const& offer_id, description_handler handler);
+	connection& create_connection(
+		torrent const& t, rtc_offer_id const& offer_id, description_handler handler);
 	void on_generated_offer(error_code const& ec, rtc_offer offer);
 	void on_generated_answer(error_code const& ec, rtc_answer answer, rtc_offer offer);
 	void on_data_channel(error_code const& ec, rtc_offer_id offer_id, std::shared_ptr<rtc::DataChannel> dc);
 
 	io_context& m_io_context;
-	torrent* m_torrent;
+	// signaling outlives the torrent while connection timers and
+	// libdatachannel callbacks are pending
+	std::weak_ptr<torrent> m_torrent;
 	rtc_stream_handler m_rtc_stream_handler;
 
 	std::unordered_map<rtc_offer_id, connection, boost::hash<rtc_offer_id>> m_connections;
 	int m_num_incoming_connections = 0;
 	std::queue<rtc_offer_id> m_queue;
-
-	struct offer_batch
-	{
-		offer_batch(int count, offers_handler handler);
-
-		void add(error_code const& ec, rtc_offer offer);
-		bool is_complete() const;
-
-	private:
-		int m_count;
-		offers_handler m_handler;
-		std::vector<rtc_offer> m_offers;
-	};
-
-	std::queue<offer_batch> m_offer_batches;
 };
 
 }

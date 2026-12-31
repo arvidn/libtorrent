@@ -26,10 +26,12 @@ see LICENSE file.
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/load_torrent.hpp"
 #include "libtorrent/aux_/ip_helpers.hpp" // for is_v4
+#include "libtorrent/aux_/escape_string.hpp"
 #include "libtorrent/aux_/string_util.hpp" // for string_ends_with
 #include "libtorrent/flags.hpp"
 
 #include <boost/optional.hpp>
+#include <algorithm>
 #include <iostream>
 
 using namespace lt;
@@ -1073,6 +1075,64 @@ TORRENT_TEST(paused_session_in_flight_announce)
 	sim.run();
 }
 
+// an HTTP tracker that accepts the connection but never responds must time
+// out after tracker_completion_timeout
+TORRENT_TEST(http_tracker_completion_timeout)
+{
+	using namespace std::chrono_literals;
+
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+
+	sim::asio::io_context tracker_ios(sim, make_address_v4("123.0.0.2"));
+	sim::http_server http(tracker_ios, 8080);
+	http.register_stall_handler("/announce");
+
+	lt::session_proxy zombie;
+
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	lt::settings_pack sett = settings();
+	sett.set_str(settings_pack::listen_interfaces, "123.0.0.3:6881");
+	auto ses = std::make_unique<lt::session>(sett, ios);
+
+	lt::time_point const start = lt::clock_type::now();
+	lt::time_point timed_out_at{};
+	ses->set_alert_notify([&] {
+		post(ses->get_context(), [&] {
+			std::vector<lt::alert*> alerts;
+			ses->pop_alerts(&alerts);
+			for (lt::alert* a : alerts)
+			{
+				auto const* te = alert_cast<tracker_error_alert>(a);
+				if (te && te->error == error_code(errors::timed_out)
+					&& timed_out_at == lt::time_point{})
+					timed_out_at = lt::clock_type::now();
+			}
+		});
+	});
+
+	lt::add_torrent_params p;
+	p.name = "test-torrent";
+	p.save_path = ".";
+	p.info_hashes.v1.assign("abababababababababab");
+	p.trackers.push_back("http://123.0.0.2:8080/announce");
+	p.flags &= ~lt::torrent_flags::auto_managed;
+	p.flags &= ~lt::torrent_flags::paused;
+	ses->async_add_torrent(p);
+
+	sim::timer t(sim, 20s, [&](boost::system::error_code const&) {
+		TEST_CHECK(timed_out_at != lt::time_point{});
+		auto const elapsed = timed_out_at - start;
+		std::printf("timed out after %d ms\n", int(lt::total_milliseconds(elapsed)));
+		TEST_CHECK(elapsed >= 10s);
+		TEST_CHECK(elapsed < 12s);
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+}
+
 TORRENT_TEST(test_warning)
 {
 	announce_entry_test(
@@ -1210,6 +1270,32 @@ TORRENT_TEST(test_interval)
 		});
 }
 
+// the intervals from the tracker are added to the current time. Very large
+// ones used to be accepted as-is, and overflow once the clock is past 0
+TORRENT_TEST(test_large_interval)
+{
+	announce_entry_test(
+		[](std::string, std::string, std::map<std::string, std::string>&) {
+			char response[500];
+			int const size = std::snprintf(response,
+				sizeof(response),
+				"d8:intervali2147483647e12:min intervali2147483647e5:peers0:e");
+			return sim::send_response(200, "OK", size) + response;
+		},
+		[](announce_entry const& ae) {
+			time_point32 const now = time_point_cast<seconds32>(lt::clock_type::now());
+			for (auto const& aep : ae.endpoints)
+			{
+				auto const& ih = aep.info_hashes[protocol_version::V1];
+				TEST_EQUAL(ih.fails, 0);
+				TEST_CHECK(ih.next_announce > now);
+				TEST_CHECK(ih.next_announce <= now + lt::hours(24 * 7));
+				TEST_CHECK(ih.min_announce > now);
+				TEST_CHECK(ih.min_announce <= now + lt::hours(24 * 7));
+			}
+		});
+}
+
 TORRENT_TEST(test_invalid_bencoding)
 {
 	announce_entry_test(
@@ -1245,12 +1331,12 @@ TORRENT_TEST(try_next)
 		[](lt::add_torrent_params& p, lt::session&)
 		{
 		// TODO: 3 use tracker_tiers here to put the trackers in different tiers
-			p.trackers.push_back("udp://failing-tracker.com/announce");
-			p.trackers.push_back("http://failing-tracker.com/announce");
+		p.trackers.push_back("udp://failing-tracker.com:6969/announce");
+		p.trackers.push_back("http://failing-tracker.com/announce");
 
-			// this is the working tracker
-			p.trackers.push_back("http://tracker.com:8080/announce");
-			return 60;
+		// this is the working tracker
+		p.trackers.push_back("http://tracker.com:8080/announce");
+		return 60;
 		},
 		[&](std::string method, std::string req
 			, std::map<std::string, std::string>&)
@@ -1294,7 +1380,7 @@ TORRENT_TEST(try_next)
 					}
 					TEST_EQUAL(tr[i].verified, false);
 				}
-				else if (tr[i].url == "udp://failing-tracker.com/announce")
+				else if (tr[i].url == "udp://failing-tracker.com:6969/announce")
 				{
 					TEST_EQUAL(tr[i].verified, false);
 					for (auto const& aep : tr[i].endpoints)
@@ -1830,6 +1916,56 @@ TORRENT_TEST(ssrf_IPv6)
 	TEST_CHECK(test_ssrf("/unusual-announce-path", false, "http://[::1]:8080/unusual-announce-path"));
 }
 
+// returns true if the announce to tracker_url was rejected by the SSRF
+// mitigation on any of the session's listen sockets
+bool ssrf_tracker_blocked(bool const feature_on, char const* tracker_url)
+{
+	bool blocked = false;
+	tracker_test(
+		[&](lt::add_torrent_params& p, lt::session& ses) {
+			settings_pack pack;
+			pack.set_bool(settings_pack::ssrf_mitigation, feature_on);
+			ses.apply_settings(pack);
+			p.trackers.emplace_back(tracker_url);
+			return 60;
+		},
+		[&](std::string method, std::string req, std::map<std::string, std::string>& headers) {
+			return sim::send_response(200, "OK", 11) + "d5:peers0:e";
+		},
+		[&](torrent_handle h) {
+			std::vector<announce_entry> const tr = h.trackers();
+			TEST_EQUAL(tr.size(), 1);
+			for (auto const& ae : tr)
+			{
+				for (auto const& aep : ae.endpoints)
+				{
+					if (aep.info_hashes[protocol_version::V1].last_error == errors::ssrf_mitigation)
+						blocked = true;
+				}
+			}
+		},
+		[](torrent_handle h) {},
+		"/short");
+	return blocked;
+}
+
+TORRENT_TEST(ssrf_unspecified_address)
+{
+	// connecting to the unspecified address reaches the local host on Linux
+	// and some other systems, so it must be subject to the same restrictions
+	// as loopback
+	TEST_CHECK(ssrf_tracker_blocked(true, "http://0.0.0.0:8080/short"));
+	TEST_CHECK(ssrf_tracker_blocked(true, "http://[::]:8080/short"));
+	TEST_CHECK(ssrf_tracker_blocked(true, "http://[::ffff:0.0.0.0]:8080/short"));
+	TEST_CHECK(ssrf_tracker_blocked(true, "http://[::ffff:127.0.0.1]:8080/short"));
+
+	TEST_CHECK(!ssrf_tracker_blocked(false, "http://0.0.0.0:8080/short"));
+	TEST_CHECK(!ssrf_tracker_blocked(false, "http://[::]:8080/short"));
+
+	// a standard announce path is still allowed
+	TEST_CHECK(!ssrf_tracker_blocked(true, "http://0.0.0.0:8080/announce"));
+}
+
 TORRENT_TEST(ssrf_query_string)
 {
 	// tracker URLs that come pre-baked with query string arguments will be
@@ -1907,6 +2043,163 @@ TORRENT_TEST(tracker_idna_redirect)
 	TEST_EQUAL(test_idna("http://redirector.com:8080/announce", "http://xn--tracker-.com:8080/announce", false), false);
 }
 
+namespace {
+
+struct listen_switch
+{
+	lt::seconds when{0};
+	std::string interfaces;
+};
+
+// a dead tier 0 tracker, a working tier 1 tracker and a tier 2 tracker that
+// was announced to on a listen socket that has since been replaced. Once the
+// tier 2 tracker's stale endpoint is due, the tracker timer must not keep
+// firing immediately without announcing anything. Returns the number of
+// announces each tracker received before each switch and at the end.
+std::vector<std::array<int, 3>> test_tracker_timer_stale_endpoint(
+	std::vector<listen_switch> const& switches)
+{
+	using namespace libtorrent;
+
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context ios0{sim, {addr("50.0.0.1"), addr("50.0.0.2")}};
+
+	sim::asio::io_context tracker1(sim, addr("3.0.0.1"));
+	sim::asio::io_context tracker2(sim, addr("3.0.0.2"));
+	sim::asio::io_context tracker3(sim, addr("3.0.0.3"));
+	sim::http_server http1(tracker1, 8080);
+	sim::http_server http2(tracker2, 8080);
+	sim::http_server http3(tracker3, 8080);
+
+	std::array<int, 3> received_announce{};
+	bool tier1_working = false;
+
+	auto const respond = [&](int const idx, bool const ok) {
+		++received_announce[std::size_t(idx)];
+		if (!ok)
+			return sim::send_response(404, "Not Found", 0);
+		std::string const ret = "d8:intervali1800e5:peers0:e";
+		return sim::send_response(200, "OK", static_cast<int>(ret.size())) + ret;
+	};
+
+	http1.register_handler(
+		"/announce", [&](std::string, std::string, std::map<std::string, std::string>&) {
+			return respond(0, false);
+		});
+	http2.register_handler(
+		"/announce", [&](std::string, std::string, std::map<std::string, std::string>&) {
+			return respond(1, tier1_working);
+		});
+	http3.register_handler(
+		"/announce", [&](std::string, std::string, std::map<std::string, std::string>&) {
+			return respond(2, true);
+		});
+
+	settings_pack pack = settings();
+	pack.set_int(settings_pack::alert_mask,
+		alert_category::error | alert_category::status | alert_category::torrent_log);
+	pack.set_str(settings_pack::listen_interfaces, "50.0.0.1:6881");
+
+	lt::session_proxy zombie;
+	auto ses = std::make_shared<lt::session>(pack, ios0);
+
+	int immediate_timer = 0;
+	bool spinning = false;
+	print_alerts(*ses, [&](lt::session& s, lt::alert const* a) {
+		auto const* la = alert_cast<torrent_log_alert>(a);
+		if (la == nullptr)
+			return;
+		if (string_view(la->log_message()).substr(0, 40)
+			!= "*** update tracker timer: before_now: 1 "_sv)
+			return;
+		if (++immediate_timer < 1000 || spinning)
+			return;
+		spinning = true;
+		// break the loop, otherwise simulation time never advances
+		s.pause();
+	});
+
+	lt::add_torrent_params params = ::create_torrent(1);
+	params.flags &= ~lt::torrent_flags::auto_managed;
+	params.flags &= ~lt::torrent_flags::paused;
+	params.trackers.push_back("http://3.0.0.1:8080/announce");
+	params.tracker_tiers.push_back(0);
+	params.trackers.push_back("http://3.0.0.2:8080/announce");
+	params.tracker_tiers.push_back(1);
+	params.trackers.push_back("http://3.0.0.3:8080/announce");
+	params.tracker_tiers.push_back(2);
+	params.save_path = save_path(0);
+	ses->async_add_torrent(params);
+
+	std::vector<std::array<int, 3>> ret;
+
+	// by now, the tier 2 tracker has been announced to, since tier 0 and 1
+	// both failed. The torrent is hybrid, so every announce is sent twice,
+	// once for v1 and once for v2
+	sim::timer t1(sim, lt::seconds(5), [&](boost::system::error_code const&) {
+		TEST_EQUAL(received_announce[2], 2);
+		tier1_working = true;
+	});
+
+	// once the tier 1 tracker is working, announces no longer reach the tier
+	// 2 tracker. Its endpoint on the replaced listen socket must not be
+	// scheduled
+	std::vector<std::unique_ptr<sim::timer>> switch_timers;
+	for (auto const& sw : switches)
+	{
+		switch_timers.push_back(
+			std::make_unique<sim::timer>(sim, sw.when, [&](boost::system::error_code const&) {
+				ret.push_back(received_announce);
+				settings_pack p;
+				p.set_str(settings_pack::listen_interfaces, sw.interfaces);
+				ses->apply_settings(std::move(p));
+			}));
+	}
+
+	// the tier 2 tracker's 1800 seconds interval has expired
+	sim::timer t3(sim, lt::minutes(40), [&](boost::system::error_code const&) {
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+
+	ret.push_back(received_announce);
+	TEST_CHECK(!spinning);
+	return ret;
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(tracker_timer_stale_endpoint)
+{
+	auto const r = test_tracker_timer_stale_endpoint({{lt::minutes(5), "50.0.0.2:6881"}});
+
+	// the tier 1 tracker must have taken over before the listen socket switch
+	TEST_CHECK(r[0][1] > 2);
+	TEST_EQUAL(r[0][2], 2);
+	// and after it, on the new listen socket
+	TEST_CHECK(r[1][1] > r[0][1]);
+	TEST_EQUAL(r[1][2], 2);
+}
+
+// switching to an address the node doesn't have leaves no listen socket at
+// all. Once a listen socket can be opened again, the trackers must be
+// announced to on it, even though nothing announces the change to torrents.
+TORRENT_TEST(tracker_timer_stale_endpoint_no_sockets)
+{
+	auto const r = test_tracker_timer_stale_endpoint(
+		{{lt::minutes(5), "50.0.0.3:6881"}, {lt::minutes(35), "50.0.0.2:6881"}});
+
+	TEST_CHECK(r[0][1] > 2);
+	TEST_EQUAL(r[0][2], 2);
+	// nothing can be announced without a listen socket
+	TEST_CHECK(r[1] == r[0]);
+	TEST_CHECK(r[2][1] > r[1][1]);
+	TEST_EQUAL(r[2][2], 2);
+}
+
 // This test sets up two peers, one seed an one downloader. The downloader has
 // two trackers, both in tier 0. The behavior we expect is that it picks one of
 // the trackers at random and announces to it. Since both trackers are working,
@@ -1916,6 +2209,11 @@ struct tracker_ent
 {
 	std::string url;
 	int tier;
+	// when any tracker has this set, the full list is set with
+	// replace_trackers() once the torrent exists, rather than through
+	// add_torrent_params::trackers. This keeps the order, which
+	// add_tracker() wouldn't
+	bool add_later = false;
 };
 
 void test_tracker_tiers(lt::settings_pack pack,
@@ -2010,7 +2308,20 @@ void test_tracker_tiers(lt::settings_pack pack,
 	pack.set_str(settings_pack::listen_interfaces, "0.0.0.0:6881,[::]:6881");
 	auto ses = std::make_shared<lt::session>(pack, ios0);
 
-	print_alerts(*ses);
+	bool const add_later = std::any_of(
+		trackers.begin(), trackers.end(), [](tracker_ent const& t) { return t.add_later; });
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		auto const* at = alert_cast<add_torrent_alert>(a);
+		if (at == nullptr || !add_later)
+			return;
+		std::vector<lt::announce_entry> list;
+		for (auto const& t : trackers)
+		{
+			list.emplace_back("http://" + t.url + ":8080/announce");
+			list.back().tier = std::uint8_t(t.tier);
+		}
+		at->handle.replace_trackers(list);
+	});
 
 	lt::add_torrent_params params = ::create_torrent(1);
 	params.flags &= ~lt::torrent_flags::auto_managed;
@@ -2019,6 +2330,8 @@ void test_tracker_tiers(lt::settings_pack pack,
 
 	for (auto const& t : trackers)
 	{
+		if (add_later)
+			break;
 		params.trackers.push_back("http://" + t.url + ":8080/announce");
 		params.tracker_tiers.push_back(t.tier);
 	}
@@ -2423,6 +2736,95 @@ TORRENT_TEST(tracker_tiers_reannounce_fallback_tier)
 		}));
 }
 
+// with announce_to_all_trackers, the tier 0 tracker only works for v1, so v2
+// falls back to the tier 1 tracker. The tier 1 tracker's v2 interval must
+// drive the tracker timer, even though v1 stops at tier 0
+TORRENT_TEST(tracker_timer_v2_fallback_tier)
+{
+	using namespace std::chrono_literals;
+
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context ios0{sim, addr("50.0.0.1")};
+
+	sim::asio::io_context tracker1(sim, addr("3.0.0.1"));
+	sim::asio::io_context tracker2(sim, addr("3.0.0.2"));
+	sim::http_server http1(tracker1, 8080);
+	sim::http_server http2(tracker2, 8080);
+
+	lt::add_torrent_params params = ::create_torrent(1);
+	params.flags &= ~lt::torrent_flags::auto_managed;
+	params.flags |= lt::torrent_flags::paused;
+	params.save_path = save_path(0);
+	params.trackers.clear();
+	params.tracker_tiers.clear();
+
+	std::string const v1_query =
+		"info_hash=" + lt::escape_string(lt::string_view(params.ti->info_hashes().v1.data(), 20));
+
+	std::array<int, 2> v1_announces{};
+	std::array<int, 2> v2_announces{};
+
+	auto const respond =
+		[&](std::size_t const idx, std::string const& req, bool const v2_ok, int const interval) {
+			bool const v1 = req.find(v1_query) != std::string::npos;
+			++(v1 ? v1_announces : v2_announces)[idx];
+			if (!v1 && !v2_ok)
+				return sim::send_response(404, "Not Found", 0);
+			std::string const ret = "d8:intervali" + std::to_string(interval) + "e5:peers0:e";
+			return sim::send_response(200, "OK", static_cast<int>(ret.size())) + ret;
+		};
+
+	http1.register_handler(
+		"/announce", [&](std::string, std::string req, std::map<std::string, std::string>&) {
+			return respond(0, req, false, 1800);
+		});
+	http2.register_handler(
+		"/announce", [&](std::string, std::string req, std::map<std::string, std::string>&) {
+			return respond(1, req, true, 60);
+		});
+
+	settings_pack pack = settings();
+	pack.set_bool(settings_pack::announce_to_all_tiers, false);
+	pack.set_bool(settings_pack::announce_to_all_trackers, true);
+	pack.set_int(settings_pack::min_announce_interval, 60);
+	pack.set_str(settings_pack::listen_interfaces, "50.0.0.1:6881");
+
+	lt::session_proxy zombie;
+	auto ses = std::make_shared<lt::session>(pack, ios0);
+
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		auto const* at = alert_cast<add_torrent_alert>(a);
+		if (at == nullptr)
+			return;
+		// a fail limit of 1 stops the tier 0 tracker's v2 retries from
+		// driving the timer
+		announce_entry tier0("http://3.0.0.1:8080/announce");
+		tier0.tier = 0;
+		tier0.fail_limit = 1;
+		announce_entry tier1("http://3.0.0.2:8080/announce");
+		tier1.tier = 1;
+		at->handle.replace_trackers({tier0, tier1});
+		at->handle.resume();
+	});
+
+	ses->async_add_torrent(params);
+
+	sim::timer t(sim, 10min, [&](boost::system::error_code const&) {
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+
+	// only the tier 1 tracker's v2 interval is due within the test. The
+	// tier 0 tracker's second v1 announce is event=stopped
+	TEST_EQUAL(v1_announces[0], 2);
+	TEST_EQUAL(v2_announces[0], 1);
+	TEST_EQUAL(v1_announces[1], 0);
+	TEST_CHECK(v2_announces[1] >= 8);
+}
+
 // TODO: test external IP
 // TODO: test with different queuing settings
 // TODO: test when a torrent transitions from downloading to finished and
@@ -2529,16 +2931,27 @@ i2p_tracker_case const i2p_tracker_cases[] = {
 		false,
 		{0, 0, 0, 0, 0, 0, 0}},
 
-	// non-i2p torrent (no flag) that happens to list an i2p tracker URL.
-	// is_i2p() is false so the policy doesn't apply; regular trackers are
-	// announced normally and the i2p one just fails DNS.
+	// non-i2p torrent (no flag) that gets an i2p tracker URL after it's
+	// added. is_i2p() is false so the policy doesn't apply; regular trackers
+	// are announced normally and the i2p one fails with no_i2p_router.
 	{"non_i2p_torrent_with_i2p_url",
 		false,
 		false,
 		false,
 		false,
-		{{"tracker.i2p", 0}, {"3.0.0.1", 0}, {"3.0.0.2", 0}},
+		{{"tracker.i2p", 0, true}, {"3.0.0.1", 0}, {"3.0.0.2", 0}},
 		true,
+		{0, 0, 0, 0, 0, 0, 0}},
+
+	// no i2p_torrent flag, but an i2p tracker URL makes it an i2p torrent,
+	// so the regular trackers must not be contacted
+	{"i2p_url_implies_i2p_torrent",
+		false,
+		false,
+		false,
+		false,
+		{{"tracker.i2p", 0}, {"3.0.0.1", 0}, {"3.0.0.2", 0}},
+		false,
 		{0, 0, 0, 0, 0, 0, 0}},
 
 	// only i2p trackers: the all-i2p case must also not spin or contact a
@@ -2742,6 +3155,7 @@ using peer_hostname_flags_t = flags::bitfield_flag<std::uint32_t, struct peer_ho
 constexpr peer_hostname_flags_t proxy_hostnames = 0_bit;
 constexpr peer_hostname_flags_t no_proxy_configured = 1_bit;
 constexpr peer_hostname_flags_t configure_proxy = 2_bit;
+constexpr peer_hostname_flags_t configure_sam = 3_bit;
 
 // a non-compact tracker peer list can carry a hostname (rather than a raw
 // IP) in the "ip" field. Regular bittorrent peer connections have no
@@ -2792,6 +3206,13 @@ void test_peer_hostname_resolve(peer_hostname_flags_t const flags)
 		pack.set_str(settings_pack::proxy_hostname, "60.0.0.1");
 		pack.set_int(settings_pack::proxy_port, 4444);
 	}
+#if TORRENT_USE_I2P
+	if (flags & configure_sam)
+	{
+		pack.set_str(settings_pack::i2p_hostname, "60.0.0.2");
+		pack.set_int(settings_pack::i2p_port, 7656);
+	}
+#endif
 
 	auto ses = std::make_shared<lt::session>(pack, ios);
 
@@ -2832,3 +3253,12 @@ TORRENT_TEST(peer_hostname_resolved_with_default_settings)
 {
 	test_peer_hostname_resolve(no_proxy_configured);
 }
+
+#if TORRENT_USE_I2P
+// a configured SAM bridge must not make peers from a regular tracker be
+// treated as i2p destinations
+TORRENT_TEST(peer_hostname_resolved_with_sam_configured)
+{
+	test_peer_hostname_resolve(no_proxy_configured | configure_sam);
+}
+#endif

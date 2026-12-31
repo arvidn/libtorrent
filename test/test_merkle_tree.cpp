@@ -90,6 +90,27 @@ bitfield set_range(bitfield bits, int start, int count)
 	}
 	return bits;
 }
+
+bool mask_has_leafs(bitfield const& mask)
+{
+	int const first_leaf = merkle_first_leaf(num_leafs);
+	for (int i = first_leaf; i < mask.size(); ++i)
+		if (mask.get_bit(i))
+			return true;
+	return false;
+}
+
+void set_all_blocks(aux::merkle_tree& t)
+{
+	int const first_leaf = merkle_first_leaf(num_leafs);
+	for (int i = 0; i < num_blocks; ++i)
+	{
+		auto const r = std::get<0>(t.set_block(i, f[first_leaf + i]));
+		TEST_CHECK(r == aux::merkle_tree::set_block_result::ok
+			|| r == aux::merkle_tree::set_block_result::unknown);
+	}
+	TEST_CHECK(t.is_complete());
+}
 }
 
 TORRENT_TEST(load_tree)
@@ -206,6 +227,22 @@ TORRENT_TEST(load_sparse_tree)
 }
 
 namespace {
+
+// the hash of node idx if it only covers padding, otherwise zeros
+sha256_hash padding_hash(int idx, int const block_count)
+{
+	int const first_leaf = merkle_first_leaf(merkle_num_leafs(block_count));
+	int width = 1;
+	while (idx < first_leaf)
+	{
+		idx = merkle_get_first_child(idx);
+		width *= 2;
+	}
+	if (idx - first_leaf < block_count)
+		return {};
+	return merkle_pad(width, 1);
+}
+
 void test_roundtrip(aux::merkle_tree const& t
 	, int const block_count
 	, int const blocks_per_piece)
@@ -215,9 +252,24 @@ void test_roundtrip(aux::merkle_tree const& t
 	aux::merkle_tree t2(block_count, blocks_per_piece, f[0].data());
 	t2.load_sparse_tree(tree, mask, empty_verified);
 
-	TEST_CHECK(t.build_vector() == t2.build_vector());
-	for (int i = 0; i < int(t.size()); ++i)
+	// nothing below the piece layer is saved
+	int const num_pieces = (block_count + blocks_per_piece - 1) / blocks_per_piece;
+	int const end = merkle_get_first_child(merkle_first_leaf(merkle_num_leafs(num_pieces)));
+	TEST_EQUAL(mask.size(), end);
+	for (int i = end; i < int(t.size()); ++i)
+		TEST_CHECK(!t2.has_node(i));
+
+	for (int i = 0; i < end; ++i)
 	{
+		// loading restores padding that may be missing from the original
+		if (!t.has_node(i) && t2.has_node(i))
+		{
+			sha256_hash const pad = padding_hash(i, block_count);
+			TEST_CHECK(!pad.is_all_zeros());
+			TEST_EQUAL(t2[i], pad);
+			continue;
+		}
+
 		TEST_EQUAL(t[i], t2[i]);
 		TEST_EQUAL(t.has_node(i), t2.has_node(i));
 
@@ -230,6 +282,87 @@ void test_roundtrip(aux::merkle_tree const& t
 		TEST_CHECK(t2.compare_node(i, t[i]));
 	}
 }
+}
+
+TORRENT_TEST(load_sparse_tree_restores_piece_layer_padding)
+{
+	int const blocks_per_piece = 4;
+	int const num_pieces = (num_blocks + blocks_per_piece - 1) / blocks_per_piece;
+	int const piece_layer_size = merkle_num_leafs(num_pieces);
+	int const first_piece = merkle_first_leaf(piece_layer_size);
+	int const end_piece_layer = merkle_get_first_child(first_piece);
+
+	// with a piece missing, this can't be loaded as a piece layer
+	int const missing_piece = first_piece + 3;
+	bitfield mask(end_piece_layer, false);
+	std::vector<sha256_hash> sparse;
+	for (int i = 0; i < end_piece_layer; ++i)
+	{
+		if (!padding_hash(i, num_blocks).is_all_zeros() || i == missing_piece)
+			continue;
+		mask.set_bit(i);
+		sparse.push_back(f[i]);
+	}
+
+	aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+	t.load_sparse_tree(sparse, mask, empty_verified);
+
+	for (int i = 0; i < end_piece_layer; ++i)
+	{
+		// a hash can't be validated without its sibling
+		if (i == missing_piece || i == merkle_get_sibling(missing_piece))
+		{
+			TEST_CHECK(!t.has_node(i));
+			continue;
+		}
+		TEST_CHECK(t.has_node(i));
+		TEST_CHECK(t.compare_node(i, f[i]));
+	}
+
+	// the second half of the piece layer is mostly padding
+	auto const hashes = t.get_hashes(2, piece_layer_size / 2, piece_layer_size / 2, 0);
+	TEST_EQUAL(int(hashes.size()), piece_layer_size / 2);
+	for (int i = 0; i < int(hashes.size()); ++i)
+		TEST_CHECK(hashes[std::size_t(i)] == f[first_piece + piece_layer_size / 2 + i]);
+}
+
+// the torrent loads the piece layer from the .torrent file before loading the
+// merkle tree from resume data. An incomplete piece layer in the resume data
+// must not lose any of it
+TORRENT_TEST(load_sparse_tree_onto_piece_layer)
+{
+	int const blocks_per_piece = 4;
+	int const num_pieces = (num_blocks + blocks_per_piece - 1) / blocks_per_piece;
+	int const piece_layer_size = merkle_num_leafs(num_pieces);
+	int const first_piece = merkle_first_leaf(piece_layer_size);
+	int const end_piece_layer = merkle_get_first_child(first_piece);
+
+	int const missing_piece = first_piece + 3;
+	bitfield mask(end_piece_layer, false);
+	std::vector<sha256_hash> sparse;
+	for (int i = 0; i < end_piece_layer; ++i)
+	{
+		if (!padding_hash(i, num_blocks).is_all_zeros() || i == missing_piece)
+			continue;
+		mask.set_bit(i);
+		sparse.push_back(f[i]);
+	}
+
+	aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+	TEST_CHECK(t.load_piece_layer(
+		span<char const>(f[first_piece].data(), sha256_hash::size() * num_pieces)));
+	t.load_sparse_tree(sparse, mask, empty_verified);
+
+	for (int i = 0; i < end_piece_layer; ++i)
+	{
+		TEST_CHECK(t.has_node(i));
+		TEST_CHECK(t.compare_node(i, f[i]));
+	}
+
+	auto const piece_layer = t.get_piece_layer();
+	TEST_EQUAL(int(piece_layer.size()), num_pieces);
+	for (int i = 0; i < num_pieces; ++i)
+		TEST_CHECK(piece_layer[i] == f[first_piece + i]);
 }
 
 TORRENT_TEST(roundtrip_empty_tree)
@@ -332,11 +465,132 @@ TORRENT_TEST(sparse_merkle_tree_block_layer)
 		TEST_CHECK(t[i] == f[i]);
 }
 
+TORRENT_TEST(build_sparse_vector_drops_leafs)
+{
+	int const blocks_per_piece = 4;
+	int const num_pieces = (num_blocks + blocks_per_piece - 1) / blocks_per_piece;
+	int const piece_layer_start = merkle_first_leaf(merkle_num_leafs(num_pieces));
+	int const end_piece_layer = merkle_get_first_child(piece_layer_start);
+	int const first_leaf = merkle_first_leaf(num_leafs);
+
+	// the piece layer is padded, and the padding must not be saved
+	TEST_CHECK(num_pieces != merkle_num_leafs(num_pieces));
+	bitfield const piece_layer_mask =
+		set_range(none_set(end_piece_layer), piece_layer_start, num_pieces);
+	auto const piece_hashes = range(f, piece_layer_start, num_pieces);
+
+	aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+	TEST_CHECK(t.load_piece_layer(
+		span<char const>(f[piece_layer_start].data(), sha256_hash::size() * num_pieces)));
+
+	// full_tree mode, with the first piece verified and a block of the second
+	// piece not yet verified
+	for (int i = 0; i < blocks_per_piece + 1; ++i)
+		t.set_block(i, f[first_leaf + i]);
+	TEST_CHECK(t.verified_leafs().get_bit(0));
+	{
+		auto const [sparse, mask] = t.build_sparse_vector();
+		TEST_CHECK(mask == piece_layer_mask);
+		TEST_CHECK(
+			std::equal(sparse.begin(), sparse.end(), piece_hashes.begin(), piece_hashes.end()));
+		aux::merkle_tree t2(num_blocks, blocks_per_piece, f[0].data());
+		t2.load_sparse_tree(sparse, mask, t.verified_leafs());
+		// loaded as a piece layer, without verified bits
+		TEST_CHECK(t2.verified_leafs().empty());
+		TEST_CHECK(t2.get_piece_layer() == t.get_piece_layer());
+		set_all_blocks(t2);
+	}
+
+	// block_layer mode
+	set_all_blocks(t);
+	{
+		auto const [sparse, mask] = t.build_sparse_vector();
+		TEST_CHECK(mask == piece_layer_mask);
+		TEST_CHECK(
+			std::equal(sparse.begin(), sparse.end(), piece_hashes.begin(), piece_hashes.end()));
+		aux::merkle_tree t2(num_blocks, blocks_per_piece, f[0].data());
+		t2.load_sparse_tree(sparse, mask, t.verified_leafs());
+		TEST_CHECK(t2.get_piece_layer() == t.get_piece_layer());
+		set_all_blocks(t2);
+	}
+}
+
+TORRENT_TEST(build_sparse_vector_full_tree_incomplete_piece_layer)
+{
+	int const blocks_per_piece = 4;
+	int const num_pieces = (num_blocks + blocks_per_piece - 1) / blocks_per_piece;
+	int const piece_layer_start = merkle_first_leaf(merkle_num_leafs(num_pieces));
+	int const end_piece_layer = merkle_get_first_child(piece_layer_start);
+
+	// the tree down to the piece layer, without the first two piece hashes.
+	// Their parent is known, so the rest of the layer still verifies
+	auto pf = f;
+	std::fill(pf.begin() + piece_layer_start, pf.begin() + piece_layer_start + 2, sha256_hash{});
+	std::fill(pf.begin() + end_piece_layer, pf.end(), sha256_hash{});
+
+	aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+	t.load_tree(pf, empty_verified);
+
+	// the padding and the interior nodes are needed to load a partial piece
+	// layer
+	auto const [sparse, mask] = t.build_sparse_vector();
+	bitfield expected_mask = all_set(end_piece_layer);
+	expected_mask.clear_bit(piece_layer_start);
+	expected_mask.clear_bit(piece_layer_start + 1);
+	TEST_CHECK(mask == expected_mask);
+	TEST_EQUAL(int(sparse.size()), expected_mask.count());
+
+	aux::merkle_tree t2(num_blocks, blocks_per_piece, f[0].data());
+	t2.load_sparse_tree(sparse, mask, t.verified_leafs());
+	TEST_CHECK(t2.get_piece_layer() == t.get_piece_layer());
+}
+
+TORRENT_TEST(build_sparse_vector_single_piece_file)
+{
+	// a file smaller than one piece. Its piece hash is the root
+	int const blocks = 3;
+	auto const small = build_tree(blocks);
+	int const first_leaf = merkle_first_leaf(merkle_num_leafs(blocks));
+	aux::merkle_tree t(blocks, 8, small[0].data());
+	for (int i = 0; i < blocks; ++i)
+		t.set_block(i, small[first_leaf + i]);
+	TEST_CHECK(t.is_complete());
+
+	auto const [sparse, mask] = t.build_sparse_vector();
+	TEST_EQUAL(mask.size(), 1);
+	TEST_EQUAL(int(sparse.size()), 1);
+	TEST_CHECK(sparse[0] == small[0]);
+	TEST_CHECK(mask.get_bit(0));
+	for (int i = 1; i < mask.size(); ++i)
+		TEST_CHECK(!mask.get_bit(i));
+}
+
+TORRENT_TEST(build_sparse_vector_single_block_per_piece_keeps_leafs)
+{
+	aux::merkle_tree t(num_blocks, 1, f[0].data());
+	t.load_tree(f, empty_verified);
+	auto const [sparse, mask] = t.build_sparse_vector();
+	TEST_CHECK(mask_has_leafs(mask));
+	TEST_EQUAL(mask.size(), int(t.size()));
+}
+
+TORRENT_TEST(large_file_sparse_vector_size)
+{
+	// an 8 TiB file with 256 MiB pieces
+	int const blocks = 1 << 29;
+	int const blocks_per_piece = 1 << 14;
+	aux::merkle_tree const t(blocks, blocks_per_piece, f[0].data());
+	auto const [sparse, mask] = t.build_sparse_vector();
+	TEST_CHECK(sparse.empty());
+	TEST_EQUAL(mask.size(), merkle_get_first_child(merkle_first_leaf(blocks / blocks_per_piece)));
+	TEST_CHECK(t.verified_leafs().empty());
+}
+
 TORRENT_TEST(get_piece_layer)
 {
 	// 8 blocks per piece.
 	aux::merkle_tree t(num_blocks, 8, f[0].data());
-	TEST_CHECK(t.verified_leafs() == none_set(num_blocks));
+	TEST_CHECK(t.verified_leafs().empty());
 	t.load_tree(span<sha256_hash const>(f).first(int(t.size())), empty_verified);
 
 	int const num_pieces = (num_blocks + 7) / 8;
@@ -365,7 +619,7 @@ TORRENT_TEST(get_piece_layer_piece_layer_mode)
 	int const piece_layer_start = merkle_first_leaf(piece_layer_size);
 	auto const piece_layer = t.get_piece_layer();
 
-	TEST_CHECK(t.verified_leafs() == none_set(num_blocks));
+	TEST_CHECK(t.verified_leafs().empty());
 
 	TEST_EQUAL(num_pieces, int(piece_layer.size()));
 	for (int i = 0; i < int(piece_layer.size()); ++i)
@@ -745,6 +999,79 @@ TORRENT_TEST(add_hashes_full_tree_existing_valid_blocks_partial_piece)
 	}
 }
 
+// a piece whose block hashes are already verified must not be reported as
+// passed again: neither when a block-layer answer arrives a second time (a
+// second peer answering the same request, or the piece failing again and its
+// block hashes being requested once more), nor when its piece-layer hash
+// arrives again. The data on disk may no longer match the verified leaves.
+TORRENT_TEST(add_hashes_already_verified_piece_not_reported_again)
+{
+	int const blocks_per_piece = 4;
+	for (int piece_index : {0, 64, 5, 30})
+	{
+		aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+		int const first = piece_index * blocks_per_piece;
+		int const count = std::min(blocks_per_piece, num_blocks - first);
+		for (int i = first; i < first + count; ++i)
+		{
+			auto const set_ret = t.set_block(i, f[511 + i]);
+			TEST_CHECK(std::get<0>(set_ret) == aux::merkle_tree::set_block_result::unknown);
+		}
+
+		auto const proof = build_proof(f, 127 + piece_index);
+		for (int round = 0; round < 2; ++round)
+		{
+			auto const result =
+				t.add_hashes(511 + first, pdiff(1), range(f, 511 + first, blocks_per_piece), proof);
+			TEST_CHECK(result);
+			if (!result)
+				return;
+			TEST_EQUAL(result->failed.size(), 0);
+			TEST_EQUAL(result->passed.size(), std::size_t(round == 0 ? 1 : 0));
+			if (round == 0 && !result->passed.empty())
+				TEST_EQUAL(result->passed[0], piece_index_t(piece_index + 1));
+			TEST_CHECK(t.blocks_verified(first, count));
+		}
+
+		// the piece layer, with this piece's hash, arrives as well
+		auto const layer =
+			t.add_hashes(127, pdiff(1), range(f, 127, 128), span<sha256_hash const>());
+		TEST_CHECK(layer);
+		if (!layer)
+			return;
+		TEST_EQUAL(layer->failed.size(), 0);
+		TEST_EQUAL(layer->passed.size(), 0);
+	}
+}
+
+// the piece-layer counterpart: blocks hashed while the piece hash was
+// unknown pass when it arrives, but not when it arrives a second time
+TORRENT_TEST(add_hashes_piece_layer_twice_reports_passed_once)
+{
+	int const blocks_per_piece = 4;
+	for (int piece_index : {0, 64, 5, 30})
+	{
+		aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+		int const first = piece_index * blocks_per_piece;
+		int const count = std::min(blocks_per_piece, num_blocks - first);
+		for (int i = first; i < first + count; ++i)
+			t.set_block(i, f[511 + i]);
+
+		auto const proof = build_proof(f, 127 + piece_index);
+		for (int round = 0; round < 2; ++round)
+		{
+			auto const result =
+				t.add_hashes(127 + piece_index, pdiff(1), range(f, 127 + piece_index, 1), proof);
+			TEST_CHECK(result);
+			if (!result)
+				return;
+			TEST_EQUAL(result->failed.size(), 0);
+			TEST_EQUAL(result->passed.size(), std::size_t(round == 0 ? 1 : 0));
+			TEST_CHECK(t.blocks_verified(first, count));
+		}
+	}
+}
+
 TORRENT_TEST(set_block_full_block_layer)
 {
 	int const blocks_per_piece = 4;
@@ -1007,7 +1334,7 @@ TORRENT_TEST(load_piece_layer_clears_verified_bits)
 	TEST_CHECK(t.load_piece_layer(piece_layer_bytes));
 
 	// in piece_layer mode with bpp > 1, no blocks should report as verified
-	TEST_CHECK(t.verified_leafs() == none_set(num_blocks));
+	TEST_CHECK(t.verified_leafs().empty());
 
 	// after load_piece_layer the tree is back in the piece_layer-only
 	// state, so a single set_block can't yet verify against the sibling.

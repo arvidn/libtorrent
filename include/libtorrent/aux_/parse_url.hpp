@@ -41,6 +41,12 @@ namespace libtorrent::aux {
 	// "downloaded", "left" or "corrupt".
 	TORRENT_EXTRA_EXPORT bool has_tracker_query_string(string_view query_string);
 
+	// returns true if the url contains characters RFC 3986 requires to be
+	// percent-encoded, i.e. control characters and space. URLs are written
+	// verbatim into the HTTP request line we send, so an un-encoded CR or LF
+	// lets the URL inject headers or split the request.
+	TORRENT_EXTRA_EXPORT bool url_has_unencoded_chars(string_view url);
+
 	// returns true if the url is a valid tracker url (http, https, udp, ws, wss)
 	TORRENT_EXTRA_EXPORT bool is_valid_tracker_url(string_view url);
 

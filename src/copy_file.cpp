@@ -182,6 +182,12 @@ void copy_range(HANDLE const in_handle,
 			se.ec.assign(error, system_category());
 			return;
 		}
+		if (num_read == 0)
+		{
+			se.operation = operation_t::file_read;
+			se.ec = errors::file_too_short;
+			return;
+		}
 
 		len -= num_read;
 		error_code write_error;

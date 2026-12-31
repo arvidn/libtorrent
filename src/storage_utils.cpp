@@ -26,12 +26,81 @@ see LICENSE file.
 
 #if TORRENT_HAS_SYMLINK
 #include <unistd.h> // for symlink()
+#include <fcntl.h> // for openat()
+#include <sys/stat.h> // for lstat()
+#include "libtorrent/aux_/file_descriptor.hpp"
+#endif
+
+#ifdef TORRENT_WINDOWS
+#include "libtorrent/aux_/win_file_handle.hpp"
+#else
+#include <cstdlib> // for realpath()
 #endif
 
 #include <set>
 #include <algorithm>
+#include <memory>
 
 namespace libtorrent { namespace aux {
+
+// Inode numbers are not compared since overlayfs and some network
+// filesystems reuse them across distinct directories
+bool same_directory(std::string const& lhs, std::string const& rhs)
+{
+	if (path_equal(lhs, rhs))
+		return true;
+#ifdef TORRENT_WINDOWS
+	// the normalized final path has the case stored on disk, so it's compared
+	// exactly. A directory may be case sensitive
+	auto const canonical = [](std::string const& p) {
+		std::wstring ret;
+		native_path_string const native = convert_to_native_path_string(p);
+#ifdef TORRENT_WINRT
+		CREATEFILE2_EXTENDED_PARAMETERS params{};
+		params.dwSize = sizeof(params);
+		params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
+		win_file_handle const h = ::CreateFile2(native.c_str(),
+			FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			OPEN_EXISTING,
+			&params);
+#else
+		win_file_handle const h = ::CreateFileW(native.c_str(),
+			FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS,
+			nullptr);
+#endif
+		if (h.handle() == INVALID_HANDLE_VALUE)
+			return ret;
+		DWORD const size =
+			::GetFinalPathNameByHandleW(h.handle(), nullptr, 0, FILE_NAME_NORMALIZED);
+		if (size == 0)
+			return ret;
+		ret.resize(size);
+		DWORD const len =
+			::GetFinalPathNameByHandleW(h.handle(), &ret[0], size, FILE_NAME_NORMALIZED);
+		ret.resize(len < size ? len : 0);
+		return ret;
+	};
+	std::wstring const l = canonical(lhs);
+	if (l.empty())
+		return false;
+	return l == canonical(rhs);
+#else
+	auto const canonical = [](std::string const& p) {
+		return std::unique_ptr<char, decltype(&std::free)>(
+			::realpath(p.c_str(), nullptr), &std::free);
+	};
+	auto const l = canonical(lhs);
+	if (!l)
+		return false;
+	auto const r = canonical(rhs);
+	return r && string_view(l.get()) == string_view(r.get());
+#endif
+}
 
 	std::pair<status_t, std::string> move_storage(filenames const& f
 		, std::string save_path
@@ -39,8 +108,18 @@ namespace libtorrent { namespace aux {
 		, std::function<void(std::string const&, error_code&)> const& move_partfile
 		, move_flags_t const flags, storage_error& ec)
 	{
+		TORRENT_ASSERT(flags == move_flags_t::always_replace_files
+			|| flags == move_flags_t::fail_if_exist || flags == move_flags_t::dont_replace
+			|| flags == move_flags_t::reset_save_path
+			|| flags == move_flags_t::reset_save_path_unchecked);
+
 		status_t ret{};
 		std::string const new_save_path = complete(destination_save_path);
+
+		// every file is already in place. Moving them onto themselves would make
+		// fail_if_exist fail and dont_replace request a full check
+		if (flags != move_flags_t::reset_save_path && same_directory(save_path, new_save_path))
+			return {status_t{}, new_save_path};
 
 		// check to see if any of the files exist
 		if (flags == move_flags_t::fail_if_exist)
@@ -133,6 +212,65 @@ namespace libtorrent { namespace aux {
 				continue;
 			}
 
+#if TORRENT_HAS_SYMLINK
+			// rename() keeps a link's relative target text, which resolves
+			// differently if create_directories() followed a symlink in the
+			// destination. create_symlink() validates the directory the link ends
+			// up in. A link the torrent doesn't declare isn't ours to move
+			bool const declared_symlink = bool(f.file_flags(i) & file_storage::flag_symlink);
+			file_status old_stat;
+			error_code stat_ec;
+			stat_file(old_path, &old_stat, stat_ec, dont_follow_links);
+			if (stat_ec == boost::system::errc::no_such_file_or_directory)
+			{
+				skipped_files[i] = true;
+				continue;
+			}
+			bool const actual_symlink = bool(old_stat.mode & file_status::symlink);
+			if (stat_ec)
+			{
+				ec.ec = stat_ec;
+				ec.operation = operation_t::file_stat;
+			}
+			else if (declared_symlink != actual_symlink)
+			{
+				ec.ec = errors::mismatching_file_type;
+				ec.operation = operation_t::file_stat;
+			}
+			else if (declared_symlink)
+			{
+				std::string const target =
+					lexically_relative(parent_path(f.file_path(i)), f.symlink(i));
+				create_symlink(target, new_path, ec);
+				// only replace the existing entry once create_symlink() has
+				// validated the directory it's in
+				struct ::stat dst;
+				if (flags == move_flags_t::always_replace_files
+					&& ec.operation == operation_t::symlink
+					&& ec.ec == boost::system::errc::file_exists
+					&& ::lstat(new_path.c_str(), &dst) == 0
+					&& (S_ISREG(dst.st_mode) || S_ISLNK(dst.st_mode)))
+				{
+					remove(new_path, ec.ec);
+					if (ec.ec)
+						ec.operation = operation_t::file_remove;
+					else
+						create_symlink(target, new_path, ec);
+				}
+				if (!ec)
+				{
+					copied_files[i] = true;
+					continue;
+				}
+			}
+			if (ec)
+			{
+				ec.file(i);
+				file_index = i;
+				break;
+			}
+#endif
+
 			// TODO: ideally, if we end up copying files because of a move across
 			// volumes, the source should not be deleted until they've all been
 			// copied. That would let us rollback with higher confidence.
@@ -153,32 +291,7 @@ namespace libtorrent { namespace aux {
 				// on OSX, the error when trying to rename a file across different
 				// volumes is EXDEV, which will make it fall back to copying.
 				ec.ec.clear();
-#if TORRENT_HAS_SYMLINK
-				bool const declared_symlink = bool(f.file_flags(i) & file_storage::flag_symlink);
-				file_status old_stat;
-				error_code stat_ec;
-				stat_file(old_path, &old_stat, stat_ec, dont_follow_links);
-				bool const actual_symlink = !stat_ec && bool(old_stat.mode & file_status::symlink);
-				if (declared_symlink != actual_symlink)
-				{
-					// what's on disk does not match what the torrent expects;
-					// it's not safe to assume ownership of this file
-					ec.ec = errors::mismatching_file_type;
-					ec.operation = operation_t::file_stat;
-				}
-				else if (declared_symlink)
-				{
-					// copy_file() would follow the symlink and copy whatever
-					// it points to, instead of moving the link itself
-					std::string const target =
-						lexically_relative(parent_path(f.file_path(i)), f.symlink(i));
-					create_symlink(target, new_path, ec);
-				}
-				else
-#endif
-				{
-					copy_file(old_path, new_path, ec, copy_buf);
-				}
+				copy_file(old_path, new_path, ec, copy_buf);
 				if (!ec) copied_files[i] = true;
 			}
 
@@ -359,8 +472,7 @@ namespace libtorrent { namespace aux {
 		std::string const old_name = renamed.file_path(fs, index, save_path);
 
 		// this also tells us whether old_name is itself a symlink, which
-		// is needed later in case the cross-filesystem fallback has to
-		// recreate it instead of copying its content
+		// must match what the torrent declares
 		file_status old_stat;
 		stat_file(old_name, &old_stat, ec.ec, dont_follow_links);
 		if (ec.ec == boost::system::errc::no_such_file_or_directory
@@ -387,6 +499,15 @@ namespace libtorrent { namespace aux {
 #if TORRENT_HAS_SYMLINK
 		bool const old_is_symlink = bool(old_stat.mode & file_status::symlink);
 		bool const declared_symlink = bool(fs.file_flags(index) & file_storage::flag_symlink);
+		if (old_is_symlink != declared_symlink)
+		{
+			// what's on disk does not match what the torrent expects;
+			// it's not safe to assume ownership of this file
+			ec.ec = errors::mismatching_file_type;
+			ec.file(index);
+			ec.operation = operation_t::file_stat;
+			return;
+		}
 #endif
 
 		std::string const new_path =
@@ -402,6 +523,27 @@ namespace libtorrent { namespace aux {
 			ec.operation = operation_t::file_rename;
 			return;
 		}
+
+#if TORRENT_HAS_SYMLINK
+		if (old_is_symlink)
+		{
+			// a renamed link keeps its relative target text, which resolves
+			// differently at another depth. new_filename may be absolute, so the
+			// target is anchored to save_path
+			std::string const target =
+				lexically_relative(new_dir, combine_path(save_path, fs.symlink(index)));
+			create_symlink(target, new_path, ec);
+			if (ec)
+			{
+				ec.file(index);
+				return;
+			}
+			error_code ignore;
+			remove(old_name, ignore);
+			renamed.rename_file(fs, index, new_filename);
+			return;
+		}
+#endif
 
 		create_directories(new_dir, ec.ec);
 		if (ec.ec)
@@ -431,29 +573,8 @@ namespace libtorrent { namespace aux {
 			// which are unlikely to be fixed by copying instead (e.g.
 			// EXDEV, when old_name and new_path are on different volumes)
 			ec.ec.clear();
-#if TORRENT_HAS_SYMLINK
-			if (old_is_symlink != declared_symlink)
-			{
-				// what's on disk does not match what the torrent expects;
-				// it's not safe to assume ownership of this file
-				ec.ec = errors::mismatching_file_type;
-				ec.operation = operation_t::file_stat;
-			}
-			else if (old_is_symlink)
-			{
-				// copy_file() would dereference the link; new_filename may
-				// sit at an unrelated depth or be absolute, so the target
-				// is anchored to save_path, not to new_dir directly
-				std::string const target =
-					lexically_relative(new_dir, combine_path(save_path, fs.symlink(index)));
-				create_symlink(target, new_path, ec);
-			}
-			else
-#endif
-			{
-				copy_file_buffer buf;
-				copy_file(old_name, new_path, ec, buf);
-			}
+			copy_file_buffer buf;
+			copy_file(old_name, new_path, ec, buf);
 			if (!ec)
 			{
 				error_code ignore;
@@ -639,31 +760,57 @@ std::int64_t get_filesize(stat_cache& stat, file_index_t const file_index
 		return true;
 	}
 
-	bool has_any_file(
-		filenames const& fs
-		, std::string const& save_path
-		, stat_cache& cache
-		, storage_error& ec)
+	bool has_any_file(filenames const& fs,
+		std::string const& save_path,
+		std::string const& part_file_path,
+		stat_cache& cache,
+		storage_error& ec)
 	{
+		storage_error first_error;
 		for (auto const i : fs.file_range())
 		{
-			std::int64_t const sz = cache.get_filesize(
-				i, fs, save_path, ec.ec);
+			// pad files are never stored on disk
+			if (fs.pad_file_at(i))
+				continue;
 
-			if (sz < 0)
+			error_code err;
+			std::int64_t const sz = cache.get_filesize(i, fs, save_path, err);
+
+			if (sz > 0)
+				return true;
+
+			// some files not existing is expected and not an error. Failing to
+			// stat a file doesn't say anything about the other files, so keep
+			// looking. The caller takes "false" to mean there's nothing on
+			// disk to check
+			if (sz < 0 && !first_error && err != boost::system::errc::no_such_file_or_directory)
 			{
-				if (ec && ec.ec != boost::system::errc::no_such_file_or_directory)
-				{
-					ec.file(i);
-					ec.operation = operation_t::file_stat;
-					cache.clear();
-					return false;
-				}
-				// some files not existing is expected and not an error
-				ec.ec.clear();
+				first_error.ec = err;
+				first_error.file(i);
+				first_error.operation = operation_t::file_stat;
 			}
+		}
 
-			if (sz > 0) return true;
+		// the part file holds pieces overlapping priority-0 files, so it may be
+		// the only data on disk
+		error_code part_error;
+		file_status s;
+		stat_file(part_file_path, &s, part_error);
+		if (!part_error)
+			return true;
+
+		if (!first_error && part_error != boost::system::errc::no_such_file_or_directory)
+		{
+			first_error.ec = part_error;
+			first_error.file(torrent_status::error_file_partfile);
+			first_error.operation = operation_t::file_stat;
+		}
+
+		// the error is only reported if we didn't find any file
+		if (first_error)
+		{
+			ec = first_error;
+			cache.clear();
 		}
 		return false;
 	}
@@ -683,14 +830,13 @@ std::int64_t get_filesize(stat_cache& stat, file_index_t const file_index
 		return int(size);
 	}
 
-	void initialize_storage(filenames const& fs
-		, std::string const& save_path
-		, stat_cache& sc
-		, aux::vector<download_priority_t, file_index_t> const& file_priority
-		, std::function<void(file_index_t, storage_error&)> create_file
-		, std::function<void(std::string const&, std::string const&, storage_error&)> create_link
-		, std::function<void(file_index_t, std::int64_t)> oversized_file
-		, storage_error& ec)
+	void initialize_storage(filenames const& fs,
+		std::string const& save_path,
+		stat_cache& sc,
+		aux::vector<download_priority_t, file_index_t> const& file_priority,
+		std::function<void(file_index_t, storage_error&)> create_empty,
+		std::function<void(file_index_t, std::int64_t)> oversized_file,
+		storage_error& ec)
 	{
 		// create zero-sized files
 		for (auto const file_index : fs.file_range())
@@ -730,37 +876,108 @@ std::int64_t get_filesize(stat_cache& stat, file_index_t const file_index
 			// never truncate it to 0.
 			if (fs_file_size == 0)
 			{
-				// create symlinks
-				if (fs.file_flags(file_index) & file_storage::flag_symlink)
-				{
-#if TORRENT_HAS_SYMLINK
-					std::string const path = fs.file_path(file_index, save_path);
-					// we make the symlink target relative to the link itself
-					std::string const target = lexically_relative(
-						parent_path(fs.file_path(file_index)), fs.symlink(file_index));
-					create_link(target, path, ec);
-					if (ec.ec)
-					{
-						ec.file(file_index);
-						return;
-					}
-#else
-					TORRENT_UNUSED(create_link);
-#endif
-				}
-				else if (err == boost::system::errc::no_such_file_or_directory)
-				{
-					// just creating the file is enough to make it zero-sized. If
-					// there's a race here and some other process truncates the file,
-					// it's not a problem, we won't access empty files ever again
-					ec.ec.clear();
-					create_file(file_index, ec);
-					if (ec) return;
-				}
+				create_empty(file_index, ec);
+				if (ec)
+					return;
 			}
 			ec.ec.clear();
 		}
 	}
+
+	void create_empty_entry(filenames const& fs,
+		file_index_t const file_index,
+		std::string const& save_path,
+		storage_error& ec)
+	{
+		TORRENT_ASSERT(fs.file_size(file_index) == 0);
+		std::string const path = fs.file_path(file_index, save_path);
+		if (fs.file_flags(file_index) & file_storage::flag_symlink)
+		{
+#if TORRENT_HAS_SYMLINK
+			// we make the symlink target relative to the link itself
+			std::string const target =
+				lexically_relative(parent_path(fs.file_path(file_index)), fs.symlink(file_index));
+			create_symlink(target, path, ec);
+			// create_symlink() refuses links whose target would not
+			// resolve to the intended file. Skip it, rather than failing
+			if (ec.ec == boost::system::errc::too_many_symbolic_link_levels)
+				ec = storage_error();
+			if (ec)
+				ec.file(file_index);
+#endif
+			return;
+		}
+
+		// whatever is at the path may be a symlink from a session with symlink
+		// support, or an unrelated file. Never truncate it or anything it
+		// points to
+		create_directories(parent_path(path), ec.ec);
+		if (ec)
+		{
+			ec.file(file_index);
+			ec.operation = operation_t::mkdir;
+			return;
+		}
+		file_flags_t const flags = fs.file_flags(file_index);
+		open_mode_t mode{};
+		if (flags & file_storage::flag_executable)
+			mode |= open_mode::executable;
+		if (flags & file_storage::flag_hidden)
+			mode |= open_mode::hidden;
+		create_empty_file(path, mode, ec.ec);
+		if (ec)
+		{
+			ec.file(file_index);
+			ec.operation = operation_t::file_open;
+		}
+	}
+
+#if TORRENT_HAS_SYMLINK
+	bool target_traverses_symlink(string_view const target, string_view const link)
+	{
+		string_view const link_dir = rsplit_path(link).first;
+		string_view top = link_dir;
+		auto t = lsplit_path(target);
+		for (; t.first == ".."; t = lsplit_path(t.second))
+		{
+			if (top.empty())
+				return true;
+			top = rsplit_path(top).first;
+		}
+#if TORRENT_USE_ASSERTS
+		// symlink paths are sanitized and never contain "..", the only ones
+		// are the leading ones that make the target relative to the link
+		for (; !t.first.empty(); t = lsplit_path(t.second))
+			TORRENT_ASSERT(t.first != "..");
+#endif
+		if (top.size() == link_dir.size())
+			return false;
+
+		// opening each directory relative to its parent resolves one path
+		// element per level, stat() on each level would resolve the whole path
+		std::string const base = !top.empty() ? std::string(top)
+			: link_dir.front() == '/'		  ? std::string("/")
+											  : std::string(".");
+		file_descriptor dir = ::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (dir.fd() < 0)
+			return true;
+
+		string_view rest = link_dir.substr(top.size());
+		while (!rest.empty())
+		{
+			string_view name;
+			std::tie(name, rest) = lsplit_path(rest);
+			if (name.empty())
+				continue;
+			dir = ::openat(dir.fd(),
+				std::string(name).c_str(),
+				O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			if (dir.fd() < 0)
+				return true;
+		}
+		return false;
+	}
+#endif
 
 	void create_symlink(std::string const& target, std::string const& link, storage_error& ec)
 	{
@@ -768,8 +985,16 @@ std::int64_t get_filesize(stat_cache& stat, file_index_t const file_index
 		create_directories(parent_path(link), ec.ec);
 		if (ec)
 		{
-			ec.ec = error_code(errno, generic_category());
 			ec.operation = operation_t::mkdir;
+			return;
+		}
+		// this must run after creating the directories, to check the ones the
+		// link will actually be created in
+		if (target_traverses_symlink(target, link))
+		{
+			ec.ec = boost::system::errc::make_error_code(
+				boost::system::errc::too_many_symbolic_link_levels);
+			ec.operation = operation_t::symlink;
 			return;
 		}
 		if (::symlink(target.c_str(), link.c_str()) != 0)

@@ -16,6 +16,7 @@ see LICENSE file.
 #include "libtorrent/config.hpp"
 
 #include <utility>
+#include <algorithm>
 #include <cinttypes> // for PRId64 et.al.
 #include <functional>
 #include <tuple>
@@ -120,7 +121,12 @@ node::node(aux::listen_socket_handle const& sock, socket_manager* sock_man
 
 node::~node() = default;
 
-int node::branch_factor() const { return m_settings.get_int(settings_pack::dht_search_branching); }
+int node::branch_factor() const
+{
+	// traversal_algorithm caps outstanding requests at 255 minus the branch
+	// factor, this keeps that cap above the branch factor
+	return std::max(1, std::min(m_settings.get_int(settings_pack::dht_search_branching), 127));
+}
 
 void node::update_node_id()
 {
@@ -200,10 +206,7 @@ std::string node::generate_token(udp::endpoint const& addr
 void node::bootstrap(std::vector<udp::endpoint> const& nodes
 	, find_data::nodes_callback const& f)
 {
-	node_id target = m_id;
-	make_id_secret(target);
-
-	auto r = std::make_shared<dht::bootstrap>(*this, target, f);
+	auto r = std::make_shared<dht::bootstrap>(*this, m_id, f);
 	m_last_self_refresh = aux::time_now();
 
 #ifndef TORRENT_DISABLE_LOGGING
@@ -644,9 +647,7 @@ void node::tick()
 	time_point const now = aux::time_now();
 	if (m_last_self_refresh + minutes(10) < now && m_table.depth() < 4)
 	{
-		node_id target = m_id;
-		make_id_secret(target);
-		auto const r = std::make_shared<dht::bootstrap>(*this, target, std::bind(&nop));
+		auto const r = std::make_shared<dht::bootstrap>(*this, m_id, std::bind(&nop));
 		r->start();
 		m_last_self_refresh = now;
 		return;
@@ -675,7 +676,7 @@ void node::send_single_refresh(udp::endpoint const& ep, int const bucket
 	// TODO: 2 it would be nice to have a bias towards node-id prefixes that
 	// are missing in the bucket
 	node_id mask = generate_prefix_mask(bucket + 1);
-	node_id target = generate_secret_id() & ~mask;
+	node_id target = generate_random_id() & ~mask;
 	target |= m_id & mask;
 
 	// create a dummy traversal_algorithm
@@ -965,12 +966,20 @@ void node::incoming_request(msg const& m, entry& e)
 		static key_desc_t const msg_desc[] = {
 			{"token", bdecode_node::string_t, 0, 0},
 			{"v", bdecode_node::none_t, 0, 0},
-			{"seq", bdecode_node::int_t, 0, key_desc_t::optional},
+			// a malformed mutable field must not turn the message into an
+			// immutable put, nor silently disable the CAS check
+			{"seq", bdecode_node::int_t, 0, key_desc_t::optional | key_desc_t::reject_invalid},
 			// public key
-			{"k", bdecode_node::string_t, public_key::len, key_desc_t::optional},
-			{"sig", bdecode_node::string_t, signature::len, key_desc_t::optional},
-			{"cas", bdecode_node::int_t, 0, key_desc_t::optional},
-			{"salt", bdecode_node::string_t, 0, key_desc_t::optional},
+			{"k",
+				bdecode_node::string_t,
+				public_key::len,
+				key_desc_t::optional | key_desc_t::reject_invalid},
+			{"sig",
+				bdecode_node::string_t,
+				signature::len,
+				key_desc_t::optional | key_desc_t::reject_invalid},
+			{"cas", bdecode_node::int_t, 0, key_desc_t::optional | key_desc_t::reject_invalid},
+			{"salt", bdecode_node::string_t, 0, key_desc_t::optional | key_desc_t::reject_invalid},
 		};
 
 		// attempt to parse the message
@@ -991,6 +1000,16 @@ void node::incoming_request(msg const& m, entry& e)
 		// is this a mutable put?
 		bool const mutable_put = (msg_keys[2] && msg_keys[3] && msg_keys[4]);
 
+		// a message carrying only some of the mutable fields is neither a
+		// valid mutable nor immutable put. Treating it as immutable would
+		// silently drop the key and signature
+		if (!mutable_put && (msg_keys[2] || msg_keys[3] || msg_keys[4]))
+		{
+			m_counters.inc_stats_counter(counters::dht_invalid_put);
+			incoming_error(e, "incomplete mutable put");
+			return;
+		}
+
 		// public key (only set if it's a mutable put)
 		char const* pub_key = nullptr;
 		if (msg_keys[3]) pub_key = msg_keys[3].string_ptr();
@@ -1001,7 +1020,7 @@ void node::incoming_request(msg const& m, entry& e)
 
 		// pointer and length to the whole entry
 		span<char const> buf = msg_keys[1].data_section();
-		if (buf.size() > 1000 || buf.empty())
+		if (buf.size() > max_item_size || buf.empty())
 		{
 			m_counters.inc_stats_counter(counters::dht_invalid_put);
 			incoming_error(e, "message too big", 205);
@@ -1011,7 +1030,7 @@ void node::incoming_request(msg const& m, entry& e)
 		span<char const> salt;
 		if (msg_keys[6])
 			salt = {msg_keys[6].string_ptr(), msg_keys[6].string_length()};
-		if (salt.size() > 64)
+		if (salt.size() > max_salt_size)
 		{
 			m_counters.inc_stats_counter(counters::dht_invalid_put);
 			incoming_error(e, "salt too big", 207);

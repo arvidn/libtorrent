@@ -16,7 +16,7 @@ see LICENSE file.
 #if defined _MSC_VER || defined __MINGW32__
 # define LIBTORRENT_C_EXPORT __declspec(dllexport)
 # define LIBTORRENT_C_IMPORT __declspec(dllimport)
-#elif __GNU__ >= 4
+#elif __GNUC__ >= 4
 # define LIBTORRENT_C_EXPORT __attribute__((visibility("default")))
 # define LIBTORRENT_C_IMPORT __attribute__((visibility("default")))
 #else

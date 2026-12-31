@@ -14,6 +14,7 @@ see LICENSE file.
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
+#include <optional>
 #include "test.hpp"
 #include "test_utils.hpp"
 #include "disk_cache_test_utils.hpp"
@@ -23,6 +24,9 @@ using namespace lt;
 using namespace lt::aux;
 
 namespace {
+
+// none of these tests park a clear_piece on a piece being hashed
+void no_clear(jobqueue_t, disk_job*) { TEST_ERROR("unexpected clear_piece"); }
 
 struct tbe
 {
@@ -371,7 +375,7 @@ TORRENT_TEST(v2_hash2_from_cache)
 
 	// Let the hasher compute SHA256 for block 0.
 	jobqueue_t completed, retry;
-	f.cache.kick_pending_hashers(completed, retry);
+	f.cache.kick_pending_hashers(completed, retry, no_clear);
 
 	bool fallback_called = false;
 	sha256_hash h = f.cache.hash2(f.loc(0_piece), 0, [&]() -> sha256_hash {
@@ -424,7 +428,7 @@ TORRENT_TEST(hash_failure_clear)
 	f.insert(0_piece, 1);
 
 	jobqueue_t completed, retry;
-	f.cache.kick_pending_hashers(completed, retry);
+	f.cache.kick_pending_hashers(completed, retry, no_clear);
 
 	auto hash_job = std::make_unique<pread_disk_job>();
 	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
@@ -449,7 +453,7 @@ TORRENT_TEST(clear_piece_partially_flushed)
 	f.insert(0_piece, 0);
 	{
 		jobqueue_t completed, retry;
-		f.cache.kick_pending_hashers(completed, retry);
+		f.cache.kick_pending_hashers(completed, retry, no_clear);
 	}
 
 	// Flush block 0 (cheap: already hashed).
@@ -670,6 +674,57 @@ TORRENT_TEST(deferred_clear_via_kick_hashers_hybrid)
 	test_deferred_clear_via_kick_hashers(test_mode::v1 | test_mode::v2);
 }
 
+namespace {
+
+// A clear parked because the piece was flushing must not complete when the
+// drain brings v2_pending to zero while that flush is still running. The
+// blocks haven't been cleared yet, so the flush completes it instead.
+void test_deferred_clear_drain_during_flush(test_mode_t const mode)
+{
+	cache_fixture f(1, mode);
+	f.insert(0_piece, 0);
+
+	auto const clear_job = std::make_unique<pread_disk_job>();
+	clear_job->action = job::clear_piece{{}, 0_piece};
+
+	std::optional<held_flush> flush;
+	jobqueue_t cb_aborted;
+	bool cb_immediate = true;
+	f.drain_store_hook = [&] {
+		if (flush)
+			return;
+		flush.emplace(f);
+		cb_immediate = f.cache.try_clear_piece(f.loc(0_piece), clear_job.get(), cb_aborted);
+	};
+
+	f.kick_hashers();
+
+	TEST_CHECK(!cb_immediate);
+	TEST_CHECK(cb_aborted.empty());
+	TEST_CHECK(f.cleared_jobs.empty());
+
+	flush->release();
+
+	TEST_EQUAL(f.cleared_jobs.size(), 1);
+	if (!f.cleared_jobs.empty())
+		TEST_EQUAL(f.cleared_jobs[0], clear_job.get());
+	// the flush took the write job, nothing is left to abort
+	TEST_CHECK(f.aborted_jobs.empty());
+	TEST_EQUAL(int(f.cache.size()), 0);
+	TEST_EQUAL(f.alloc.live, 0);
+}
+
+}
+
+TORRENT_TEST(deferred_clear_drain_during_flush_v2)
+{
+	test_deferred_clear_drain_during_flush(test_mode::v2);
+}
+TORRENT_TEST(deferred_clear_drain_during_flush_hybrid)
+{
+	test_deferred_clear_drain_during_flush(test_mode::v1 | test_mode::v2);
+}
+
 // try_hash_piece's v2-pending defer branch parks the hash_job on the cpe;
 // once the drain decrements v2_pending to zero, its second pass extracts the
 // hash_job and posts it via the `posted` jobqueue. Pure-v2 only -- the
@@ -755,7 +810,7 @@ TORRENT_TEST(insert_during_flush_snapshot_stable)
 // piece: only the missing blocks go through async_write, the rest stay on
 // disk. When the bittorrent layer later asks for the piece hash, hash_piece()
 // reads the on-disk blocks itself, sets piece_hash_returned_flag, and leaves
-// the piece in the cache because flushed_cursor < blocks_in_piece.
+// the piece in the cache because block 1 is not flushed yet.
 //
 // flush_storage() (run on torrent teardown) must be able to free that piece
 // without tripping the precondition in free_piece(). Prior to the fix the
@@ -795,13 +850,57 @@ TORRENT_TEST(flush_storage_after_hash_piece_with_monostate_block)
 	TEST_CHECK(res == disk_cache::hash_piece_result::completed);
 	TEST_CHECK(callback_invoked);
 
-	// flushed_cursor < blocks_in_piece here (slot 0 is still monostate), so
-	// the piece is left in cache by hash_piece(). flush_storage() must
-	// flush block 1 and then free the piece without tripping the assertion.
+	// block 1 still has a write job, so the piece is left in cache by
+	// hash_piece(). flush_storage() must flush block 1 and then free the
+	// piece without tripping the assertion.
 	f.flush_storage_for();
 
 	TEST_EQUAL(int(f.cache.size()), 0);
 	TEST_EQUAL(f.alloc.live, 0);
+}
+
+namespace {
+// a hashed piece with a block that is only on disk is evicted once the blocks
+// written this session are flushed, even though flushed_cursor never reaches
+// the end
+void test_evict_hashed_piece_with_monostate_block(test_mode_t const mode)
+{
+	cache_fixture f(2, mode);
+	f.insert(0_piece, 1);
+	f.kick_hashers();
+
+	auto hash_job = std::make_unique<pread_disk_job>();
+	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(
+		f.cache.try_hash_piece(f.loc(0_piece), hash_job.get()), disk_cache::hash_result::post_job);
+	auto const res = f.cache.hash_piece(f.loc(0_piece),
+		hash_job.get(),
+		[](aux::piece_hasher*, std::uint16_t, span<char const*>) {});
+	TEST_CHECK(res == disk_cache::hash_piece_result::completed);
+
+	TEST_EQUAL(f.flush(0, true), 1);
+	TEST_EQUAL(f.alloc.live, 0);
+
+	// size() only counts buffers. A hash job finding nothing cached is what
+	// tells the piece entry is gone
+	auto rehash_job = std::make_unique<pread_disk_job>();
+	rehash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(f.cache.try_hash_piece(f.loc(0_piece), rehash_job.get()),
+		disk_cache::hash_result::post_job);
+}
+} // anonymous namespace
+
+TORRENT_TEST(evict_hashed_piece_with_monostate_block_v1)
+{
+	test_evict_hashed_piece_with_monostate_block(test_mode::v1);
+}
+TORRENT_TEST(evict_hashed_piece_with_monostate_block_v2)
+{
+	test_evict_hashed_piece_with_monostate_block(test_mode::v2);
+}
+TORRENT_TEST(evict_hashed_piece_with_monostate_block_hybrid)
+{
+	test_evict_hashed_piece_with_monostate_block(test_mode::v1 | test_mode::v2);
 }
 
 // Two threads calling flush_storage() concurrently for the same storage must
@@ -888,6 +987,99 @@ TORRENT_TEST(flush_storage_concurrent_same_storage)
 
 	TEST_EQUAL(int(f.cache.size()), 0);
 	TEST_EQUAL(f.alloc.live, 0);
+}
+
+namespace {
+
+// a v2-only piece is written as soon as its hash job arrives, before its
+// blocks are hashed. v1 and hybrid pieces have to wait for the v1 hasher
+void test_flush_complete_before_hashing(test_mode_t const mode)
+{
+	cache_fixture f(2, mode);
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 1);
+
+	// the writes alone don't tell the cache that the piece is complete
+	TEST_EQUAL(f.flush(0, true), 0);
+
+	if (mode & test_mode::v1)
+	{
+		f.kick_hashers();
+		TEST_EQUAL(f.flush(0, true), 2);
+		return;
+	}
+
+	// the caller has to wake a flushing thread, nothing else will before the
+	// hash job completes
+	auto hash_job = std::make_unique<pread_disk_job>();
+	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(f.cache.try_hash_piece(f.loc(0_piece), hash_job.get()),
+		disk_cache::hash_result::job_queued);
+	TEST_EQUAL(f.flush(0, true), 2);
+
+	// the hash queue still holds the v2 buffers, and drops them once hashed.
+	// Draining it posts the hash job
+	f.kick_hashers();
+	TEST_CHECK(!f.v2_hashes.at({0_piece, 0}).is_all_zeros());
+	TEST_CHECK(!f.v2_hashes.at({0_piece, 1}).is_all_zeros());
+	TEST_EQUAL(f.posted_jobs.size(), 1);
+	TEST_CHECK(f.posted_jobs.pop_front() == hash_job.get());
+	TEST_EQUAL(f.cache.stats().cached_blocks, 0);
+}
+
+} // anonymous namespace
+
+// blocks of a v2-only piece flushed under memory pressure, before the piece
+// is complete, don't prevent flushing the rest of it early. The flushed block
+// is not at the start of the piece
+TORRENT_TEST(flush_complete_before_hashing_partly_flushed_v2)
+{
+	cache_fixture f(3, test_mode::v2);
+	f.insert(0_piece, 1);
+	f.kick_hashers();
+	TEST_EQUAL(f.flush(), 1);
+
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 2);
+	auto hash_job = std::make_unique<pread_disk_job>();
+	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(f.cache.try_hash_piece(f.loc(0_piece), hash_job.get()),
+		disk_cache::hash_result::job_queued);
+	TEST_EQUAL(f.flush(0, true), 2);
+
+	f.kick_hashers();
+	TEST_EQUAL(f.posted_jobs.size(), 1);
+	TEST_CHECK(f.posted_jobs.pop_front() == hash_job.get());
+}
+
+// the blocks of a v2-only piece may all be hashed by the time its hash job
+// arrives. It is still written before the hash job completes
+TORRENT_TEST(flush_complete_before_hashing_drained_v2)
+{
+	cache_fixture f(2, test_mode::v2);
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 1);
+	f.kick_hashers();
+	TEST_EQUAL(f.flush(0, true), 0);
+
+	auto hash_job = std::make_unique<pread_disk_job>();
+	hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+	TEST_EQUAL(
+		f.cache.try_hash_piece(f.loc(0_piece), hash_job.get()), disk_cache::hash_result::post_job);
+	TEST_EQUAL(f.flush(0, true), 2);
+}
+
+TORRENT_TEST(flush_complete_before_hashing_v1)
+{
+	test_flush_complete_before_hashing(test_mode::v1);
+}
+TORRENT_TEST(flush_complete_before_hashing_v2)
+{
+	test_flush_complete_before_hashing(test_mode::v2);
+}
+TORRENT_TEST(flush_complete_before_hashing_hybrid)
+{
+	test_flush_complete_before_hashing(test_mode::v1 | test_mode::v2);
 }
 
 namespace {
@@ -1004,73 +1196,108 @@ flush_test_case const flush_cases[] = {
 
 	// Optimistic flush only flushes blocks that are fully downloaded and fully
 	// hashed, never causing disk read-backs or partial writes.
-	{{
-		{"...|", "###|"},
-		{"..|.", "..|."}
-	 }, 0, true},
+	{{{"...|", "###|"}, {"..|.", "..|."}}, 0, true},
 
-	{{
-		{"|.. ", "|.. "},
-		{"..| ", "..| "},
-		{"| ..", "| .."},
-		{"...|", "###|"},
-		{"|   ", "|   "},
-		{"  |.", "  |."}
-	 }, 0, true},
+	{{{"|.. ", "|.. "},
+		 {"..| ", "..| "},
+		 {"| ..", "| .."},
+		 {"...|", "###|"},
+		 {"|   ", "|   "},
+		 {"  |.", "  |."}},
+		0,
+		true},
 
 	// non-optimistic flush will force flush pieces even that haven not been
 	// hashed yet, but prefer the ones that have been hashed first. pieces with
 	// more cheap flushable blocks are flushed first. To avoid small writes, if
 	// we start flushing a piece, flush as many hashed blocks as possible.
-	{{
-		{"..|..", "..|.."},
-		{"...|.", "###|."}
-	}, 6, false},
-	{{
-		{"..|..", "..|.."},
-		{"...|.", "###|."}
-	}, 5, false},
-	{{
-		{"..|..", "##|.."},
-		{"...|.", "###|."}
-	}, 4, false},
-	{{
-		{"..|..", "##|.."},
-		{"...|.", "###|."}
-	}, 3, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|."}
-	 }, 2, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|."}
-	 }, 1, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|#"}
-	 }, 0, false},
+	{{{"..|..", "..|.."}, {"...|.", "###|."}}, 6, false},
+	{{{"..|..", "..|.."}, {"...|.", "###|."}}, 5, false},
+	{{{"..|..", "##|.."}, {"...|.", "###|."}}, 4, false},
+	{{{"..|..", "##|.."}, {"...|.", "###|."}}, 3, false},
+	// the order within a flush_order() class is unspecified, these pin the
+	// current tie order
+	{{{"..|..", "##|.."}, {"...|.", "###|#"}}, 2, false},
+	{{{"..|..", "##|##"}, {"...|.", "###|#"}}, 1, false},
+	{{{"..|..", "##|##"}, {"...|.", "###|#"}}, 0, false},
 
 	// flushed_cursor only advances through leading contiguous flushed blocks.
 
-	{{
-		{".!.|", "#.#|"}
-	 }, 0, false},
+	{{{".!.|", "#.#|"}}, 0, false},
 
 	// target=2 prevents phase 3 from flushing the remaining blocks.
-	{{
-		{".!.|.", "#.#|."}
-	 }, 2, false},
+	{{{".!.|.", "#.#|."}}, 2, false},
 
-	{{
-		{"|.!.", "|#.#"}
-	 }, 0, false},
+	{{{"|.!.", "|#.#"}}, 0, false},
 };
 
 TORRENT_TEST(flush_ordering)
 {
 	for (auto const& tc : flush_cases)
 		run_flush_test(tc);
+}
+
+// evicting a v2-only piece never causes read-back, so the expensive pass
+// prefers it over a v1 piece whose hasher is stuck behind a missing block
+TORRENT_TEST(flush_v2_before_unhashed_v1)
+{
+	cache_fixture f(2, test_mode::v1);
+	disk_cache::piece_entry_params const v2_params{f.piece_size2, f.piece_size, false, true, {}};
+
+	f.insert(0_piece, 1);
+	f.insert(1_piece, 1, v2_params, default_block_size);
+	// until the hash queue is drained it owns the v2 buffer, and flushing the
+	// block would free nothing
+	f.kick_hashers();
+
+	TEST_EQUAL(f.cache.stats().cached_blocks, 2);
+	TEST_EQUAL(f.cache.stats().unhashed_blocks, 1);
+
+	TEST_EQUAL(f.flush(1), 1);
+	TEST_EQUAL(f.cache.stats().cached_blocks, 1);
+	TEST_EQUAL(f.cache.stats().unhashed_blocks, 1);
+	TEST_EQUAL(f.cache.stats().damaged_pieces, 0);
+}
+
+TORRENT_TEST(flush_counters)
+{
+	cache_fixture f(4, test_mode::v1);
+
+	// piece 0 is hashed up to the missing block 2, block 3 can't be hashed
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 1);
+	f.insert(0_piece, 3);
+	for (int i = 0; i < 4; ++i)
+		f.insert(1_piece, i);
+	f.kick_hashers();
+
+	TEST_EQUAL(f.flush(0, true), 4);
+	{
+		auto const s = f.cache.stats();
+		TEST_EQUAL(s.complete_blocks, 4);
+		TEST_EQUAL(s.cheap_blocks, 0);
+		TEST_EQUAL(s.cached_blocks, 3);
+		TEST_EQUAL(s.unhashed_blocks, 1);
+	}
+
+	TEST_EQUAL(f.flush(0), 3);
+	{
+		auto const s = f.cache.stats();
+		TEST_EQUAL(s.complete_blocks, 4);
+		TEST_EQUAL(s.cheap_blocks, 2);
+		TEST_EQUAL(s.expensive_blocks, 1);
+		TEST_EQUAL(s.damaged_pieces, 1);
+		TEST_EQUAL(s.cached_blocks, 0);
+		TEST_EQUAL(s.unhashed_blocks, 0);
+	}
+
+	// the hasher is stuck behind the evicted block 3, so block 2 is evicted
+	// unhashed too, but the piece needed read-back already
+	f.insert(0_piece, 2);
+	TEST_EQUAL(f.flush(0), 1);
+	auto const s = f.cache.stats();
+	TEST_EQUAL(s.expensive_blocks, 2);
+	TEST_EQUAL(s.damaged_pieces, 1);
 }
 
 namespace {
@@ -1150,3 +1377,49 @@ TORRENT_TEST(truncated_v2_piece_v2)
 TORRENT_TEST(truncated_v2_piece_hybrid)
 	{ test_piece_size2_smaller_than_piece_size(test_mode::v1 | test_mode::v2); }
 
+	// a hybrid block whose buffer is owned by the v2 hash queue is not damaged by
+	// being flushed if a hasher is in flight, because the drain re-parks the
+	// buffer for it. With no hasher in flight, the drain drops the buffer
+	TORRENT_TEST(flush_queue_owned_block_damage)
+	{
+		for (bool const hashing : {true, false})
+		{
+			cache_fixture f(2, test_mode::v1 | test_mode::v2);
+			f.insert(0_piece, 1);
+
+			auto const drain = [&] {
+				jobqueue_t posted;
+				f.cache.drain_v2_hash_queue([](std::shared_ptr<aux::pread_storage> const&,
+												piece_index_t,
+												int,
+												sha256_hash const&) {},
+					posted,
+					[](jobqueue_t, disk_job*) {});
+			};
+
+			if (hashing)
+			{
+				auto const hash_job = std::make_unique<pread_disk_job>();
+				hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+				auto const res = f.cache.hash_piece(f.loc(0_piece),
+					hash_job.get(),
+					[&](aux::piece_hasher*, std::uint16_t, span<char const*>) {
+						TEST_EQUAL(f.flush(0), 1);
+						drain();
+						TEST_EQUAL(f.cache.stats().unhashed_blocks, 1);
+					});
+				TEST_CHECK(res == disk_cache::hash_piece_result::completed);
+				TEST_EQUAL(f.cache.stats().damaged_pieces, 0);
+			}
+			else
+			{
+				TEST_EQUAL(f.flush(0), 1);
+				drain();
+				TEST_EQUAL(f.cache.stats().unhashed_blocks, 0);
+				TEST_EQUAL(f.cache.stats().damaged_pieces, 1);
+			}
+			f.flush();
+			f.flush_storage_for();
+			TEST_EQUAL(f.alloc.live, 0);
+		}
+	}

@@ -13,6 +13,8 @@ see LICENSE file.
 #include "libtorrent/aux_/parse_url.hpp"
 #include "libtorrent/string_view.hpp"
 
+#include <optional>
+#include <string>
 #include <tuple>
 
 using namespace lt;
@@ -526,6 +528,16 @@ TORRENT_TEST(http_parser)
 	// invalid hostname characters
 	TEST_CHECK(!is_valid_tracker_url("http://under_score.example/announce"));
 
+	// test url_has_unencoded_chars
+
+	TEST_CHECK(!url_has_unencoded_chars("http://example.com/a%20b"));
+	TEST_CHECK(url_has_unencoded_chars("http://example.com/a b"));
+	TEST_CHECK(url_has_unencoded_chars("http://example.com/a\rb"));
+	TEST_CHECK(url_has_unencoded_chars("http://example.com/a\nb"));
+	TEST_CHECK(url_has_unencoded_chars("http://example.com/a\x7f"
+									   "b"));
+	TEST_CHECK(url_has_unencoded_chars(string_view("http://example.com/a\0b", 22)));
+
 	// test resolve_redirect_location
 
 	TEST_EQUAL(aux::resolve_redirect_location("http://example.com/a/b", "a")
@@ -839,6 +851,45 @@ TORRENT_TEST(overflow_content_range_begin)
 		= feed_bytes(parser, chunked_input);
 
 	TEST_CHECK(std::get<2>(received) == true);
+}
+
+namespace {
+
+std::optional<seconds32> retry_after(char const* value)
+{
+	std::string const input =
+		std::string("HTTP/1.1 503 Service Unavailable\r\nRetry-After: ") + value + "\r\n\r\n";
+
+	aux::http_parser parser;
+	std::tuple<int, int, bool> const received = feed_bytes(parser, input);
+	TEST_CHECK(std::get<2>(received) == false);
+	return parser.header_duration("retry-after");
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(header_duration)
+{
+	TEST_CHECK(retry_after("120") == seconds32(120));
+	TEST_CHECK(retry_after("604800") == seconds32(604800));
+
+	TEST_CHECK(!retry_after("0"));
+	TEST_CHECK(!retry_after("-1"));
+	TEST_CHECK(!retry_after("foo"));
+	TEST_CHECK(!retry_after(""));
+}
+
+TORRENT_TEST(header_duration_overflow)
+{
+	// the duration is added to a 32 bit time point. Values that don't fit, or
+	// that would overflow that addition, are limited to a week
+	seconds32 const week(7 * 24 * 60 * 60);
+	TEST_CHECK(retry_after("604801") == week);
+	TEST_CHECK(retry_after("2147483647") == week);
+	TEST_CHECK(retry_after("2147483648") == week);
+	TEST_CHECK(retry_after("4294967297") == week);
+	TEST_CHECK(retry_after("99999999999") == week);
+	TEST_CHECK(retry_after("9999999999999999999999999999") == week);
 }
 
 TORRENT_TEST(missing_chunked_header)
