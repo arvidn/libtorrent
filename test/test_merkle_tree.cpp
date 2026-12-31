@@ -515,6 +515,29 @@ TORRENT_TEST(build_sparse_vector_drops_leafs)
 	}
 }
 
+TORRENT_TEST(drop_block_layer)
+{
+	int const first_leaf = merkle_first_leaf(num_leafs);
+
+	// multiple pieces, and a file smaller than a piece
+	for (int const blocks_per_piece : {4, 1024})
+	{
+		aux::merkle_tree t(num_blocks, blocks_per_piece, f[0].data());
+		set_all_blocks(t);
+		auto const resume = t.build_sparse_vector();
+
+		t.drop_block_layer();
+		TEST_CHECK(!t.has_node(first_leaf));
+		TEST_CHECK(t.build_sparse_vector() == resume);
+
+		// a re-check must still tell good blocks from bad ones
+		for (int i = 0; i < num_blocks; ++i)
+			t.set_block(i, i == 2 ? rand_sha256() : f[first_leaf + i]);
+		TEST_CHECK(!t.blocks_verified(0, 4));
+		set_all_blocks(t);
+	}
+}
+
 TORRENT_TEST(build_sparse_vector_full_tree_incomplete_piece_layer)
 {
 	int const blocks_per_piece = 4;

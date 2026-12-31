@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* don't keep v2 block hashes in memory once a torrent is seeding
 	* don't store file renames that don't change the name
 	* fix binding sockets to a network device on macOS, for IPv6 and on macOS 14 and earlier
 	* only seeds can be in super-seeding mode
