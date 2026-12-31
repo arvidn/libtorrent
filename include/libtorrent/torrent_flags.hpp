@@ -115,8 +115,11 @@ namespace torrent_flags {
 	// This flag is not saved by write_resume_data().
 	constexpr torrent_flags_t update_subscribe = 7_bit;
 
-	// sets the torrent into super seeding/initial seeding mode. If the torrent
-	// is not a seed, this flag has no effect.
+	// sets the torrent into super seeding/initial seeding mode. Only seeds
+	// can be in super seeding mode. Setting this flag on a torrent that has
+	// finished checking and is not a seed has no effect. If it's set before
+	// the torrent has finished checking its files (including when adding it),
+	// it is cleared once checking completes, unless the torrent is a seed.
 	constexpr torrent_flags_t super_seeding = 8_bit;
 
 	// sets the sequential download state for the torrent. In this mode the

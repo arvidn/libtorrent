@@ -195,6 +195,19 @@ void send_suggest_piece(tcp::socket& s, int piece)
 	if (ec) TEST_ERROR(ec.message());
 }
 
+void send_have(tcp::socket& s, int piece)
+{
+	log("==> have: %d", piece);
+	using namespace lt::aux;
+	char msg[] = "\0\0\0\x05\x04\0\0\0\0";
+	char* ptr = msg + 5;
+	write_int32(piece, ptr);
+	error_code ec;
+	boost::asio::write(s, boost::asio::buffer(msg, 9), boost::asio::transfer_all(), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+}
+
 void send_keepalive(tcp::socket& s)
 {
 	log("==> keepalive");
@@ -470,7 +483,8 @@ std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s,
 	bool const dht = false,
 	torrent_flags_t const flags = torrent_flags_t{},
 	torrent_handle* th = nullptr,
-	int const num_pieces = 13)
+	int const num_pieces = 13,
+	int const announce_port = 0)
 {
 	std::ofstream out_file;
 	std::ofstream* file = nullptr;
@@ -503,6 +517,7 @@ std::shared_ptr<torrent_info const> setup_peer(tcp::socket& s,
 	sett.set_int(settings_pack::out_enc_policy, settings_pack::pe_disabled);
 	sett.set_bool(settings_pack::enable_outgoing_utp, false);
 	sett.set_bool(settings_pack::enable_incoming_utp, false);
+	sett.set_int(settings_pack::announce_port, announce_port);
 #if TORRENT_ABI_VERSION == 1
 	sett.set_bool(settings_pack::rate_limit_utp, true);
 #endif
@@ -848,6 +863,59 @@ TORRENT_TEST(suggested_piece_survives_metadata)
 	TEST_EQUAL(read_request_piece(s, recv_buffer), suggested_piece);
 	s.close();
 }
+
+#ifndef TORRENT_DISABLE_SUPERSEEDING
+// until we have the metadata, the size of a peer's bitfield is whatever its
+// HAVE and BITFIELD messages made it. When the metadata is received, the
+// connections are initialized one at a time, and for a super seeding torrent
+// the first one asks all the other ones which pieces they have
+TORRENT_TEST(have_before_metadata_super_seeding)
+{
+	info_hash_t ih;
+	torrent_handle th;
+	std::shared_ptr<lt::session> ses;
+	io_context ios;
+	tcp::socket s1(ios);
+	auto const ti =
+		setup_peer(s1, ios, ih, ses, true, true, false, torrent_flags::super_seeding, &th);
+	TEST_CHECK(ti->num_pieces() > 1);
+
+	tcp::socket s2(ios);
+	error_code ec;
+	s2.connect(ep("127.0.0.1", ses->listen_port()), ec);
+	if (ec)
+		TEST_ERROR(ec.message());
+
+	char recv_buffer[1000];
+	do_handshake(s1, ih, recv_buffer);
+	do_handshake(s2, ih, recv_buffer, 'b');
+
+	// this makes the bitfield of each peer a single bit
+	send_have(s1, 0);
+	send_have(s2, 0);
+	if (!wait_for_counter(*ses, "ses.num_incoming_have", 2))
+	{
+		TEST_ERROR("expected two have messages");
+		return;
+	}
+	print_session_log(*ses);
+
+	TEST_CHECK(th.set_metadata(ti->info_section()));
+	print_session_log(*ses);
+
+	std::vector<peer_info> pi;
+	th.get_peer_info(pi);
+	TEST_EQUAL(int(pi.size()), 2);
+	for (auto const& p : pi)
+	{
+		TEST_EQUAL(p.pieces.size(), ti->num_pieces());
+		TEST_EQUAL(p.pieces.count(), 1);
+	}
+
+	s1.close();
+	s2.close();
+}
+#endif // TORRENT_DISABLE_SUPERSEEDING
 
 #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES
 TORRENT_TEST(reject_predictive_piece_requests)
@@ -1513,6 +1581,37 @@ TORRENT_TEST(extension_handshake_listen_port)
 	TEST_CHECK(announce_listen_port(65558, false) != 22);
 	TEST_CHECK(announce_listen_port(0x100000016, false) != 22);
 	TEST_CHECK(announce_listen_port(22, true) != 22);
+}
+
+TORRENT_TEST(extension_handshake_announce_port)
+{
+	auto const outgoing_port = [](int const announce_port) {
+		info_hash_t ih;
+		std::shared_ptr<lt::session> ses;
+		io_context ios;
+		tcp::socket s(ios);
+		setup_peer(
+			s, ios, ih, ses, false, false, false, torrent_flags_t{}, nullptr, 13, announce_port);
+
+		char recv_buffer[1000];
+		do_handshake(s, ih, recv_buffer);
+		entry const extensions = read_extension_handshake(s, recv_buffer);
+		int const p = int(extensions["p"].integer());
+		int const listen_port = ses->listen_port();
+		s.close();
+		wait_for_disconnect(*ses, "ses");
+		return std::pair<int, int>{p, listen_port};
+	};
+
+	{
+		auto const [p, listen_port] = outgoing_port(0);
+		TEST_EQUAL(p, listen_port);
+	}
+	{
+		auto const [p, listen_port] = outgoing_port(9641);
+		TEST_CHECK(listen_port != 9641);
+		TEST_EQUAL(p, 9641);
+	}
 }
 #endif // TORRENT_DISABLE_EXTENSIONS
 
