@@ -6151,6 +6151,9 @@ namespace {
 		};
 
 		m_dht->start(cb);
+
+		// the timer is not re-armed while the DHT is disabled
+		update_dht_announce_interval();
 	}
 
 	void session_impl::stop_dht()
