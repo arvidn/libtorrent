@@ -2076,7 +2076,7 @@ namespace aux {
 
 			// the number of concurrent search request the node will send when
 			// announcing and refreshing the routing table. This parameter is called
-			// alpha in the kademlia paper
+			// alpha in the kademlia paper. It's clamped to the range [1, 127]
 			dht_search_branching,
 
 			// the maximum number of failed tries to contact a node before it is
