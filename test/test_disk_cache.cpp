@@ -1377,3 +1377,49 @@ TORRENT_TEST(truncated_v2_piece_v2)
 TORRENT_TEST(truncated_v2_piece_hybrid)
 	{ test_piece_size2_smaller_than_piece_size(test_mode::v1 | test_mode::v2); }
 
+	// a hybrid block whose buffer is owned by the v2 hash queue is not damaged by
+	// being flushed if a hasher is in flight, because the drain re-parks the
+	// buffer for it. With no hasher in flight, the drain drops the buffer
+	TORRENT_TEST(flush_queue_owned_block_damage)
+	{
+		for (bool const hashing : {true, false})
+		{
+			cache_fixture f(2, test_mode::v1 | test_mode::v2);
+			f.insert(0_piece, 1);
+
+			auto const drain = [&] {
+				jobqueue_t posted;
+				f.cache.drain_v2_hash_queue([](std::shared_ptr<aux::pread_storage> const&,
+												piece_index_t,
+												int,
+												sha256_hash const&) {},
+					posted,
+					[](jobqueue_t, disk_job*) {});
+			};
+
+			if (hashing)
+			{
+				auto const hash_job = std::make_unique<pread_disk_job>();
+				hash_job->action = job::hash{{}, 0_piece, span<sha256_hash>{}, sha1_hash{}};
+				auto const res = f.cache.hash_piece(f.loc(0_piece),
+					hash_job.get(),
+					[&](aux::piece_hasher*, std::uint16_t, span<char const*>) {
+						TEST_EQUAL(f.flush(0), 1);
+						drain();
+						TEST_EQUAL(f.cache.stats().unhashed_blocks, 1);
+					});
+				TEST_CHECK(res == disk_cache::hash_piece_result::completed);
+				TEST_EQUAL(f.cache.stats().damaged_pieces, 0);
+			}
+			else
+			{
+				TEST_EQUAL(f.flush(0), 1);
+				drain();
+				TEST_EQUAL(f.cache.stats().unhashed_blocks, 0);
+				TEST_EQUAL(f.cache.stats().damaged_pieces, 1);
+			}
+			f.flush();
+			f.flush_storage_for();
+			TEST_EQUAL(f.alloc.live, 0);
+		}
+	}
