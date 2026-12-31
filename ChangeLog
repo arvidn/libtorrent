@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* don't store file renames that don't change the name
 	* only seeds can be in super-seeding mode
 	* bump default disk cache to 200 MiB
 	* fix whole_pieces_threshold never taking effect for torrents with pieces larger than 8 MiB
