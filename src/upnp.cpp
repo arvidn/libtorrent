@@ -1615,6 +1615,7 @@ void upnp::on_upnp_unmap_response(error_code const& e
 		, portmap_transport::upnp, m_listen_handle);
 
 	d.mapping[mapping].protocol = portmap_protocol::none;
+	d.mapping[mapping].expires = max_time();
 
 	// free the slot in global mappings
 	auto pred = [mapping](rootdevice const& rd)
@@ -1651,6 +1652,9 @@ void upnp::on_expire(error_code const& ec)
 			if (d.mapping[m].expires <= now)
 			{
 				d.mapping[m].act = portmap_action::add;
+				// update_map() may skip this mapping. Make sure we don't fire
+				// again immediately
+				d.mapping[m].expires = now + seconds(30);
 				update_map(d, m);
 			}
 			if (d.mapping[m].expires < next_expire)
