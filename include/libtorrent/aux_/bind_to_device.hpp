@@ -69,7 +69,7 @@ struct bind_to_device
 
 private:
 	char const* m_value;
-	};
+};
 
 	template <typename T>
 	void bind_device(T& sock, char const* device, error_code& ec)
