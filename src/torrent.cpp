@@ -9591,6 +9591,11 @@ namespace {
 	{
 		maybe_done_flushing();
 
+		// a seed only needs the block hashes to answer hash requests for
+		// individual blocks, they're not worth the space
+		for (auto& tree : m_merkle_trees)
+			tree.drop_block_layer();
+
 		set_state(torrent_status::seeding);
 		update_state_timers();
 

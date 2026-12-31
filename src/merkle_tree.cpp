@@ -1055,6 +1055,18 @@ namespace {
 		}
 	}
 
+	void merkle_tree::drop_block_layer()
+	{
+		INVARIANT_CHECK;
+		if (m_mode != mode_t::block_layer || m_blocks_per_piece_log == 0)
+			return;
+
+		// the piece hash of a file with a single piece is the root, not padded
+		// to a full piece
+		m_tree = num_pieces() == 1 ? aux::vector<sha256_hash>(1, root()) : get_piece_layer();
+		m_mode = mode_t::piece_layer;
+	}
+
 	void merkle_tree::optimize_storage_piece_layer()
 	{
 		INVARIANT_CHECK;
