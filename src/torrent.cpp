@@ -5806,6 +5806,11 @@ bool trigger_announce(aux::session_interface& ses,
 	{
 		if (on == m_super_seeding) return;
 
+		// until the files are checked we don't know whether we're a seed, the
+		// request is resolved once checking completes
+		if (on && m_files_checked && !is_seed())
+			return;
+
 		m_super_seeding = on;
 		set_need_save_resume(torrent_handle::if_state_changed);
 		state_updated();
@@ -6227,16 +6232,21 @@ bool trigger_announce(aux::session_interface& ses,
 		need_picker();
 
 		bool const was_finished = is_finished();
+#ifndef TORRENT_DISABLE_STREAMING
+		// this resets the piece priority, so it has to happen first
+		if (priority == dont_download)
+			remove_time_critical_piece(index);
+#endif // TORRENT_DISABLE_STREAMING
 		bool const filter_updated = m_picker->set_piece_priority(index, priority);
 
 		update_gauge();
 
 		if (filter_updated)
 		{
+			// we need to save this new state
+			set_need_save_resume(torrent_handle::if_config_changed);
+
 			update_peer_interest(was_finished);
-#ifndef TORRENT_DISABLE_STREAMING
-			if (priority == dont_download) remove_time_critical_piece(index);
-#endif // TORRENT_DISABLE_STREAMING
 		}
 
 	}

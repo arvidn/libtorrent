@@ -66,8 +66,8 @@ struct TORRENT_EXTRA_EXPORT traversal_algorithm
 	traversal_algorithm(node& dht_node, node_id const& target);
 	traversal_algorithm(traversal_algorithm const&) = delete;
 	traversal_algorithm& operator=(traversal_algorithm const&) = delete;
-	int invoke_count() const { TORRENT_ASSERT(m_invoke_count >= 0); return m_invoke_count; }
-	int branch_factor() const { TORRENT_ASSERT(m_branch_factor >= 0); return m_branch_factor; }
+	int invoke_count() const { return m_invoke_count; }
+	int branch_factor() const { return m_branch_factor; }
 
 	node& get_node() const { return m_node; }
 
@@ -120,13 +120,13 @@ private:
 	void restore_branch_factor();
 
 	node_id const m_target;
-	std::int8_t m_invoke_count = 0;
-	std::int8_t m_branch_factor = 3;
 	// the number of elements at the beginning of m_results that are sorted by
 	// node_id.
 	std::int16_t m_sorted_results = 0;
 	std::int16_t m_responses = 0;
 	std::int16_t m_timeouts = 0;
+	std::uint8_t m_invoke_count = 0;
+	std::uint8_t m_branch_factor = 3;
 
 	// set to true when done() is called, and will prevent adding new results, as
 	// they would never be serviced and the whole traversal algorithm would stall
