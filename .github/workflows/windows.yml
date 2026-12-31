@@ -30,7 +30,7 @@ jobs:
              - config: webtorrent=off address-model=32 crypto=built-in
              - config: webtorrent=off address-model=64
              - config: webtorrent=off release
-             # the only b2 build of libdatachannel's Jamfile (and its patch)
+             # the only b2 build of libdatachannel's Jamfile
              # that runs tests. The cmake job covers 64-bit webtorrent
              - config: webtorrent=on address-model=32 crypto=openssl openssl-include="C:/Program Files/OpenSSL/include" openssl-lib="C:/Program Files/OpenSSL/lib"
                webtorrent: true
@@ -44,11 +44,6 @@ jobs:
            submodules: ${{ matrix.webtorrent && 'recursive' || 'true' }}
            fetch-depth: 1
            filter: tree:0
-
-      - name: patch libdatachannel (windows 32/64-bit builds)
-        if: matrix.webtorrent
-        run: git apply ../patch-libdatachannel-32bit-builds.patch
-        working-directory: deps/libdatachannel
 
       - name: install openssl
         if: matrix.webtorrent
@@ -218,10 +213,6 @@ jobs:
            submodules: recursive
            fetch-depth: 1
            filter: tree:0
-
-      - name: patch libdatachannel (windows 32/64-bit builds)
-        run: git apply ../patch-libdatachannel-32bit-builds.patch
-        working-directory: deps/libdatachannel
 
       - name: install boost
         run: |
