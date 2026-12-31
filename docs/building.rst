@@ -281,7 +281,7 @@ Build features
 +--------------------------+----------------------------------------------------+
 | boost build feature      | values                                             |
 +==========================+====================================================+
-| ``cxxstd``               | The version of C++ to use, e.g. ``11``, ``14``,    |
+| ``cxxstd``               | The version of C++ to use, ``17`` or later, e.g.   |
 |                          | ``17``, ``20``. The C++ version *may* affect the   |
 |                          | libtorrent ABI (the ambition is to avoid that).    |
 +--------------------------+----------------------------------------------------+
@@ -314,9 +314,8 @@ Build features
 | ``dht``                  | * ``on`` - build with DHT support                  |
 |                          | * ``off`` - build without DHT support.             |
 +--------------------------+----------------------------------------------------+
-| ``asserts``              | * ``auto`` - asserts are on if in debug mode       |
+| ``asserts``              | * ``off`` - (default) asserts are disabled         |
 |                          | * ``on`` - asserts are on, even in release mode    |
-|                          | * ``off`` - asserts are disabled                   |
 |                          | * ``production`` - assertion failures are logged   |
 |                          |   to ``asserts.log`` in the current working        |
 |                          |   directory, but won't abort the process.          |
@@ -340,7 +339,7 @@ Build features
 |                          |   and libcrypto to use for SHA-1 hashing.          |
 |                          |   This also enables HTTPS-tracker support and      |
 |                          |   support for bittorrent over SSL.                 |
-|                          | * ``built-in`` - (default) uses built-in SHA-1     |
+|                          | * ``built-in`` - uses built-in SHA-1               |
 |                          |   implementation. In macOS/iOS it uses             |
 |                          |   CommonCrypto SHA-1 implementation.               |
 |                          | * ``wolfssl`` - links against wolfssl to use it    |
@@ -371,14 +370,14 @@ Build features
 |                          |   run-time library (default).                      |
 +--------------------------+----------------------------------------------------+
 | ``variant``              | * ``debug`` - builds libtorrent with debug         |
-|                          |   information and invariant checks.                |
+|                          |   information.                                     |
 |                          | * ``release`` - builds libtorrent in release mode  |
 |                          |   without invariant checks and with optimization.  |
 |                          | * ``profile`` - builds libtorrent with profile     |
 |                          |   information.                                     |
 +--------------------------+----------------------------------------------------+
-| ``invariant-checks``     | This setting only affects debug builds (where      |
-|                          | ``NDEBUG`` is not defined). It defaults to ``on``. |
+| ``invariant-checks``     | This setting requires ``asserts`` to be enabled.   |
+|                          | It defaults to ``off``.                            |
 |                          |                                                    |
 |                          | * ``on`` - internal invariant checks are enabled.  |
 |                          | * ``off`` - internal invariant checks are          |
