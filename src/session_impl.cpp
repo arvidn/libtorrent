@@ -374,6 +374,72 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 		});
 	}
 
+	namespace {
+
+	struct policy_prefix
+	{
+		address_v6::bytes_type bytes;
+		int len;
+	};
+
+	// RFC 6724 section 2.1, the default policy table, except ::/0
+	policy_prefix const policy_table[] = {
+		{{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}, 128}, // ::1
+		{{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}}, 96}, // ::ffff:0:0/96
+		{{{}}, 96}, // ::/96
+		{{{0x20, 0x01}}, 32}, // 2001::/32
+		{{{0x20, 0x02}}, 16}, // 2002::/16
+		{{{0x3f, 0xfe}}, 16}, // 3ffe::/16
+		{{{0xfe, 0xc0}}, 10}, // fec0::/10
+		{{{0xfc}}, 7}, // fc00::/7
+	};
+
+	bool has_prefix(address_v6::bytes_type const& a, policy_prefix const& p)
+	{
+		int const n = p.len / 8;
+		if (!std::equal(a.begin(), a.begin() + n, p.bytes.begin())) return false;
+		int const bits = p.len % 8;
+		if (bits == 0) return true;
+		int const mask = 0xff << (8 - bits);
+		return ((a[std::size_t(n)] ^ p.bytes[std::size_t(n)]) & mask) == 0;
+	}
+
+	// the policy table entry a falls under, nullptr for ::/0
+	policy_prefix const* find_policy(address const& a)
+	{
+		if (!a.is_v6()) return nullptr;
+		auto const b = a.to_v6().to_bytes();
+		for (auto const& p : policy_table)
+			if (has_prefix(b, p)) return &p;
+		return nullptr;
+	}
+
+	// a preferred native global address on the same device wins (RFC 6724 rules 3, 5, 6)
+	bool never_source_for_global(span<ip_interface const> const ifs
+		, ip_interface const& ipface)
+	{
+		if (!find_policy(ipface.interface_address)) return false;
+		string_view const name(ipface.name);
+		return std::any_of(ifs.begin(), ifs.end(), [&](ip_interface const& i)
+		{
+			return i.preferred
+				&& i.interface_address.is_v6()
+				&& name == i.name
+				&& is_global(i.interface_address)
+				&& !find_policy(i.interface_address);
+		});
+	}
+
+	// RFC 6724 rule 6: still the source for its own prefix, e.g. a ULA for fc00::/7
+	bool same_policy_prefix(address const& local, address const& remote)
+	{
+		if (!remote.is_v6()) return false;
+		policy_prefix const* p = find_policy(local);
+		return p && has_prefix(remote.to_v6().to_bytes(), *p);
+	}
+
+	} // anonymous namespace
+
 	// To comply with BEP 45 multi homed clients must run separate DHT nodes
 	// on each interface they use to talk to the DHT. This is enforced
 	// by prohibiting creating a listen socket on [::] and 0.0.0.0. Instead the list of
@@ -428,7 +494,8 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 					|| (!is_global(ipface.interface_address)
 						&& !(ipface.flags & if_flags::pointopoint)
 						&& has_any_internet_route(routes)
-						&& !has_internet_route(ipface.name, family(ipface.interface_address), routes));
+						&& !has_internet_route(ipface.name, family(ipface.interface_address), routes))
+					|| never_source_for_global(ifs, ipface);
 
 				eps.emplace_back(ipface.interface_address, uep.port, uep.device
 					, uep.ssl, uep.flags | listen_socket_t::was_expanded
@@ -480,7 +547,7 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 		if (local_endpoint.address() == addr) return true;
 		if (local_endpoint.address().is_unspecified()) return true;
 		if (match_addr_mask(addr, local_endpoint.address(), netmask)) return true;
-		return !(flags & local_network);
+		return !(flags & local_network) || same_policy_prefix(local_endpoint.address(), addr);
 	}
 
 	void session_impl::init_peer_class_filter(bool unlimited_local)
@@ -2227,7 +2294,8 @@ namespace {
 
 				bool const local = iface.local
 					|| ipface.interface_address.is_loopback()
-					|| is_link_local(ipface.interface_address);
+					|| is_link_local(ipface.interface_address)
+					|| never_source_for_global(ifs, ipface);
 
 				eps.emplace_back(ipface.interface_address, iface.port, iface.device
 					, ssl, flags | (local ? listen_socket_t::local_network : listen_socket_flags_t{}));
@@ -5403,7 +5471,9 @@ namespace {
 					with_gateways.push_back(ls);
 
 				if (ls->flags & listen_socket_t::proxy
-					|| match_addr_mask(ls->local_endpoint.address(), remote_address, ls->netmask))
+					|| match_addr_mask(ls->local_endpoint.address(), remote_address, ls->netmask)
+					|| ((ls->flags & listen_socket_t::local_network)
+						&& same_policy_prefix(ls->local_endpoint.address(), remote_address)))
 				{
 					// is this better than the previous match?
 					match = ls;
