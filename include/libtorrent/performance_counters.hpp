@@ -367,6 +367,13 @@ namespace libtorrent {
 			// i.e. wasted speculative I/O
 			num_read_ahead_wasted_blocks,
 
+			flush_complete_blocks,
+			flush_cheap_blocks,
+			flush_expensive_blocks,
+			num_damaged_pieces,
+			num_pieces_read_back,
+			back_pressure_time,
+
 			num_stats_counters
 		};
 

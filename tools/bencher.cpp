@@ -28,8 +28,10 @@ see LICENSE file.
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -983,11 +985,16 @@ namespace merkle_bench {
 		}));
 
 		int const leaf_idx = lt::merkle_first_leaf(padded_leafs);
-		results.emplace_back("merkle: create proof 16 times", analyze([&] {
-			for (int i = 0; i < 16; ++i)
+		results.emplace_back("merkle: create proof 64 times", analyze([&] {
+			// the uncle hashes go to a sink rather than a vector, so the
+			// allocator doesn't dominate the cost
+			for (int i = 0; i < 64; ++i)
 			{
-				auto const proof = make_proof(tree, leaf_idx);
-				do_not_optimize(proof);
+				for (int cursor = leaf_idx; cursor != 0; cursor = lt::merkle_get_parent(cursor))
+				{
+					sha256_hash const sink = tree[std::size_t(lt::merkle_get_sibling(cursor))];
+					do_not_optimize(sink);
+				}
 			}
 		}));
 
@@ -1185,17 +1192,13 @@ void run(std::vector<std::pair<char const*, measurement>>& results)
 
 } // namespace tl_bench
 
-int main()
-try
-{
-	if (!RUNNING_ON_VALGRIND)
-		throw std::runtime_error("must be run under callgrind, see run_bencher.py");
-
-	reseed_rng();
-
-	std::vector<std::pair<char const*, measurement>> results;
+using benchmark_results = std::vector<std::pair<char const*, measurement>>;
 
 #if !defined TORRENT_DISABLE_ENCRYPTION
+namespace crypto_bench {
+
+void run(benchmark_results& results)
+{
 	using namespace lt::aux;
 
 	// key generation: random secret + (2 ^ secret) % prime
@@ -1239,24 +1242,56 @@ try
 		auto const ret = rc4_enc.encrypt(iovec);
 		do_not_optimize(ret);
 	}));
+}
+
+} // namespace crypto_bench
 #endif
 
+void run_load_torrent(benchmark_results& results, char const* filename)
+{
+	std::vector<char> const buf = read_file(fs::path("bench-torrents") / filename);
+	measurement const s = analyze([&] {
+		auto const atp = lt::load_torrent_buffer(buf);
+		do_not_optimize(atp);
+	});
+	results.emplace_back(filename, s);
+}
+
+// without an argument, prints the number of benchmark groups. With one, runs
+// the group with that index. run_bencher.py runs every group in a process of
+// its own, so its heap layout doesn't depend on what the other groups
+// allocated and freed
+int main(int argc, char const* argv[])
+try
+{
+	std::vector<std::function<void(benchmark_results&)>> groups;
+#if !defined TORRENT_DISABLE_ENCRYPTION
+	groups.emplace_back(&crypto_bench::run);
+#endif
 	for (char const* filename : benchmark_cases)
+		groups.emplace_back([filename](benchmark_results& r) { run_load_torrent(r, filename); });
+	groups.emplace_back(&pp_bench::run);
+	groups.emplace_back(&pl_bench::run);
+	groups.emplace_back(&ipf_bench::run);
+	groups.emplace_back(&merkle_bench::run);
+	groups.emplace_back(&tl_bench::run);
+
+	if (argc < 2)
 	{
-		std::vector<char> const buf = read_file(fs::path("bench-torrents") / filename);
-		measurement const s = analyze([&] {
-			auto const atp = lt::load_torrent_buffer(buf);
-			do_not_optimize(atp);
-		});
-		results.emplace_back(filename, s);
+		std::cout << groups.size() << "\n";
+		return 0;
 	}
 
-	pp_bench::run(results);
-	pl_bench::run(results);
-	ipf_bench::run(results);
-	merkle_bench::run(results);
-	tl_bench::run(results);
+	if (!RUNNING_ON_VALGRIND)
+		throw std::runtime_error("must be run under callgrind, see run_bencher.py");
 
+	int const group = std::atoi(argv[1]);
+	if (group < 0 || group >= int(groups.size()))
+		throw std::runtime_error("no such benchmark group: " + std::string(argv[1]));
+
+	reseed_rng();
+	benchmark_results results;
+	groups[std::size_t(group)](results);
 	print_manifest(results);
 }
 catch (std::exception const& e)

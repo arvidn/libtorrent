@@ -23,6 +23,26 @@ namespace libtorrent::aux {
 	{}
 
 namespace {
+// capped per family so that one can't crowd out the other
+constexpr int max_addresses_per_family = 64;
+
+std::vector<address> limit_addresses(tcp::resolver::results_type const& ips)
+{
+	int budget_v4 = max_addresses_per_family;
+	int budget_v6 = max_addresses_per_family;
+	std::vector<address> ret;
+	for (auto const& i : ips)
+	{
+		address const a = i.endpoint().address();
+		int& budget = a.is_v4() ? budget_v4 : budget_v6;
+		if (budget == 0)
+			continue;
+		--budget;
+		ret.push_back(a);
+	}
+	return ret;
+}
+
 	void callback(resolver_interface::callback_t h
 		, error_code const& ec, std::vector<address> const& ips)
 	{
@@ -74,13 +94,11 @@ namespace {
 
 		dns_cache_entry& ce = m_cache[hostname];
 		ce.last_seen = time_now();
-		ce.addresses.clear();
-		for (auto i : ips)
-			ce.addresses.push_back(i.endpoint().address());
+		ce.addresses = std::make_shared<std::vector<address> const>(limit_addresses(ips));
 
 		auto const range = m_callbacks.equal_range(hostname);
 		for (auto c = range.first; c != range.second; ++c)
-			callback(std::move(c->second), ec, ce.addresses);
+			callback(std::move(c->second), ec, *ce.addresses);
 		m_callbacks.erase(range.first, range.second);
 
 		// if m_cache grows too big, weed out the
@@ -120,8 +138,7 @@ namespace {
 			if ((flags & resolver_interface::cache_only)
 				|| i->second.last_seen + m_timeout >= time_now())
 			{
-				std::vector<address> ips = i->second.addresses;
-				post(m_ios, [h, ec, ips] { callback(h, ec, ips); });
+				post(m_ios, [h, ec, ips = i->second.addresses] { callback(h, ec, *ips); });
 				return;
 			}
 		}

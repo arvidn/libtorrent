@@ -50,27 +50,40 @@ static void post_torrent(lt::session& ses, torrent_handle const& th, Fun fun)
 // / rtc_stream / peer_connection / piece-picker path exactly the way a real
 // WebSocket tracker relay would, minus the wire protocol itself (which is
 // covered separately by the websocket_tracker_connection parsing tests).
-static void connect_rtc_peers(
-	lt::session& ses1, torrent_handle const& tor1, lt::session& ses2, torrent_handle const& tor2)
+// offer_aborted means tor1 is expected to be paused before its offer is
+// gathered, which aborts the offer batch
+static void connect_rtc_peers(lt::session& ses1,
+	torrent_handle const& tor1,
+	lt::session& ses2,
+	torrent_handle const& tor2,
+	bool const offer_aborted = false)
 {
 	using aux::request_callback;
 	using aux::rtc_answer;
 	using aux::rtc_offer;
 
-	// on_rtc_offer() asserts the receiving torrent already has its own
-	// rtc_signaling object, so make sure tor2 has one before we hand it
-	// tor1's offer. The offer this generates is never used.
+	// on_rtc_offer() drops offers unless the receiving torrent already has
+	// its own rtc_signaling object, so make sure tor2 has one before we hand
+	// it tor1's offer. The offer this generates is never used.
 	post_torrent(ses2, tor2, [](aux::torrent& t2) {
 		static_cast<request_callback&>(t2).generate_rtc_offers(
 			1, [](error_code const&, std::vector<rtc_offer> const&) {});
 	});
 
-	post_torrent(ses1, tor1, [&ses1, &ses2, tor1, tor2](aux::torrent& t1) {
+	post_torrent(ses1, tor1, [&ses1, &ses2, tor1, tor2, offer_aborted](aux::torrent& t1) {
 		static_cast<request_callback&>(t1).generate_rtc_offers(1,
-			[&ses1, &ses2, tor1, tor2](error_code const& ec, std::vector<rtc_offer> const& offers) {
+			[&ses1, &ses2, tor1, tor2, offer_aborted](
+				error_code const& ec, std::vector<rtc_offer> const& offers) {
+				if (offer_aborted)
+				{
+					TEST_EQUAL(ec, error_code(boost::asio::error::operation_aborted));
+					TEST_CHECK(offers.empty());
+					return;
+				}
 				TEST_CHECK(!ec);
 				TEST_CHECK(!offers.empty());
-				if (ec || offers.empty()) return;
+				if (ec || offers.empty())
+					return;
 
 				rtc_offer offer = offers[0];
 				offer.answer_callback = [&ses1, tor1](peer_id const&, rtc_answer const& answer) {
@@ -260,6 +273,73 @@ static void test_webtorrent_ip_filter(bool const filter_offerer)
 	p2 = ses2.abort();
 }
 
+// a paused torrent must not take WebRTC peers. pause_answerer selects
+// whether tor2 refuses the offer, or tor1's pending offer is aborted
+static void test_webtorrent_paused(bool const pause_answerer)
+{
+	std::string const suffix = pause_answerer ? "_webtorrent_paused1" : "_webtorrent_paused2";
+
+	error_code ec;
+	filesystem::remove_all("tmp1" + suffix);
+	filesystem::remove_all("tmp2" + suffix);
+
+	session_proxy p1;
+	session_proxy p2;
+
+	settings_pack const pack = settings();
+	session_params const sp(pack);
+	lt::session ses1(sp);
+	lt::session ses2(sp);
+
+	int const piece_size = 16 * 1024;
+
+	create_directory("tmp1" + suffix, ec);
+	std::ofstream file(combine_path("tmp1" + suffix, "temporary"));
+	add_torrent_params atp = ::create_torrent(&file, "temporary", piece_size, 9, false);
+	file.close();
+
+	atp.flags &= ~torrent_flags::paused;
+	atp.flags &= ~torrent_flags::auto_managed;
+
+	torrent_handle tor1;
+	torrent_handle tor2;
+	std::tie(tor1, tor2, std::ignore) =
+		setup_transfer(&ses1, &ses2, nullptr, setup_flags_t{}, suffix, piece_size, &atp);
+
+	connect_rtc_peers(ses1, tor1, ses2, tor2, !pause_answerer);
+
+	// queued on the network thread behind generate_rtc_offers(), and ahead
+	// of the offer and answer, which wait for ICE gathering
+	torrent_handle const& paused_tor = pause_answerer ? tor2 : tor1;
+	paused_tor.pause();
+
+	int rtc_connects = 0;
+	auto const check_connect = [&](alert const* a) {
+		if (alert_cast<peer_connect_alert>(a))
+			++rtc_connects;
+		return false;
+	};
+
+	auto const start_time = lt::clock_type::now();
+	while (lt::clock_type::now() - start_time < 5s)
+	{
+		ses2.wait_for_alert(200ms);
+
+		print_alerts(ses1, "ses1", false, false, check_connect);
+		print_alerts(ses2, "ses2", false, false, check_connect);
+
+		if (rtc_connects > 0 || tor2.status().is_seeding)
+			break;
+	}
+
+	TEST_EQUAL(rtc_connects, 0);
+	TEST_CHECK(!tor2.status().is_seeding);
+	TEST_EQUAL(paused_tor.status().num_peers, 0);
+
+	p1 = ses1.abort();
+	p2 = ses2.abort();
+}
+
 TORRENT_TEST(webtorrent_transfer) { test_webtorrent_transfer(false); }
 
 TORRENT_TEST(webtorrent_transfer_metadata) { test_webtorrent_transfer(true); }
@@ -267,6 +347,10 @@ TORRENT_TEST(webtorrent_transfer_metadata) { test_webtorrent_transfer(true); }
 TORRENT_TEST(webtorrent_ip_filter_offerer) { test_webtorrent_ip_filter(true); }
 
 TORRENT_TEST(webtorrent_ip_filter_answerer) { test_webtorrent_ip_filter(false); }
+
+TORRENT_TEST(webtorrent_paused_answerer) { test_webtorrent_paused(true); }
+
+TORRENT_TEST(webtorrent_paused_offerer) { test_webtorrent_paused(false); }
 
 #else
 

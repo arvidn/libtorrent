@@ -257,12 +257,17 @@ jobs:
       strategy:
          matrix:
            include:
-             - config: webtorrent=off address-model=64
-               msys2_pkg: mingw-w64-x86_64
+             - config: webtorrent=off address-model=64 crypto=openssl-shared
                msystem: MINGW64
-             - config: webtorrent=off address-model=32
-               msys2_pkg: mingw-w64-i686
+               install: >-
+                 mingw-w64-x86_64-gcc
+                 mingw-w64-x86_64-openssl
+                 mingw-w64-x86_64-python
+             # MSYS2 only ships the toolchain for MINGW32, no openssl or
+             # python. The tests need python, so only build them
+             - config: webtorrent=off address-model=32 crypto=built-in testing.execute=off
                msystem: MINGW32
+               install: mingw-w64-i686-gcc
 
       steps:
       - name: checkout
@@ -289,10 +294,7 @@ jobs:
           release: false
           update: true
           msystem: ${{ matrix.msystem }}
-          install: >-
-            ${{ matrix.msys2_pkg }}-gcc
-            ${{ matrix.msys2_pkg }}-openssl
-            ${{ matrix.msys2_pkg }}-python
+          install: ${{ matrix.install }}
 
       - name: build
         shell: msys2 {0}
@@ -301,7 +303,7 @@ jobs:
           export PATH="$BOOST_ROOT:$PATH"
           export PYTHON_INTERPRETER=python
           cd test
-          b2 toolset=gcc crypto=openssl-shared link=static asserts=on release target-os=windows -l400 warnings=all warnings-as-errors=on ${{ matrix.config }} --hash
+          b2 toolset=gcc link=static asserts=on release target-os=windows -l400 warnings=all warnings-as-errors=on ${{ matrix.config }} --hash
 
    cmake:
       name: cmake

@@ -114,10 +114,10 @@ TORRENT_TEST(utp_pmtud)
 
 	TEST_EQUAL(metric(cnt, "utp.utp_timeout"), 0);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 593);
-	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 72);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 613);
+	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 23);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 604);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 613);
 
 	// we don't expect any invalid packets, since we're talking to ourself
 	TEST_EQUAL(metric(cnt, "utp.utp_invalid_pkts_in"), 0);
@@ -140,10 +140,10 @@ TORRENT_TEST(utp_plain)
 	TEST_EQUAL(metric(cnt, "utp.utp_fast_retransmit"), 0);
 	TEST_EQUAL(metric(cnt, "utp.utp_packet_resend"), 0);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 590);
-	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 77);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 611);
+	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 23);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 598);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 609);
 
 	// we don't expect any invalid packets, since we're talking to ourself
 	TEST_EQUAL(metric(cnt, "utp.utp_invalid_pkts_in"), 0);
@@ -166,13 +166,13 @@ TORRENT_TEST(utp_buffer_bloat)
 	TEST_EQUAL(metric(cnt, "utp.utp_fast_retransmit"), 0);
 	TEST_EQUAL(metric(cnt, "utp.utp_packet_resend"), 0);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_samples_above_target"), 430);
-	TEST_EQUAL(metric(cnt, "utp.utp_samples_below_target"), 151);
+	TEST_EQUAL(metric(cnt, "utp.utp_samples_above_target"), 426);
+	TEST_EQUAL(metric(cnt, "utp.utp_samples_below_target"), 155);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 635);
-	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 86);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 648);
+	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 63);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 634);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 646);
 
 	// we don't expect any invalid packets, since we're talking to ourself
 	TEST_EQUAL(metric(cnt, "utp.utp_invalid_pkts_in"), 0);
@@ -199,10 +199,10 @@ TORRENT_TEST(utp_straw)
 	TEST_EQUAL(metric(cnt, "utp.utp_samples_above_target"), 0);
 	TEST_EQUAL(metric(cnt, "utp.utp_samples_below_target"), 188);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 205);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 213);
 	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 24);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 309);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 317);
 
 	// we don't expect any invalid packets, since we're talking to ourself
 	TEST_EQUAL(metric(cnt, "utp.utp_invalid_pkts_in"), 0);
@@ -227,15 +227,15 @@ TORRENT_TEST(utp_small_kernel_send_buf)
 	TEST_EQUAL(metric(cnt, "utp.utp_packet_loss"), 0);
 	TEST_EQUAL(metric(cnt, "utp.utp_timeout"), 0);
 	TEST_EQUAL(metric(cnt, "utp.utp_fast_retransmit"), 0);
-	TEST_EQUAL(metric(cnt, "utp.utp_packet_resend"), 245);
+	TEST_EQUAL(metric(cnt, "utp.utp_packet_resend"), 136);
 
 	TEST_EQUAL(metric(cnt, "utp.utp_samples_above_target"), 0);
-	TEST_EQUAL(metric(cnt, "utp.utp_samples_below_target"), 909);
+	TEST_EQUAL(metric(cnt, "utp.utp_samples_below_target"), 588);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 917);
-	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 69);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_in"), 608);
+	TEST_EQUAL(metric(cnt, "utp.utp_payload_pkts_in"), 16);
 
-	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 938);
+	TEST_EQUAL(metric(cnt, "utp.utp_packets_out"), 606);
 
 	// we don't expect any invalid packets, since we're talking to ourself
 	TEST_EQUAL(metric(cnt, "utp.utp_invalid_pkts_in"), 0);

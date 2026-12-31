@@ -104,12 +104,23 @@ void run_test() {
 	TEST_CHECK(success == true);
 }
 
+// formatting a torrent alert from this thread posts the release of a
+// strong torrent reference to io_context. Run those while the
+// session_mock the torrent refers to still exists
+void drain()
+{
+	io_context.restart();
+	io_context.poll();
+}
+
 void test_offers()
 {
 	time_point const start_time = clock_type::now();
 
 	session_mock ses(io_context);
-	aux::torrent tor(ses, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	auto const tor = std::make_shared<aux::torrent>(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	std::shared_ptr<rtc_signaling> sig;
 
@@ -127,7 +138,7 @@ void test_offers()
 
 	auto handler = [&](rtc_stream_init) {};
 
-	sig = std::make_shared<rtc_signaling>(io_context, &tor, handler);
+	sig = std::make_shared<rtc_signaling>(io_context, tor, handler);
 
 	std::cout << "Generating " << requested_offers_count << " offers" << std::endl;
 	sig->generate_offers(requested_offers_count, offers_handler);
@@ -137,6 +148,7 @@ void test_offers()
 	ses.print_alerts(start_time);
 
 	sig->close();
+	drain();
 }
 
 void test_connectivity()
@@ -144,10 +156,14 @@ void test_connectivity()
 	time_point const start_time = clock_type::now();
 
 	session_mock ses1(io_context);
-	aux::torrent tor1(ses1, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	auto const tor1 = std::make_shared<aux::torrent>(ses1,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	session_mock ses2(io_context);
-	aux::torrent tor2(ses2, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	auto const tor2 = std::make_shared<aux::torrent>(ses2,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	std::shared_ptr<rtc_signaling> sig1, sig2;
 	rtc_stream_init init1, init2;
@@ -205,8 +221,8 @@ void test_connectivity()
 		}
 	};
 
-	sig1 = std::make_shared<rtc_signaling>(io_context, &tor1, handler1);
-	sig2 = std::make_shared<rtc_signaling>(io_context, &tor2, handler2);
+	sig1 = std::make_shared<rtc_signaling>(io_context, tor1, handler1);
+	sig2 = std::make_shared<rtc_signaling>(io_context, tor2, handler2);
 
 	std::cout << "Signaling 1: Generating 1 offer" << std::endl;
 	sig1->generate_offers(1, offers_handler);
@@ -218,6 +234,7 @@ void test_connectivity()
 
 	sig1->close();
 	sig2->close();
+	drain();
 }
 
 void test_stream()
@@ -225,10 +242,14 @@ void test_stream()
 	time_point const start_time = clock_type::now();
 
 	session_mock ses1(io_context);
-	aux::torrent tor1(ses1, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	auto const tor1 = std::make_shared<aux::torrent>(ses1,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	session_mock ses2(io_context);
-	aux::torrent tor2(ses2, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	auto const tor2 = std::make_shared<aux::torrent>(ses2,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	std::shared_ptr<rtc_signaling> sig1, sig2;
 	std::shared_ptr<rtc_stream> stream1, stream2;
@@ -322,8 +343,8 @@ void test_stream()
 		stream2->async_write_some(boost::asio::const_buffer(message.data(), message.size()), write_handler);
 	};
 
-	sig1 = std::make_shared<rtc_signaling>(io_context, &tor1, handler1);
-	sig2 = std::make_shared<rtc_signaling>(io_context, &tor2, handler2);
+	sig1 = std::make_shared<rtc_signaling>(io_context, tor1, handler1);
+	sig2 = std::make_shared<rtc_signaling>(io_context, tor2, handler2);
 
 	std::cout << "Signaling 1: Generating 1 offer" << std::endl;
 	sig1->generate_offers(1, offers_handler);
@@ -345,6 +366,7 @@ void test_stream()
 
 	sig1->close();
 	sig2->close();
+	drain();
 }
 
 // regression test for a bug in rtc_stream_impl::write_data(): when a write's
@@ -363,12 +385,12 @@ void test_write_exact_chunk_boundary()
 	time_point const start_time = clock_type::now();
 
 	session_mock ses1(io_context);
-	aux::torrent tor1(ses1,
+	auto const tor1 = std::make_shared<aux::torrent>(ses1,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	session_mock ses2(io_context);
-	aux::torrent tor2(ses2,
+	auto const tor2 = std::make_shared<aux::torrent>(ses2,
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
@@ -421,8 +443,8 @@ void test_write_exact_chunk_boundary()
 			boost::asio::const_buffer(message.data(), message.size()), write_handler);
 	};
 
-	sig1 = std::make_shared<rtc_signaling>(io_context, &tor1, handler1);
-	sig2 = std::make_shared<rtc_signaling>(io_context, &tor2, handler2);
+	sig1 = std::make_shared<rtc_signaling>(io_context, tor1, handler1);
+	sig2 = std::make_shared<rtc_signaling>(io_context, tor2, handler2);
 
 	std::cout << "Signaling 1: Generating 1 offer" << std::endl;
 	sig1->generate_offers(1, offers_handler);
@@ -437,6 +459,7 @@ void test_write_exact_chunk_boundary()
 
 	sig1->close();
 	sig2->close();
+	drain();
 }
 
 } // namespace

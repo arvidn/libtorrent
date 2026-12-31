@@ -1118,73 +1118,108 @@ flush_test_case const flush_cases[] = {
 
 	// Optimistic flush only flushes blocks that are fully downloaded and fully
 	// hashed, never causing disk read-backs or partial writes.
-	{{
-		{"...|", "###|"},
-		{"..|.", "..|."}
-	 }, 0, true},
+	{{{"...|", "###|"}, {"..|.", "..|."}}, 0, true},
 
-	{{
-		{"|.. ", "|.. "},
-		{"..| ", "..| "},
-		{"| ..", "| .."},
-		{"...|", "###|"},
-		{"|   ", "|   "},
-		{"  |.", "  |."}
-	 }, 0, true},
+	{{{"|.. ", "|.. "},
+		 {"..| ", "..| "},
+		 {"| ..", "| .."},
+		 {"...|", "###|"},
+		 {"|   ", "|   "},
+		 {"  |.", "  |."}},
+		0,
+		true},
 
 	// non-optimistic flush will force flush pieces even that haven not been
 	// hashed yet, but prefer the ones that have been hashed first. pieces with
 	// more cheap flushable blocks are flushed first. To avoid small writes, if
 	// we start flushing a piece, flush as many hashed blocks as possible.
-	{{
-		{"..|..", "..|.."},
-		{"...|.", "###|."}
-	}, 6, false},
-	{{
-		{"..|..", "..|.."},
-		{"...|.", "###|."}
-	}, 5, false},
-	{{
-		{"..|..", "##|.."},
-		{"...|.", "###|."}
-	}, 4, false},
-	{{
-		{"..|..", "##|.."},
-		{"...|.", "###|."}
-	}, 3, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|."}
-	 }, 2, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|."}
-	 }, 1, false},
-	{{
-		{"..|..", "##|##"},
-		{"...|.", "###|#"}
-	 }, 0, false},
+	{{{"..|..", "..|.."}, {"...|.", "###|."}}, 6, false},
+	{{{"..|..", "..|.."}, {"...|.", "###|."}}, 5, false},
+	{{{"..|..", "##|.."}, {"...|.", "###|."}}, 4, false},
+	{{{"..|..", "##|.."}, {"...|.", "###|."}}, 3, false},
+	// the order within a flush_order() class is unspecified, these pin the
+	// current tie order
+	{{{"..|..", "##|.."}, {"...|.", "###|#"}}, 2, false},
+	{{{"..|..", "##|##"}, {"...|.", "###|#"}}, 1, false},
+	{{{"..|..", "##|##"}, {"...|.", "###|#"}}, 0, false},
 
 	// flushed_cursor only advances through leading contiguous flushed blocks.
 
-	{{
-		{".!.|", "#.#|"}
-	 }, 0, false},
+	{{{".!.|", "#.#|"}}, 0, false},
 
 	// target=2 prevents phase 3 from flushing the remaining blocks.
-	{{
-		{".!.|.", "#.#|."}
-	 }, 2, false},
+	{{{".!.|.", "#.#|."}}, 2, false},
 
-	{{
-		{"|.!.", "|#.#"}
-	 }, 0, false},
+	{{{"|.!.", "|#.#"}}, 0, false},
 };
 
 TORRENT_TEST(flush_ordering)
 {
 	for (auto const& tc : flush_cases)
 		run_flush_test(tc);
+}
+
+// evicting a v2-only piece never causes read-back, so the expensive pass
+// prefers it over a v1 piece whose hasher is stuck behind a missing block
+TORRENT_TEST(flush_v2_before_unhashed_v1)
+{
+	cache_fixture f(2, test_mode::v1);
+	disk_cache::piece_entry_params const v2_params{f.piece_size2, f.piece_size, false, true, {}};
+
+	f.insert(0_piece, 1);
+	f.insert(1_piece, 1, v2_params, default_block_size);
+	// until the hash queue is drained it owns the v2 buffer, and flushing the
+	// block would free nothing
+	f.kick_hashers();
+
+	TEST_EQUAL(f.cache.stats().cached_blocks, 2);
+	TEST_EQUAL(f.cache.stats().unhashed_blocks, 1);
+
+	TEST_EQUAL(f.flush(1), 1);
+	TEST_EQUAL(f.cache.stats().cached_blocks, 1);
+	TEST_EQUAL(f.cache.stats().unhashed_blocks, 1);
+	TEST_EQUAL(f.cache.stats().damaged_pieces, 0);
+}
+
+TORRENT_TEST(flush_counters)
+{
+	cache_fixture f(4, test_mode::v1);
+
+	// piece 0 is hashed up to the missing block 2, block 3 can't be hashed
+	f.insert(0_piece, 0);
+	f.insert(0_piece, 1);
+	f.insert(0_piece, 3);
+	for (int i = 0; i < 4; ++i)
+		f.insert(1_piece, i);
+	f.kick_hashers();
+
+	TEST_EQUAL(f.flush(0, true), 4);
+	{
+		auto const s = f.cache.stats();
+		TEST_EQUAL(s.complete_blocks, 4);
+		TEST_EQUAL(s.cheap_blocks, 0);
+		TEST_EQUAL(s.cached_blocks, 3);
+		TEST_EQUAL(s.unhashed_blocks, 1);
+	}
+
+	TEST_EQUAL(f.flush(0), 3);
+	{
+		auto const s = f.cache.stats();
+		TEST_EQUAL(s.complete_blocks, 4);
+		TEST_EQUAL(s.cheap_blocks, 2);
+		TEST_EQUAL(s.expensive_blocks, 1);
+		TEST_EQUAL(s.damaged_pieces, 1);
+		TEST_EQUAL(s.cached_blocks, 0);
+		TEST_EQUAL(s.unhashed_blocks, 0);
+	}
+
+	// the hasher is stuck behind the evicted block 3, so block 2 is evicted
+	// unhashed too, but the piece needed read-back already
+	f.insert(0_piece, 2);
+	TEST_EQUAL(f.flush(0), 1);
+	auto const s = f.cache.stats();
+	TEST_EQUAL(s.expensive_blocks, 2);
+	TEST_EQUAL(s.damaged_pieces, 1);
 }
 
 namespace {

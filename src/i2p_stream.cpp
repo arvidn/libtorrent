@@ -281,7 +281,7 @@ namespace libtorrent {
 	bool i2p_stream::format_connect_command()
 	{
 		std::string const dest = base64encode_i2p(m_dest);
-		return format_command("STREAM CONNECT ID=%s DESTINATION=%s\n", m_id, dest.c_str());
+		return format_command("STREAM CONNECT ID=%s DESTINATION=%s\n", m_id.c_str(), dest.c_str());
 	}
 
 	static_assert(std::is_nothrow_move_constructible<i2p_stream>::value

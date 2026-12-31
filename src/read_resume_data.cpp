@@ -26,6 +26,7 @@ see LICENSE file.
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/aux_/numeric_cast.hpp"
 #include "libtorrent/aux_/string_util.hpp" // for parse_decimal
+#include "libtorrent/aux_/resolve_duplicate_filenames.hpp"
 #include "libtorrent/download_priority.hpp" // for default_priority
 #include "libtorrent/path_sanitize_flags.hpp"
 
@@ -178,6 +179,28 @@ namespace {
 				cfg.max_pieces = piece_limit;
 				cfg.sanitize_flags = ret.sanitize_flags;
 				auto ti = std::make_shared<torrent_info>(info, err, cfg, from_info_section);
+
+				// "mapped_files" may be missing the resolved duplicate filenames.
+				// Where it has them, it overrides these when parsed below. This
+				// is best effort, a torrent may have been loaded with a higher
+				// max_duplicate_filenames, in which case "mapped_files" has to
+				// be relied on
+				if (!err && (cfg.sanitize_flags & path_sanitize_flags::deduplicate_per_directory))
+				{
+					error_code dup_err;
+					ret.renamed_path_elements =
+						aux::resolve_directory_duplicates(ti->layout(), cfg, dup_err);
+					if (dup_err)
+						ret.renamed_path_elements.clear();
+				}
+				else if (!err && (cfg.sanitize_flags & path_sanitize_flags::deduplicate_full_path))
+				{
+					error_code dup_err;
+					ret.renamed_files =
+						aux::resolve_duplicate_filenames(ti->layout(), cfg, dup_err);
+					if (dup_err)
+						ret.renamed_files.clear();
+				}
 
 				if (err)
 				{
@@ -370,6 +393,34 @@ namespace {
 					value.string_value();
 			}
 		}
+
+#if TORRENT_ABI_VERSION < 4
+		// for backwards compatibility, make sure the file_storage returned by
+		// the deprecated files() has the final filenames as well
+		if (ret.ti)
+		{
+			// resume data is untrusted, hold it to the same rules as
+			// renamed_files::import_path_elements()
+			using namespace std::literals::string_view_literals;
+			path_index_t const end_path = ret.ti->layout().end_path_element();
+			std::map<path_index_t, std::string> path_renames;
+			for (auto const& [idx, name] : ret.renamed_path_elements)
+			{
+				if (idx >= end_path || name.empty()
+					|| name.find_first_of("/\\\0"sv) != std::string::npos)
+					continue;
+				path_renames.emplace(idx, name);
+			}
+			ret.ti->internal_rename_path_elements(path_renames);
+			file_index_t const end_file = ret.ti->layout().end_file();
+			for (auto const& entry : ret.renamed_files)
+			{
+				if (entry.first >= end_file)
+					continue;
+				ret.ti->rename_file(entry.first, entry.second);
+			}
+		}
+#endif
 
 		ret.added_time = std::time_t(rd.dict_find_int_value("added_time", 0));
 		ret.completed_time = std::time_t(rd.dict_find_int_value("completed_time", 0));
