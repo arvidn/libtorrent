@@ -774,9 +774,71 @@ void test_ssl_magnet(bool const seed_has_cert)
 	}
 }
 
+// a magnet link learns that it's an SSL torrent from the metadata. A peer that
+// connected over plain TCP before then was never authenticated and must be
+// disconnected
+void test_plain_peer_before_metadata()
+{
+	settings_pack sett = settings();
+	sett.set_str(settings_pack::listen_interfaces, test_listen_interface());
+	sett.set_bool(settings_pack::enable_dht, false);
+	sett.set_bool(settings_pack::enable_lsd, false);
+	sett.set_bool(settings_pack::enable_upnp, false);
+	sett.set_bool(settings_pack::enable_natpmp, false);
+	sett.set_bool(settings_pack::enable_incoming_utp, false);
+	sett.set_bool(settings_pack::enable_outgoing_utp, false);
+	sett.set_int(settings_pack::in_enc_policy, settings_pack::pe_disabled);
+	sett.set_int(settings_pack::out_enc_policy, settings_pack::pe_disabled);
+	lt::session ses(session_params{sett, {}});
+	wait_for_listen(ses, "ses");
 
+	add_torrent_params const addp = ::create_torrent(nullptr,
+		"temporary",
+		16 * 1024,
+		13,
+		false,
+		{},
+		combine_path("..", combine_path("ssl", "root_ca_cert.pem")));
+	TEST_CHECK(!addp.ti->ssl_cert().empty());
+
+	add_torrent_params magnet;
+	magnet.save_path = "tmp6_ssl";
+	magnet.info_hashes = addp.ti->info_hashes();
+	magnet.flags &= ~torrent_flags::paused;
+	magnet.flags &= ~torrent_flags::auto_managed;
+	torrent_handle const th = ses.add_torrent(magnet);
+
+	boost::asio::io_context ios;
+	tcp::socket s(ios);
+	error_code ec;
+	s.connect(ep("127.0.0.1", ses.listen_port()), ec);
+	TEST_CHECK(!ec);
+
+	char handshake[] = "\x13"
+					   "BitTorrent protocol\0\0\0\0\0\0\0\0"
+					   "                    " // space for info-hash
+					   "                    "; // space for peer-id
+	std::memcpy(handshake + 28, magnet.info_hashes.v1.data(), 20);
+	std::memset(handshake + 48, 'a', 20);
+	boost::asio::write(s, boost::asio::buffer(handshake, sizeof(handshake) - 1), ec);
+	TEST_CHECK(!ec);
+
+	// receiving the handshake means the peer is attached to the torrent
+	std::array<char, 68> response;
+	boost::asio::read(s, boost::asio::buffer(response), ec);
+	TEST_CHECK(!ec);
+
+	th.set_metadata(addp.ti->info_section());
+
+	alert const* a = wait_for_alert(ses, peer_disconnected_alert::alert_type, "ses");
+	TEST_CHECK(a);
+	if (auto const* pd = alert_cast<peer_disconnected_alert>(a))
+		TEST_EQUAL(pd->error, error_code(errors::requires_ssl_connection));
+}
 
 } // anonymous namespace
+
+TORRENT_TEST(plain_peer_before_metadata) { test_plain_peer_before_metadata(); }
 
 TORRENT_TEST(malicious_peer)
 {

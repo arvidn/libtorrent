@@ -273,6 +273,37 @@ TORRENT_TEST(file_path_hash)
 	TEST_EQUAL(file_hash0, file_hash1);
 }
 
+TORRENT_TEST(file_path_hashes)
+{
+	// file_path_hashes() must agree with file_path_hash() for every file,
+	// including files sharing a directory and files that don't live under
+	// the root directory
+	file_storage fs;
+	fs.set_piece_length(512);
+	fs.add_file(combine_path("temp_storage", "Foo"), 17);
+	fs.add_file(combine_path("temp_storage", "foo"), 612);
+	fs.add_file(combine_path("temp_storage", combine_path("A", "foo")), 1);
+	fs.add_file(combine_path("temp_storage", combine_path("a", combine_path("b", "foo"))), 2);
+	fs.add_file(combine_path("temp_storage", combine_path("A", "bar")), 3);
+	// these are not under the root directory, but share a path entry with
+	// files that are
+	fs.add_file(combine_path("A", "foo"), 4);
+	fs.add_file(combine_path("A", "bar"), 5);
+
+	auto const hashes = fs.file_path_hashes();
+	TEST_EQUAL(hashes.end_index(), fs.end_file());
+	for (auto const i : fs.file_range())
+		TEST_EQUAL(hashes[i], fs.file_path_hash(i, ""));
+
+	// a single file torrent has no directory at all
+	file_storage single;
+	single.set_piece_length(512);
+	single.add_file("Foo", 17);
+	auto const single_hashes = single.file_path_hashes();
+	TEST_EQUAL(single_hashes.end_index(), single.end_file());
+	TEST_EQUAL(single_hashes[0_file], single.file_path_hash(0_file, ""));
+}
+
 #if TORRENT_ABI_VERSION < 4
 // make sure every file is tail padded
 TORRENT_TEST(canonicalize_pad)
@@ -939,6 +970,114 @@ TORRENT_TEST(files_compatible_same_symlink)
 
 	TEST_CHECK(lt::aux::files_compatible(fs1, fs2));
 }
+
+#if TORRENT_ABI_VERSION < 4
+TORRENT_TEST(same_file_layout)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 2);
+
+	// names don't matter
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("other/a", 1);
+	fs2.add_file("other/b", 2);
+
+	TEST_CHECK(lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_num_files)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 2);
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 3);
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_size)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 2);
+	fs1.add_file("test/1", 1);
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 1);
+	fs2.add_file("test/1", 2);
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_pad_file)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 2, file_storage::flag_pad_file);
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 1);
+	fs2.add_file("test/1", 2);
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_symlink_flag)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 0, file_storage::flag_symlink, 0, "test/0");
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 1);
+	fs2.add_file("test/1", 0);
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+	TEST_CHECK(!lt::aux::same_file_layout(fs2, fs1));
+}
+
+TORRENT_TEST(same_file_layout_symlink_target)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 2);
+	fs1.add_file("test/2", 0, file_storage::flag_symlink, 0, "test/0");
+
+	file_storage fs2;
+	fs2.set_piece_length(0x4000);
+	fs2.add_file("test/0", 1);
+	fs2.add_file("test/1", 2);
+	fs2.add_file("test/2", 0, file_storage::flag_symlink, 0, "test/1");
+
+	TEST_CHECK(!lt::aux::same_file_layout(fs1, fs2));
+}
+
+TORRENT_TEST(same_file_layout_symlink_renamed)
+{
+	file_storage fs1;
+	fs1.set_piece_length(0x4000);
+	fs1.add_file("test/0", 1);
+	fs1.add_file("test/1", 0, file_storage::flag_symlink, 0, "test/0");
+
+	file_storage fs2 = fs1;
+	fs2.rename_file(1_file, "test/renamed");
+
+	TEST_CHECK(lt::aux::same_file_layout(fs1, fs2));
+}
+#endif
 
 TORRENT_TEST(remove_tail_padding_not_last)
 {

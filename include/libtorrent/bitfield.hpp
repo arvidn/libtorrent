@@ -154,7 +154,9 @@ namespace libtorrent {
 		// returns the index of the first set bit in the bitfield, i.e. 1 bit.
 		int find_first_set() const noexcept;
 
-		// returns the index to the last cleared bit in the bitfield, i.e. 0 bit.
+		// deprecated. this function is not implemented, calling it terminates
+		// the process. it is only kept to preserve the ABI and has been removed
+		// in later versions.
 		int find_last_clear() const noexcept;
 
 		bool operator==(lt::bitfield const& rhs) const;

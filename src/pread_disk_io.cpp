@@ -37,6 +37,7 @@ see LICENSE file.
 #include "libtorrent/aux_/debug_disk_thread.hpp"
 #include "libtorrent/aux_/scope_end.hpp"
 #include "libtorrent/aux_/storage_utils.hpp"
+#include "libtorrent/aux_/unique_ptr.hpp"
 
 #include <functional>
 #include <memory>
@@ -414,6 +415,13 @@ storage_holder pread_disk_io::new_torrent(storage_params const& params
 
 void pread_disk_io::remove_torrent(storage_index_t const idx)
 {
+#if TORRENT_USE_ASSERTS
+	if (auto const st = m_torrents.find(idx))
+	{
+		TORRENT_ASSERT(st->num_outstanding_jobs() == 0);
+		TORRENT_ASSERT(!st->has_fence());
+	}
+#endif
 	if (!m_torrents.remove(idx))
 		return;
 
@@ -943,7 +951,8 @@ void pread_disk_io::kick_write_hashers()
 	auto const on_clear = [&](jobqueue_t aborted, aux::disk_job* clear) {
 		clear_piece_jobs(std::move(aborted), clear, completed);
 	};
-	m_cache.kick_pending_hashers(completed, retry, on_clear);
+	if (m_cache.kick_pending_hashers(completed, retry, on_clear))
+		m_generic_threads.interrupt();
 	m_cache.drain_v2_hash_queue(
 		[](std::shared_ptr<aux::pread_storage> const& st,
 			piece_index_t const p,
@@ -1081,6 +1090,12 @@ void pread_disk_io::async_hash(storage_index_t const storage
 		add_completed_jobs(std::move(jobs));
 		return;
 	}
+
+	// try_hash_piece() marked the piece to be flushed if it has no v1 hash to
+	// compute. Pieces are cached without a v1 hash in the same cases
+	// insert_write() picks
+	if (!j->storage->v1() || j->storage->disable_hash_checks())
+		m_generic_threads.interrupt();
 
 	// In this case the job has been queued on the piece, and will be posted
 	// once the hashing completes
@@ -1316,66 +1331,101 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 			}
 		}
 
-		int offset = start * default_block_size;
+		auto block_lens = [&](int const b) {
+			int const off = b * default_block_size;
+			bool const v2_block = b < blocks_in_piece2;
+			bool const v2_done = v2_block && !a.block_hashes[b].is_all_zeros();
+			bool const v1_done = b < hasher_cursor;
+			int const len = (v1 && !v1_done) ? std::min(default_block_size, piece_size - off) : 0;
+			int const len2 =
+				(v2_block && !v2_done) ? std::min(default_block_size, piece_size2 - off) : 0;
+			return std::make_pair(len, len2);
+		};
+
+		auto cached_block = [&](int const b) -> char const* {
+			return b < int(blocks.size()) ? blocks[b] : nullptr;
+		};
+
+		// a read is contiguous in the piece, so only a full block can be
+		// followed by another one in the same read
+		int const max_read_blocks = std::min(64, blocks_to_read);
+		auto missing_run = [&](int const first) {
+			auto const [len, len2] = block_lens(first);
+			int end = first + 1;
+			int bytes = std::max(len, len2);
+			while (end < blocks_to_read && end - first < max_read_blocks
+				&& bytes == (end - first) * default_block_size && cached_block(end) == nullptr)
+			{
+				auto const [next_len, next_len2] = block_lens(end);
+				if (next_len == 0 && next_len2 == 0)
+					break;
+				bytes += std::max(next_len, next_len2);
+				++end;
+			}
+			return std::make_pair(end, bytes);
+		};
+
+		// scratch holds blocks [run_start, run_end). The v2 bytes of a block
+		// are a prefix of its v1 bytes (see the not_in_cache path below), so
+		// one read serves both hashes.
+		aux::unique_ptr<char[]> scratch;
+		int run_start = 0;
+		int run_end = 0;
 		int blocks_read_from_disk = 0;
+		int read_ops = 0;
 		hasher256 ph2;
 		for (int i = start; i < blocks_to_read; ++i)
 		{
-			bool const v2_block = i < blocks_in_piece2;
-			bool const v2_done = v2_block && !a.block_hashes[i].is_all_zeros();
-			bool const v1_done = i < hasher_cursor;
-
-			std::ptrdiff_t const len =
-				(v1 && !v1_done) ? std::min(default_block_size, piece_size - offset) : 0;
-			std::ptrdiff_t const len2 = (v2_block && !v2_done) ? std::min(default_block_size, piece_size2 - offset) : 0;
-
+			auto const [len, len2] = block_lens(i);
 			if (len == 0 && len2 == 0)
-			{
-				offset += default_block_size;
 				continue;
-			}
 
-			ph2.reset();
-			char const* buf = (i < int(blocks.size())) ? blocks[i] : nullptr;
+			char const* buf = cached_block(i);
 			if (buf == nullptr)
 			{
-				DLOG("do_hash: reading (piece: %d block: %d)\n", int(a.piece), i);
-
-				j->error.ec.clear();
-
-				if (len > 0)
+				if (i >= run_end)
 				{
-					TORRENT_ASSERT(ph);
-					auto const flags =
-						v2_block && !v2_done ? (j->flags & ~disk_interface::flush_piece) : j->flags;
+					int run_bytes = 0;
+					std::tie(run_end, run_bytes) = missing_run(i);
+					run_start = i;
 
-					j->storage->hash(m_settings, ph->ctx(), len, a.piece
-						, offset, file_mode, flags, j->error);
-					++blocks_read_from_disk;
+					DLOG("do_hash: reading (piece: %d blocks: [%d, %d))\n",
+						int(a.piece),
+						run_start,
+						run_end);
+
+					// later runs start past i, so they fit in this allocation
+					if (!scratch)
+						scratch = aux::make_unique<char[]>(std::ptrdiff_t(
+							std::min(max_read_blocks, blocks_to_read - i) * default_block_size));
+
+					j->error.ec.clear();
+					j->storage->read(m_settings,
+						{scratch.get(), run_bytes},
+						a.piece,
+						run_start * default_block_size,
+						file_mode,
+						j->flags,
+						j->error);
+					if (j->error)
+						break;
+					++read_ops;
+					blocks_read_from_disk += run_end - run_start;
 				}
-				if (len2 > 0)
-				{
-					j->storage->hash2(m_settings, ph2, len2, a.piece, offset
-						, file_mode, j->flags, j->error);
-					++blocks_read_from_disk;
-				}
-				if (j->error)
-					break;
+				buf = scratch.get() + (i - run_start) * default_block_size;
 			}
-			else
+
+			if (len > 0)
 			{
-				if (len > 0)
-				{
-					TORRENT_ASSERT(ph);
-					ph->update({ buf, len });
-				}
-				if (len2 > 0)
-					ph2.update({buf, len2});
+				TORRENT_ASSERT(ph);
+				ph->update({buf, len});
 			}
-			offset += default_block_size;
-
 			if (len2 > 0)
+			{
+				ph2.reset();
+				ph2.update({buf, len2});
 				a.block_hashes[i] = ph2.final();
+			}
 		}
 
 		if (v1)
@@ -1390,8 +1440,10 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 				total_microseconds(aux::steady_clock::now() - start_time);
 
 			m_stats_counters.inc_stats_counter(counters::num_read_back, blocks_read_from_disk);
+			if (blocks_read_from_disk > 0)
+				m_stats_counters.inc_stats_counter(counters::num_pieces_read_back);
 			m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks_read_from_disk);
-			m_stats_counters.inc_stats_counter(counters::num_read_ops, blocks_read_from_disk);
+			m_stats_counters.inc_stats_counter(counters::num_read_ops, read_ops);
 			m_stats_counters.inc_stats_counter(counters::disk_hash_time, read_time);
 			m_stats_counters.inc_stats_counter(counters::disk_job_time, read_time);
 		}
@@ -1424,7 +1476,7 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 		auto const start_time = aux::steady_clock::now();
 
 		int const read_len = v1 ? piece_size : piece_size2;
-		auto buf = std::make_unique<char[]>(std::size_t(read_len));
+		auto buf = aux::make_unique<char[]>(std::ptrdiff_t(read_len));
 		span<char> const buf_span{buf.get(), read_len};
 
 		j->error.ec.clear();
@@ -1459,6 +1511,8 @@ status_t pread_disk_io::do_job(aux::job::hash& a, aux::pread_disk_job* j)
 			std::int64_t const read_time =
 				total_microseconds(aux::steady_clock::now() - start_time);
 
+			// not a num_pieces_read_back, a piece without a cache entry is
+			// being checked rather than downloaded
 			m_stats_counters.inc_stats_counter(counters::num_read_back, blocks_to_read);
 			m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks_to_read);
 			m_stats_counters.inc_stats_counter(counters::num_read_ops, 1);
@@ -1662,9 +1716,14 @@ void pread_disk_io::update_stats_counters(counters& c) const
 
 	// gauges
 	c.set_value(counters::disk_blocks_in_use, m_buffer_pool.in_use());
-	auto const [cache_size, num_unhashed] = m_cache.stats();
-	c.set_value(counters::cached_blocks, cache_size);
-	c.set_value(counters::num_unhashed, num_unhashed);
+	aux::disk_cache_stats const cs = m_cache.stats();
+	c.set_value(counters::cached_blocks, cs.cached_blocks);
+	c.set_value(counters::num_unhashed, cs.unhashed_blocks);
+	c.set_value(counters::flush_complete_blocks, cs.complete_blocks);
+	c.set_value(counters::flush_cheap_blocks, cs.cheap_blocks);
+	c.set_value(counters::flush_expensive_blocks, cs.expensive_blocks);
+	c.set_value(counters::num_damaged_pieces, cs.damaged_pieces);
+	c.set_value(counters::back_pressure_time, cs.back_pressure_time);
 	auto const [hits, misses, stalls, races, num_files] = m_file_pool.stats_counters();
 	c.set_value(counters::file_pool_hits, hits);
 	c.set_value(counters::file_pool_misses, misses);
@@ -2378,11 +2437,14 @@ void pread_disk_io::add_completed_jobs_impl(
 	// single captured pointer.
 	struct repost_state
 	{
+		explicit repost_state(pread_disk_io* const s)
+			: self(s)
+		{}
 		pread_disk_io* self;
 		jobqueue_t to_pool;
 		jobqueue_t cache_hits;
-		bool need_kick;
-	} ctx{this, {}, {}, false};
+		bool need_kick = false;
+	} ctx{this};
 
 	// set when a completed fence re-raised a stacked fence and its storage was
 	// queued in m_fence_flush in the loop below; after the loop we drain it (or
@@ -2454,7 +2516,8 @@ void pread_disk_io::add_completed_jobs_impl(
 
 	// wake the hasher for the blocks the repost callback inserted (drains the v2
 	// queue inline when there are no hash threads).
-	if (ctx.need_kick) kick_write_hashers();
+	if (ctx.need_kick)
+		kick_write_hashers();
 
 	// every reposted write is in the cache now; flush if over the watermark.
 	if (may_flush)

@@ -2704,6 +2704,15 @@ retry:
 		// I2P reconnection timing constants
 		constexpr seconds initial_reconnect_delay = seconds(1);
 		constexpr seconds max_reconnect_delay = minutes(5);
+
+		// errors in the i2p category concern only the stream being accepted,
+		// and may be caused by the remote peer (e.g. an oversized destination
+		// line). The exception is INVALID_ID, the bridge no longer knows our
+		// session. Any other error is from the connection to the SAM bridge.
+		bool sam_session_lost(error_code const& e)
+		{
+			return e.category() != i2p_category() || e == i2p_error::invalid_id;
+		}
 	}
 
 #endif
@@ -2726,6 +2735,13 @@ retry:
 			m_i2p_conn.close(ec);
 			return;
 		}
+		open_i2p_bridge();
+#endif
+	}
+
+#if TORRENT_USE_I2P
+	void session_impl::open_i2p_bridge()
+	{
 		TORRENT_ASSERT(!m_abort);
 		i2p_session_options session_options{
 			m_settings.get_int(settings_pack::i2p_inbound_quantity)
@@ -2735,12 +2751,12 @@ retry:
 			, m_settings.get_int(settings_pack::i2p_inbound_length_variance)
 			, m_settings.get_int(settings_pack::i2p_outbound_length_variance)
 		};
-		m_i2p_conn.open(m_settings.get_str(settings_pack::i2p_hostname)
-			, m_settings.get_int(settings_pack::i2p_port)
-			, session_options
-			, std::bind(&session_impl::on_i2p_open, this, _1));
-#endif
+		m_i2p_conn.open(m_settings.get_str(settings_pack::i2p_hostname),
+			m_settings.get_int(settings_pack::i2p_port),
+			session_options,
+			std::bind(&session_impl::on_i2p_open, this, _1));
 	}
+#endif
 
 #ifndef TORRENT_DISABLE_DHT
 	int session_impl::external_udp_port(address const& local_address) const
@@ -2806,11 +2822,12 @@ retry:
 		s.set_command(i2p_stream::cmd_accept);
 		s.set_session_id(m_i2p_conn.session_id());
 
-		s.async_connect(tcp::endpoint()
-			, std::bind(&session_impl::on_i2p_accept, this, _1));
+		s.async_connect(tcp::endpoint(),
+			std::bind(
+				&session_impl::on_i2p_accept, this, _1, std::string(m_i2p_conn.session_id())));
 	}
 
-	void session_impl::on_i2p_accept(error_code const& e)
+	void session_impl::on_i2p_accept(error_code const& e, string_view const session_id)
 	{
 		COMPLETE_ASYNC("session_impl::on_i2p_accept");
 		// whatever the outcome, this accept is done. A socket left behind would
@@ -2830,12 +2847,18 @@ retry:
 			if (should_log())
 				session_log("i2p SAM connection failure: %s", e.message().c_str());
 #endif
-			return;
+			// a router restart leaves the idle SAM control socket looking
+			// open. Don't close a session that replaced this one.
+			if (sam_session_lost(e) && session_id == m_i2p_conn.session_id())
+			{
+				error_code ignore;
+				m_i2p_conn.close(ignore);
+			}
 		}
-
 		// reject before a peer_connection exists, so an invalid destination
 		// cannot trigger the torrent's connection limit eviction
-		if (!is_valid_i2p_destination(std::get<i2p_stream>(*m_i2p_listen_socket).destination()))
+		else if (!is_valid_i2p_destination(
+					 std::get<i2p_stream>(*m_i2p_listen_socket).destination()))
 		{
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())
@@ -2849,6 +2872,8 @@ retry:
 		m_i2p_listen_socket.reset();
 		// don't reset the socket the next accept is about to use
 		reset_socket.disarm();
+		// TODO: 2 after a failed accept, defer the next one. A bridge that
+		// keeps failing STREAM ACCEPT makes this a busy loop
 		open_new_incoming_i2p_connection();
 	}
 
@@ -2901,8 +2926,8 @@ retry:
 			session_log("attempting i2p reconnection");
 #endif
 
-		// Attempt to reconnect
-		update_i2p_bridge();
+		m_i2p_reconnecting = false;
+		open_i2p_bridge();
 	}
 #endif
 

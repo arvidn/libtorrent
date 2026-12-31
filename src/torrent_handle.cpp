@@ -621,6 +621,9 @@ namespace libtorrent {
 
 	void torrent_handle::move_storage(std::string const& save_path, move_flags_t flags) const
 	{
+		TORRENT_ASSERT_PRECOND(flags <= move_flags_t::reset_save_path_unchecked);
+		if (flags > move_flags_t::reset_save_path_unchecked)
+			flags = move_flags_t::always_replace_files;
 		async_call(&aux::torrent::move_storage, save_path, flags);
 	}
 
@@ -628,7 +631,11 @@ namespace libtorrent {
 	void torrent_handle::move_storage(
 		std::string const& save_path, int const flags) const
 	{
-		async_call(&aux::torrent::move_storage, save_path, static_cast<move_flags_t>(flags));
+		int const max_flag = static_cast<int>(move_flags_t::reset_save_path_unchecked);
+		TORRENT_ASSERT_PRECOND(flags >= 0 && flags <= max_flag);
+		move_storage(save_path,
+			flags >= 0 && flags <= max_flag ? static_cast<move_flags_t>(flags)
+											: move_flags_t::always_replace_files);
 	}
 #endif // TORRENT_ABI_VERSION
 

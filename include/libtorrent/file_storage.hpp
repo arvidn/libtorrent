@@ -571,6 +571,11 @@ TORRENT_VERSION_NAMESPACE_4
 			file_index_t index, std::string const& save_path) const;
 
 		// internal
+		// returns file_path_hash(i, "") for every file in the torrent.
+		// There's no need for clients to call it.
+		TORRENT_UNEXPORT aux::vector<std::uint32_t, file_index_t> file_path_hashes() const;
+
+		// internal
 		// this will add the CRC32 hash of all directory entries to the table. No
 		// filename will be included, just directories. Every depth of directories
 		// are added separately to allow test for collisions with files at all
@@ -940,6 +945,14 @@ namespace aux {
 	// this compares the two.
 	TORRENT_EXTRA_EXPORT
 	bool files_compatible(file_storage const& lhs, file_storage const& rhs);
+
+#if TORRENT_ABI_VERSION < 4
+	// true if both have the same files at the same offsets, with the same
+	// symlinks, ignoring their names. Only then can the paths of one be used
+	// as renames of the other
+	TORRENT_EXTRA_EXPORT
+	bool same_file_layout(file_storage const& lhs, file_storage const& rhs);
+#endif
 
 	// returns the piece range that entirely falls within the specified file. the
 	// end piece is one-past the last piece that entirely falls within the file.

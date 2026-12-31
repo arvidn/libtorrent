@@ -304,6 +304,13 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		// the torrent is stopped by now, and the stop fence waited for all
 		// writes to complete
 		TORRENT_ASSERT(!m_store_buffer.has_storage(idx));
+#if TORRENT_USE_ASSERTS
+		if (auto const st = m_torrents.find(idx))
+		{
+			TORRENT_ASSERT(st->num_outstanding_jobs() == 0);
+			TORRENT_ASSERT(!st->has_fence());
+		}
+#endif
 		m_torrents.remove(idx);
 	}
 
@@ -1192,6 +1199,7 @@ TORRENT_EXPORT std::unique_ptr<disk_interface> mmap_disk_io_constructor(
 		c.set_value(counters::file_pool_thread_stall, stalls);
 		c.set_value(counters::file_pool_race, races);
 		c.set_value(counters::file_pool_size, num_files);
+		c.set_value(counters::back_pressure_time, m_store_buffer.blocked_time());
 	}
 
 	status_t mmap_disk_io::do_job(aux::job::file_priority& a, aux::mmap_disk_job* j)

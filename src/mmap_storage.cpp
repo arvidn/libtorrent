@@ -367,6 +367,8 @@ mmap_storage::mmap_storage(
 		{
 			std::unique_lock<std::mutex> l(m_file_created_mutex);
 			m_file_created.resize(files().num_files(), false);
+			// files may have been deleted since the last time we were initialized
+			m_file_created.clear_all();
 		}
 
 		filenames const fs = names();

@@ -155,6 +155,7 @@ namespace {
 
 		// an outgoing connection tries the protocol the peer list suggests,
 		// an incoming one learns it from the peer's handshake
+		TORRENT_ASSERT(m_outgoing || !m_peer_info);
 		if (m_peer_info)
 			m_protocol_v2 = m_peer_info->protocol_v2;
 
@@ -554,9 +555,10 @@ namespace {
 			piece_index_t const end_piece(p.num_pieces());
 			for (piece_index_t j(0); j != end_piece; ++j)
 			{
-				if (m_have_piece[j]
-					&& t->piece_priority(j) > dont_download
-					&& !p.have_piece(j))
+				// a connection that was disconnecting when we received the
+				// metadata was never initialized, its bitfield may not match
+				// the torrent's number of pieces
+				if (has_piece(j) && t->piece_priority(j) > dont_download && !p.have_piece(j))
 				{
 					interested = true;
 #ifndef TORRENT_DISABLE_LOGGING
@@ -1076,7 +1078,11 @@ namespace {
 		TORRENT_ASSERT(i >= piece_index_t(0));
 		TORRENT_ASSERT(i < t->torrent_file().end_piece());
 #endif
-		if (m_have_piece.empty()) return false;
+		// until this connection is initialized with the metadata,
+		// m_have_piece is sized by whatever HAVE or BITFIELD messages the
+		// peer has sent
+		if (i >= m_have_piece.end_index())
+			return false;
 		return m_have_piece[i];
 	}
 
