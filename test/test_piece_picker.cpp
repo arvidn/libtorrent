@@ -993,6 +993,51 @@ TORRENT_TEST(reverse_sequential_download)
 			, i % blocks_per_piece));
 }
 
+TORRENT_TEST(sequential_download_reselect)
+{
+	auto p = setup_picker("7654321", "       ", "", "");
+	for (piece_index_t i(0); i < piece_index_t(7); ++i)
+		p->set_piece_priority(i, dont_download);
+	for (piece_index_t i(2); i < piece_index_t(5); ++i)
+		p->set_piece_priority(i, default_priority);
+	TEST_EQUAL(p->cursor(), piece_index_t(2));
+	TEST_EQUAL(p->reverse_cursor(), piece_index_t(5));
+
+	auto const picked = pick_pieces(
+		p, "*******", 3 * blocks_per_piece, 0, nullptr, piece_picker::sequential, empty_vector);
+	TEST_EQUAL(int(picked.size()), 3 * blocks_per_piece);
+	for (int i = 0; i < int(picked.size()); ++i)
+		TEST_CHECK(picked[std::size_t(i)]
+			== piece_block(piece_index_t(2 + i / blocks_per_piece), i % blocks_per_piece));
+}
+
+TORRENT_TEST(sequential_range_reselect)
+{
+	// pieces outside of the sequential range stay outside of it
+	auto p = setup_picker("7654321", "       ", "", "");
+	p->set_sequential_range(piece_index_t(1), piece_index_t(5));
+	for (piece_index_t i(0); i < piece_index_t(7); ++i)
+		p->set_piece_priority(i, dont_download);
+	for (piece_index_t i(0); i < piece_index_t(7); ++i)
+		p->set_piece_priority(i, default_priority);
+	TEST_EQUAL(p->cursor(), piece_index_t(1));
+	TEST_EQUAL(p->reverse_cursor(), piece_index_t(6));
+}
+
+TORRENT_TEST(cursors_we_dont_have)
+{
+	auto p = setup_picker("7654321", "*******", "", "");
+	TEST_EQUAL(p->cursor(), piece_index_t(7));
+	TEST_EQUAL(p->reverse_cursor(), piece_index_t(0));
+	p->we_dont_have(piece_index_t(3));
+	TEST_EQUAL(p->cursor(), piece_index_t(3));
+	TEST_EQUAL(p->reverse_cursor(), piece_index_t(4));
+	p->we_dont_have(piece_index_t(5));
+	p->we_dont_have(piece_index_t(1));
+	TEST_EQUAL(p->cursor(), piece_index_t(1));
+	TEST_EQUAL(p->reverse_cursor(), piece_index_t(6));
+}
+
 TORRENT_TEST(reverse_sequential_range_download)
 {
 	// test reverse sequential range download

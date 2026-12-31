@@ -563,6 +563,9 @@ namespace libtorrent::aux {
 		void account_have(piece_index_t);
 		void account_lost(piece_index_t);
 
+		// called when we want a piece again, to include it in the cursors
+		void extend_cursors(piece_index_t);
+
 		piece_extent_t extent_for(piece_index_t) const;
 		index_range<piece_index_t> extent_for(piece_extent_t) const;
 
@@ -955,6 +958,11 @@ namespace libtorrent::aux {
 		// all the subsequent pieces.
 		// Same strict-flushed semantics as m_cursor above.
 		piece_index_t m_reverse_cursor{0};
+
+		// the range of pieces, [begin, end), to download sequentially.
+		// Pieces outside of it are not included in the cursors.
+		piece_index_t m_sequential_begin{0};
+		piece_index_t m_sequential_end{0};
 
 		// the number of pieces we have (i.e. passed hash check).
 		// This includes pieces that we have filtered but still have
