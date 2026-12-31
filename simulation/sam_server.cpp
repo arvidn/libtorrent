@@ -204,6 +204,8 @@ void sam_connection::start()
 
 void sam_connection::read()
 {
+	if (!m_reading)
+		return;
 	m_socket.async_read_some(asio::buffer(m_recv_buffer),
 		[self = shared_from_this()](
 			error_code const& ec, std::size_t const n) { self->on_read(ec, n); });
@@ -259,6 +261,12 @@ void sam_connection::handle_line(std::string_view const line)
 {
 	log("<== %.*s", int(std::min(line.size(), std::size_t(120))), line.data());
 	m_idle_timer.cancel();
+	if (m_state->on_command && m_state->on_command(*this, line))
+	{
+		if (m_conn_state == state_t::hello)
+			m_conn_state = state_t::command;
+		return;
+	}
 	auto const [cmd1, rest] = split(line, ' ');
 	auto const [cmd2, args] = split(rest, ' ');
 
@@ -288,7 +296,7 @@ void sam_connection::handle_line(std::string_view const line)
 	else
 		close("unknown command");
 
-	if (m_state->config.java && m_version >= 2 && m_conn_state == state_t::command)
+	if (m_state->config.ping && m_version >= 2 && m_conn_state == state_t::command)
 		start_idle_timer();
 }
 
@@ -341,7 +349,7 @@ void sam_connection::hello(std::string_view const args)
 void sam_connection::session_error(char const* const message)
 {
 	send("SESSION STATUS RESULT=I2P_ERROR MESSAGE=\"" + std::string(message) + "\"\n");
-	if (!m_state->config.java)
+	if (!m_state->config.keep_open_on_error)
 		close_after_send(message);
 }
 
@@ -388,7 +396,7 @@ void sam_connection::session_add(std::string_view const id, std::string_view con
 	}
 
 	m_state->subsessions.emplace(std::string(id), m_session_id);
-	if (m_state->config.java)
+	if (m_state->config.quote_id)
 		send("SESSION STATUS RESULT=OK ID=\"" + std::string(id) + "\" MESSAGE=\"ADD "
 			+ std::string(id) + "\"\n");
 	else
@@ -509,7 +517,7 @@ void sam_connection::connect_tunnel(asio::ip::tcp::endpoint const& target)
 void sam_connection::pair_with(std::shared_ptr<sam_connection> acceptor)
 {
 	log("relaying to [%d]", acceptor->m_id);
-	bool const ports = m_state->config.java && acceptor->m_version >= 2;
+	bool const ports = m_state->config.append_ports && acceptor->m_version >= 2;
 	acceptor->send(m_src_dest + (ports ? " FROM_PORT=0 TO_PORT=0\n" : "\n"));
 	send("STREAM STATUS RESULT=OK\n");
 	m_peer = acceptor;
@@ -585,7 +593,7 @@ void sam_connection::close(char const* const reason)
 			c->send("STREAM STATUS RESULT=CANT_REACH_PEER\n");
 			c->close_after_send("target session closed");
 		}
-		if (!m_state->config.java)
+		if (!m_state->config.keep_accepts)
 			while (auto a = pop_open(acceptors))
 				a->close("session closed");
 	}

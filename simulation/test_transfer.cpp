@@ -158,7 +158,8 @@ void run_i2p_test(test_transfer_flags_t const flags,
 void run_i2p_test_all_bridges(test_transfer_flags_t const flags)
 {
 	run_i2p_test(flags);
-	run_i2p_test(flags | tx::i2p_java);
+	run_i2p_test(flags | tx::i2p_ping | tx::i2p_keep_open_on_error | tx::i2p_keep_accepts
+		| tx::i2p_append_ports | tx::i2p_quote_id);
 }
 }
 

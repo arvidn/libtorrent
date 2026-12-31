@@ -119,8 +119,12 @@ void run_test(
 	sim::sam_server sam(sam_ios,
 		7656,
 		{(flags & tx::i2p_sam31) ? 1 : 3,
-			bool(flags & tx::i2p_java),
-			bool(flags & tx::i2p_refuse_master)});
+			bool(flags & tx::i2p_ping),
+			bool(flags & tx::i2p_refuse_master),
+			bool(flags & tx::i2p_keep_open_on_error),
+			bool(flags & tx::i2p_keep_accepts),
+			bool(flags & tx::i2p_append_ports),
+			bool(flags & tx::i2p_quote_id)});
 #endif
 
 	lt::session_params params;

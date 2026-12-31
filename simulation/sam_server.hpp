@@ -35,17 +35,13 @@ struct sam_config
 	// the highest SAM version supported is 3.<minor_version>
 	int minor_version = 3;
 
-	// behave like the Java SAM bridge, instead of i2pd. That is:
-	// * PING connections negotiating SAM 3.2 or later that have been idle for 3
-	//   minutes, and close them if there is no PONG for another 3
-	// * append the ports to the destination of incoming connections, on SAM 3.2
-	// * leave the connection open after a SESSION error
-	// * leave pending STREAM ACCEPTs open when their session ends, as it does up
-	//   to I2P 2.14.1
-	bool java = false;
-
-	// fail to create MASTER sessions
+	bool ping = false;
 	bool refuse_master = false;
+	bool keep_open_on_error = false;
+	// up to I2P 2.14.1 the Java bridge leaves accepts open when the session ends
+	bool keep_accepts = false;
+	bool append_ports = false;
+	bool quote_id = false;
 };
 
 struct sam_session
@@ -80,6 +76,7 @@ struct sam_state
 	// maps the IDs of STREAM subsessions to the ID of their MASTER session
 	std::map<std::string, std::string, std::less<>> subsessions;
 	std::function<void(asio::ip::address const&)> on_session;
+	std::function<bool(sam_connection&, std::string_view)> on_command;
 	sam_config config;
 
 	sam_session* find_session(std::string_view id);
@@ -104,6 +101,8 @@ struct sam_connection : std::enable_shared_from_this<sam_connection>
 	void pair_with(std::shared_ptr<sam_connection> acceptor);
 
 	void close(char const* reason);
+	void send(std::string buf);
+	void stop_reading() { m_reading = false; }
 
 private:
 	enum class state_t
@@ -120,7 +119,6 @@ private:
 	void read();
 	void on_read(boost::system::error_code const& ec, std::size_t bytes_transferred);
 	void handle_line(std::string_view line);
-	void send(std::string buf);
 	void do_write();
 	void close_after_send(char const* reason);
 	void log(char const* fmt, ...) const TORRENT_FORMAT(2, 3);
@@ -163,6 +161,7 @@ private:
 	std::string m_line_buffer;
 
 	std::deque<std::string> m_send_queue;
+	bool m_reading = true;
 	bool m_writing = false;
 	int const m_id;
 };
@@ -176,6 +175,12 @@ struct sam_server
 	sam_server(asio::io_context& ios, unsigned short listen_port, sam_config const& config = {});
 
 	void stop();
+
+	// return true to supply the reply instead of the bridge
+	void on_command(std::function<bool(sam_connection&, std::string_view)> f)
+	{
+		m_state->on_command = std::move(f);
+	}
 
 	std::optional<lt::sha256_hash> destination(asio::ip::address const& client) const;
 
