@@ -531,6 +531,12 @@ struct utp_socket_impl
 	// this affects the packet timeout time
 	std::uint8_t m_num_timeouts = 0;
 
+	// the max number of packets each of the reorder buffer and the receive
+	// buffer may hold. Pool packets are allocated in fixed slab sizes
+	// regardless of payload, so tiny payloads are bounded by packet count
+	// rather than bytes. Full-sized packets hit the byte limit first
+	int max_buffered_packets() const { return std::max(16, m_receive_buffer_capacity / 1100); }
+
 	// it's important that these match the enums in performance_counters for
 	// num_utp_idle etc.
 	enum state_t {
@@ -2064,9 +2070,15 @@ bool utp_socket_impl::send_pkt(int const flags)
 	}
 
 	h->timestamp_difference_microseconds = m_reply_micro;
-	h->wnd_size = static_cast<std::uint32_t>(std::max(
-		m_receive_buffer_capacity - m_buffered_incoming_bytes
-		- m_receive_buffer_size, 0));
+	// advertising more than the kernel can queue for the shared UDP socket
+	// causes drops whenever the network thread is slow to drain it, which
+	// the sender interprets as congestion. Buffered bytes have already left
+	// the kernel, so they don't count against the cap. Enforcement of our
+	// window uses m_receive_buffer_capacity, so the cap may change at any time.
+	int window = m_receive_buffer_capacity - m_buffered_incoming_bytes - m_receive_buffer_size;
+	if (auto const s = m_sock.lock())
+		window = std::min(window, s->max_receive_window());
+	h->wnd_size = static_cast<std::uint32_t>(std::max(window, 0));
 	h->ack_nr = m_ack_nr;
 
 	// if this is a FIN packet, override the type
@@ -2640,6 +2652,15 @@ bool utp_socket_impl::consume_incoming_data(
 			return true;
 		}
 
+		// not reflected in the advertised window, since nothing would re-open
+		// it. The dropped packet is left un-ACKed, and its resend probes for
+		// space
+		if (int(m_receive_buffer.size()) >= max_buffered_packets())
+		{
+			UTP_LOGV("%8p: too many buffered packets, dropping packet\n", static_cast<void*>(this));
+			return true;
+		}
+
 		// we received a packet in order
 		incoming(ptr, payload_size, packet_ptr(), now);
 		m_ack_nr = (m_ack_nr + 1) & ACK_MASK;
@@ -2934,8 +2955,7 @@ bool utp_socket_impl::incoming_packet(span<std::uint8_t const> buf
 		m_sm.inc_stats_counter(counters::utp_payload_pkts_in);
 
 	// the number of packets that'll fit in the reorder buffer
-	std::uint32_t const max_packets_reorder
-		= static_cast<std::uint32_t>(std::max(16, m_receive_buffer_capacity / 1100));
+	auto const max_packets_reorder = static_cast<std::uint32_t>(max_buffered_packets());
 
 	if (m_state != UTP_STATE_NONE
 		&& m_state != UTP_STATE_SYN_SENT
