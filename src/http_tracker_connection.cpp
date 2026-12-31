@@ -222,7 +222,8 @@ namespace libtorrent::aux {
 #if TORRENT_USE_I2P
 			if (i2p && tracker_req().i2pconn)
 			{
-				if (tracker_req().i2pconn->local_endpoint().empty())
+				if (!tracker_req().i2pconn->is_open()
+					|| tracker_req().i2pconn->local_endpoint().empty())
 				{
 					fail(errors::no_i2p_endpoint, operation_t::bittorrent
 						, "Waiting for i2p acceptor from SAM bridge", seconds32(5));

@@ -529,7 +529,8 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 
 					// the torrent refused to create RTC peers, connecting to the
 					// tracker anyway would bypass that policy. operation_aborted
-					// means the torrent was removed while generating offers
+					// means the torrent was removed or paused while generating
+					// offers
 					if (ec == boost::asio::error::operation_not_supported
 						|| ec == boost::asio::error::operation_aborted)
 						return fail(ec);
@@ -778,47 +779,55 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 		}
 
 #if TORRENT_USE_RTC
-		// close() erases its own entry from this map synchronously (via
-		// remove_request()), so capture the next iterator before calling
-		// it. Deliberately not collected into a vector first (unlike
-		// close_http_started/close_udp_connections above): this function
-		// runs from ~tracker_manager() too, whose implicit noexcept means
-		// a bad_alloc from that allocation would call std::terminate().
-		for (auto it = m_websocket_conns.begin(); it != m_websocket_conns.end();)
+		if (all)
 		{
-			auto const& c = it->second;
-			auto const next = std::next(it);
-
-			if (all)
+			// close() erases its own entry from this map synchronously (via
+			// remove_request()), so capture the next iterator before calling
+			// it. Deliberately not collected into a vector first: this runs
+			// from ~tracker_manager() too, whose implicit noexcept means a
+			// bad_alloc from that allocation would call std::terminate().
+			for (auto it = m_websocket_conns.begin(); it != m_websocket_conns.end();)
 			{
-				c->close();
+				auto const next = std::next(it);
+				it->second->close();
 				it = next;
-				continue;
 			}
+		}
+		else
+		{
+			// prune_non_stopped_requests() and close(ec, op) report to the
+			// requesters synchronously, and a requester may close or add
+			// connections, mutating m_websocket_conns
+			std::vector<std::shared_ptr<aux::websocket_tracker_connection>> close_websocket;
+			close_websocket.reserve(m_websocket_conns.size());
+			for (auto const& p : m_websocket_conns)
+				close_websocket.push_back(p.second);
 
-			// leaves the connection running if it still has a
-			// stopped-event request queued or in flight on it.
-			if (c->prune_non_stopped_requests())
+			for (auto const& c : close_websocket)
 			{
-				it = next;
-				continue;
-			}
+				if (c->cancelled())
+					continue;
+
+				// leaves the connection running if it still has a
+				// stopped-event request queued or in flight on it.
+				if (c->prune_non_stopped_requests())
+					continue;
 
 #ifndef TORRENT_DISABLE_LOGGING
-			std::shared_ptr<request_callback> rc = c->requester();
-			if (rc)
-				rc->debug_log("aborting: %s", c->tracker_req().url.c_str());
+				std::shared_ptr<request_callback> rc = c->requester();
+				if (rc)
+					rc->debug_log("aborting: %s", c->tracker_req().url.c_str());
 #endif
-			// fail() alone does not report anything: it suppresses
-			// fail_impl()'s single-request report (see its definition) so
-			// that close(ec, op), below, is the only thing that reports an
-			// outcome, with the right reason, to every multiplexed
-			// request. Skipping the close(ec, op) call here would silently
-			// fall back to fail_impl()'s deferred, argument-less close(),
-			// reporting operation_aborted/unknown instead.
-			c->fail(errors::announce_skipped, operation_t::bittorrent);
-			c->close(errors::announce_skipped, operation_t::bittorrent);
-			it = next;
+				// fail() alone does not report anything: it suppresses
+				// fail_impl()'s single-request report (see its definition) so
+				// that close(ec, op), below, is the only thing that reports an
+				// outcome, with the right reason, to every multiplexed
+				// request. Skipping the close(ec, op) call here would silently
+				// fall back to fail_impl()'s deferred, argument-less close(),
+				// reporting operation_aborted/unknown instead.
+				c->fail(errors::announce_skipped, operation_t::bittorrent);
+				c->close(errors::announce_skipped, operation_t::bittorrent);
+			}
 		}
 #endif
 	}

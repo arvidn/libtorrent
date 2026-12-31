@@ -140,8 +140,6 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 
 	void set_session_id(char const* id) { m_id = id; }
 
-	string_view session_id() const { return m_id; }
-
 	// the binary destination to connect to, it must be valid
 	void set_destination(span<char const> d);
 
@@ -515,8 +513,8 @@ private:
 
 	// send and receive buffer
 	aux::vector<char> m_buffer;
-	// this is a copy, since the i2p_connection it comes from may open a new SAM
-	// session before we have sent it
+	// i2p_connection replaces its session ID when it opens a new SAM session,
+	// possibly before this stream has sent its command
 	std::string m_id;
 	std::vector<char> m_dest;
 	sha256_hash m_dest_hash;

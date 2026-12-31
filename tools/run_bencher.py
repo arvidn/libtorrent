@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import Any
 
 # The cache geometry is fixed, rather than detected from the host, so the
 # counts don't depend on which machine the benchmarks run on
@@ -67,38 +68,52 @@ def main() -> int:
     parser.add_argument("--details", required=True, help="BMF file for the rest")
     args = parser.parse_args()
 
-    with tempfile.TemporaryDirectory() as out_dir:
-        out_file = os.path.join(out_dir, "callgrind.out")
-        valgrind = shutil.which("valgrind")
-        if valgrind is None:
-            print("valgrind not found", file=sys.stderr)
-            return 1
-        # the simulated cache and branch predictor are indexed by virtual
-        # address, and the size of the environment shifts the initial stack.
-        # valgrind places the program itself, so ASLR doesn't apply
-        proc = subprocess.run(
-            [
-                "env",
-                "-i",
-                valgrind,
-                *VALGRIND_ARGS,
-                f"--callgrind-out-file={out_file}",
-                "./bencher",
-            ],
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        if proc.returncode != 0:
-            print(f"bencher failed with exit code {proc.returncode}", file=sys.stderr)
-            return 1
-        manifest = json.loads(proc.stdout)
+    valgrind = shutil.which("valgrind")
+    if valgrind is None:
+        print("valgrind not found", file=sys.stderr)
+        return 1
+    num_groups = int(
+        subprocess.run(
+            ["./bencher"], stdout=subprocess.PIPE, text=True, check=True
+        ).stdout
+    )
 
-        # callgrind writes the Nth dump to <out_file>.N
-        dumps = {e["dump"]: parse_dump(f"{out_file}.{e['dump']}") for e in manifest}
+    # every benchmark group runs in a process of its own, so its heap layout
+    # doesn't depend on the other groups
+    results: list[tuple[dict[str, Any], dict[str, int]]] = []
+    with tempfile.TemporaryDirectory() as out_dir:
+        for group in range(num_groups):
+            out_file = os.path.join(out_dir, f"callgrind.{group}.out")
+            # the simulated cache and branch predictor are indexed by virtual
+            # address, and the size of the environment and the arguments
+            # shifts the initial stack, so the group index has a fixed
+            # width. valgrind places the program itself, so ASLR doesn't
+            # apply
+            proc = subprocess.run(
+                [
+                    "env",
+                    "-i",
+                    valgrind,
+                    *VALGRIND_ARGS,
+                    f"--callgrind-out-file={out_file}",
+                    "./bencher",
+                    f"{group:03}",
+                ],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            if proc.returncode != 0:
+                print(
+                    f"bencher group {group} failed with exit code {proc.returncode}",
+                    file=sys.stderr,
+                )
+                return 1
+            # callgrind writes the Nth dump to <out_file>.N
+            for entry in json.loads(proc.stdout):
+                results.append((entry, parse_dump(f"{out_file}.{entry['dump']}")))
 
     bmf = {}
-    for entry in manifest:
-        c = dumps[entry["dump"]]
+    for entry, c in results:
         n = entry["iterations"]
         instructions = c["Ir"]
         l1_misses = c["I1mr"] + c["D1mr"] + c["D1mw"]

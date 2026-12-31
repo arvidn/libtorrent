@@ -2382,6 +2382,13 @@ retry:
 			m_i2p_conn.close(ec);
 			return;
 		}
+		open_i2p_bridge();
+#endif
+	}
+
+#if TORRENT_USE_I2P
+	void session_impl::open_i2p_bridge()
+	{
 		TORRENT_ASSERT(!m_abort);
 		i2p_session_options session_options{
 			m_settings.get_int(settings_pack::i2p_inbound_quantity)
@@ -2391,12 +2398,12 @@ retry:
 			, m_settings.get_int(settings_pack::i2p_inbound_length_variance)
 			, m_settings.get_int(settings_pack::i2p_outbound_length_variance)
 		};
-		m_i2p_conn.open(m_settings.get_str(settings_pack::i2p_hostname)
-			, m_settings.get_int(settings_pack::i2p_port)
-			, session_options
-			, std::bind(&session_impl::on_i2p_open, this, _1));
-#endif
+		m_i2p_conn.open(m_settings.get_str(settings_pack::i2p_hostname),
+			m_settings.get_int(settings_pack::i2p_port),
+			session_options,
+			std::bind(&session_impl::on_i2p_open, this, _1));
 	}
+#endif
 
 #ifndef TORRENT_DISABLE_DHT
 	int session_impl::external_udp_port(address const& local_address) const
@@ -2472,28 +2479,28 @@ retry:
 		s.set_command(i2p_stream::cmd_accept);
 		s.set_session_id(m_i2p_conn.session_id());
 
-		s.async_connect(tcp::endpoint()
-			, std::bind(&session_impl::on_i2p_accept, this, _1));
+		s.async_connect(tcp::endpoint(),
+			std::bind(
+				&session_impl::on_i2p_accept, this, _1, std::string(m_i2p_conn.session_id())));
 	}
 
-	void session_impl::on_i2p_accept(error_code const& e)
+	void session_impl::on_i2p_accept(error_code const& e, string_view const session_id)
 	{
 		COMPLETE_ASYNC("session_impl::on_i2p_accept");
 		// whatever the outcome, this accept is done. A socket left behind would
 		// keep open_new_incoming_i2p_connection() from ever accepting again,
 		// not even on a new SAM session
 		auto reset_socket = aux::scope_end([&] { m_i2p_listen_socket.reset(); });
-		if (m_abort) return;
-		auto const& stream = std::get<i2p_stream>(*m_i2p_listen_socket);
+		if (m_abort)
+			return;
 		if (e)
 		{
 			if (e != boost::asio::error::operation_aborted)
 			{
 				if (m_alerts.should_post<listen_failed_alert>())
 				{
-					m_alerts.emplace_alert<listen_failed_alert>("i2p"
-						, operation_t::sock_accept
-						, e, socket_type_t::i2p);
+					m_alerts.emplace_alert<listen_failed_alert>(
+						"i2p", operation_t::sock_accept, e, socket_type_t::i2p);
 				}
 #ifndef TORRENT_DISABLE_LOGGING
 				if (should_log())
@@ -2501,18 +2508,17 @@ retry:
 #endif
 			}
 
-			// only retry an aborted accept on a different SAM session
-			if (sam_session_lost(e) && stream.session_id() == m_i2p_conn.session_id())
+			// A router restart may leave the control socket looking open.
+			// Never close a session that replaced the one we accepted on.
+			if (sam_session_lost(e) && session_id == m_i2p_conn.session_id())
 			{
 				error_code ignore;
 				m_i2p_conn.close(ignore);
-				schedule_i2p_reconnect();
-				return;
 			}
 		}
 		// reject before a peer_connection exists, so an invalid destination
 		// cannot trigger the torrent's connection limit eviction
-		else if (stream.destination().empty())
+		else if (std::get<i2p_stream>(*m_i2p_listen_socket).destination().empty())
 		{
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())
@@ -2578,8 +2584,8 @@ retry:
 			session_log("attempting i2p reconnection");
 #endif
 
-		// Attempt to reconnect
-		update_i2p_bridge();
+		m_i2p_reconnecting = false;
+		open_i2p_bridge();
 	}
 #endif
 

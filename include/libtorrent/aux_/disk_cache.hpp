@@ -261,6 +261,12 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	// set while this piece is in disk_cache::m_held_buffer_pieces
 	static constexpr cached_piece_flags held_buffers_queued_flag = 9_bit;
 
+	// set when an unhashed block of a v1 piece has been evicted. The hasher
+	// can't advance past it, so the piece will need read-back regardless.
+	// Evicting more of its blocks is preferred over damaging another piece,
+	// to keep the read-back contiguous and confined to fewer pieces
+	static constexpr cached_piece_flags damaged_flag = 10_bit;
+
 	// flags are protected by the main disk cache mutex and may only be
 	// accessed while holding it
 	cached_piece_flags flags{};
@@ -280,6 +286,23 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	bool needs_hasher_kick() const
 	{
 		return bool(flags & needs_hasher_kick_flag);
+	}
+
+	// the order the expensive flush pass visits pieces in. v2-only pieces
+	// never cause read-back and damaged pieces need it already. Pieces with a
+	// hasher kick pending are about to become cheap to flush, and flushing
+	// pieces being hashed frees no memory
+	int flush_order() const
+	{
+		if (!(flags & v1_hashes_flag))
+			return 0;
+		if (flags & hashing_flag)
+			return 4;
+		if (flags & damaged_flag)
+			return 1;
+		if (flags & needs_hasher_kick_flag)
+			return 3;
+		return 2;
 	}
 };
 
@@ -319,28 +342,54 @@ struct v2_hash_queue_entry
 	disk_buffer_holder buf;
 };
 
+struct disk_cache_stats
+{
+	// gauges
+	std::int64_t cached_blocks = 0;
+	std::int64_t unhashed_blocks = 0;
+
+	// blocks written by each flush pass
+	std::int64_t complete_blocks = 0;
+	std::int64_t cheap_blocks = 0;
+	std::int64_t expensive_blocks = 0;
+
+	// v1 pieces that had an unhashed block evicted, and will need read-back
+	std::int64_t damaged_pieces = 0;
+
+	// microseconds
+	std::int64_t back_pressure_time = 0;
+};
+
 struct TORRENT_EXTRA_EXPORT disk_cache
 {
 	disk_cache(io_context& ios);
 
-	using piece_container = mi::multi_index_container<
-		cached_piece_entry,
+	using piece_container = mi::multi_index_container<cached_piece_entry,
 		mi::indexed_by<
-		// look up ranges of pieces by (torrent, piece-index)
-		mi::ordered_unique<mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
-		// ordered by the number of contiguous blocks we can flush without
-		// read-back. large numbers are ordered first
-		mi::ordered_non_unique<mi::const_mem_fun<cached_piece_entry, int, &cached_piece_entry::cheap_to_flush>, std::greater<void>>,
-		// ordered by whether the piece is ready to be flushed or not
-		// true is ordered before false
-		mi::ordered_non_unique<mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::need_force_flush>, std::greater<void>>,
-		// hash-table lookup of individual pieces. faster than index 0
-		mi::hashed_unique<mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
-		// ordered by whether the piece needs its hasher kicked.
-		// true is ordered before false, so pieces needing a kick come first.
-		mi::ordered_non_unique<mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::needs_hasher_kick>, std::greater<void>>
-		>
-	>;
+			// look up ranges of pieces by (torrent, piece-index)
+			mi::ordered_unique<
+				mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
+			// ordered by the number of contiguous blocks we can flush without
+			// read-back. large numbers are ordered first
+			mi::ordered_non_unique<
+				mi::const_mem_fun<cached_piece_entry, int, &cached_piece_entry::cheap_to_flush>,
+				std::greater<void>>,
+			// ordered by whether the piece is ready to be flushed or not
+			// true is ordered before false
+			mi::ordered_non_unique<
+				mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::need_force_flush>,
+				std::greater<void>>,
+			// hash-table lookup of individual pieces. faster than index 0
+			mi::hashed_unique<
+				mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
+			// ordered by whether the piece needs its hasher kicked.
+			// true is ordered before false, so pieces needing a kick come first.
+			mi::ordered_non_unique<
+				mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::needs_hasher_kick>,
+				std::greater<void>>,
+			// ordered by flush_order(), for the expensive flush pass
+			mi::ordered_non_unique<
+				mi::const_mem_fun<cached_piece_entry, int, &cached_piece_entry::flush_order>>>>;
 
 	template <typename Fun>
 	bool get(piece_location const loc, int const block_idx, Fun f) const
@@ -680,12 +729,15 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 	void wait_for_hashing(storage_index_t storage);
 
 	// called when a storage index is removed, so leftover entries cannot
-	// collide with a future torrent that reuses the index. Any still-attached
-	// jobs (none expected) are moved into `aborted` for the caller to finish.
+	// collide with a future torrent that reuses the index. The storage must
+	// not have any outstanding jobs (see disk_interface::remove_torrent()), so
+	// no thread is flushing or hashing any of its pieces and no job is still
+	// attached. Any that are anyway are moved into `aborted` for the caller to
+	// finish.
 	void remove_storage(storage_index_t storage, jobqueue_t& aborted);
 
 	std::size_t size() const;
-	std::tuple<std::int64_t, std::int64_t> stats() const;
+	disk_cache_stats stats() const;
 
 
 	std::optional<int> flush_request() const;
@@ -773,7 +825,8 @@ private:
 		std::function<int(bitfield&, span<disk_job* const>)> const& f,
 		std::unique_lock<std::mutex>& l,
 		span<cached_block_entry> const blocks,
-		std::function<void(jobqueue_t, disk_job*)> clear_piece_fun);
+		std::function<void(jobqueue_t, disk_job*)> clear_piece_fun,
+		std::int64_t& written_blocks);
 
 	// the number of buffers governed by m_back_pressure. Requires m_mutex.
 	int buffer_level() const
@@ -804,6 +857,10 @@ private:
 	// hasher_cursor <= block_idx. Pure-v2 pieces have no v1 hasher cursor
 	// concept and don't contribute to this counter.
 	int m_num_unhashed = 0;
+
+	// cumulative counters, protected by m_mutex. The gauges and back-pressure
+	// fields are filled in by stats()
+	disk_cache_stats m_stats;
 
 	// record disk_observers that we've signalled back-pressure to. Once the
 	// cache size drop below the low watermark, we'll signal them they can resume

@@ -754,9 +754,10 @@ namespace aux {
 				return m_i2p_conn.local_destination_hash();
 			}
 
+			void open_i2p_bridge();
 			void on_i2p_open(error_code const& ec);
 			void open_new_incoming_i2p_connection();
-			void on_i2p_accept(error_code const& e);
+			void on_i2p_accept(error_code const& e, string_view session_id);
 			void schedule_i2p_reconnect();
 			void on_i2p_reconnect_timer(error_code const& ec);
 #endif

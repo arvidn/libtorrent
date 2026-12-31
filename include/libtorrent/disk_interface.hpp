@@ -229,6 +229,12 @@ namespace file_open_mode {
 		// remove the storage with the specified index. This is not expected to
 		// delete any files from disk, just to clean up any resources associated
 		// with the specified storage.
+		//
+		// The caller must not remove a storage while any job on it is
+		// outstanding, i.e. posted but whose completion handler has not yet
+		// run. Typically this is ensured by calling async_stop_torrent() and
+		// waiting for it to complete first. After removal, the index may be
+		// reused by a new storage.
 		virtual void remove_torrent(storage_index_t) = 0;
 
 		// perform a read or write operation from/to the specified storage

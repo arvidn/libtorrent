@@ -1096,6 +1096,39 @@ def main(input_file: Path, num_threads: int, output_dir: Path) -> None:
                 "scale": 100,
             },
         ),
+        (
+            "disk_flush_blocks",
+            "blocks (16kiB)",
+            "",
+            "blocks written by each disk cache flush pass",
+            [
+                "disk.flush_complete_blocks",
+                "disk.flush_cheap_blocks",
+                "disk.flush_expensive_blocks",
+            ],
+            {},
+        ),
+        (
+            "disk_read_back",
+            "num",
+            "",
+            "blocks and pieces read back from disk to compute piece hashes, and"
+            " pieces that had an unhashed block evicted, which cause read-back",
+            [
+                "disk.num_read_back",
+                "disk.num_pieces_read_back",
+                "disk.num_damaged_pieces",
+            ],
+            {},
+        ),
+        (
+            "back_pressure",
+            "microseconds",
+            "",
+            "time peers were stopped by a full disk queue",
+            ["disk.back_pressure_time"],
+            {},
+        ),
     ]
 
     print("generating graphs")

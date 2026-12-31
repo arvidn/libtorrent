@@ -146,6 +146,10 @@ namespace libtorrent {
 
 	void i2p_connection::close_sam_socket(error_code const& ec)
 	{
+		// Keep the last endpoint available after a failed name lookup until
+		// close() or open(). It is no longer usable for announces.
+		if (m_state != sam_name_lookup || ec == boost::asio::error::operation_aborted)
+			m_i2p_local_endpoint.clear();
 		if (!m_sam_socket)
 			return;
 		error_code ignore;
@@ -154,7 +158,6 @@ namespace libtorrent {
 			post(m_io_service,
 				[h = std::exchange(m_sam_socket->on_lookup, nullptr), ec] { h(ec, nullptr); });
 		m_sam_socket.reset();
-		m_i2p_local_endpoint.clear();
 		m_local_dest_hash.clear();
 		m_master = false;
 	}
