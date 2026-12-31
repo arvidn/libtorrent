@@ -3321,7 +3321,7 @@ namespace {
 		if (connection_limit_factor == 0) connection_limit_factor = 100;
 
 		std::int64_t limit = m_settings.get_int(settings_pack::connections_limit);
-		limit = limit * 100 / connection_limit_factor;
+		limit = limit * connection_limit_factor / 100;
 
 		// don't allow more connections than the max setting
 		// weighed by the peer class' setting

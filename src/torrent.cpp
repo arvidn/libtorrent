@@ -8201,7 +8201,7 @@ namespace {
 		}
 		if (connection_limit_factor == 0) connection_limit_factor = 100;
 
-		std::int64_t const limit = std::int64_t(m_max_connections) * 100 / connection_limit_factor;
+		std::int64_t const limit = std::int64_t(m_max_connections) * connection_limit_factor / 100;
 
 		bool maybe_replace_peer = false;
 
