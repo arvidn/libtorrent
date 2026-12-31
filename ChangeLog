@@ -1,6 +1,7 @@
 2.1.4 not released
 
 	* fix binding sockets to a network device on macOS, for IPv6 and on macOS 14 and earlier
+	* only seeds can be in super-seeding mode
 	* bump default disk cache to 200 MiB
 	* fix whole_pieces_threshold never taking effect for torrents with pieces larger than 8 MiB
 	* preserve exponential backoff when reconnecting to the i2p SAM bridge
@@ -114,6 +115,7 @@
 
 2.0.17 not released
 
+	* fix crash when a hybrid torrent with inconsistent v1 and v2 hashes has more than one piece being hashed
 	* improve detection of network changes on linux
 	* fix hybrid torrents failing with "v1 and v2 hashes do not describe the same data" when a piece failed twice
 	* fix hash request loop with peers rejecting hash requests

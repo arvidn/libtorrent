@@ -1504,3 +1504,14 @@ TORRENT_TEST(tracker_tiers)
 
 	TEST_CHECK(lt::bencode(e) == t.generate_buf());
 }
+
+TORRENT_TEST(single_file_mtime)
+{
+	std::vector<lt::create_file_entry> files;
+	files.emplace_back("foobar", 12345, lt::file_flags_t{}, 1700000000);
+	lt::create_torrent t(std::move(files), 0x10000, lt::create_torrent::modification_time);
+	t.set_hash(0_piece, lt::sha1_hash::max());
+	t.set_hash2(0_file, 0_piece - 0_piece, lt::sha256_hash::max());
+
+	TEST_CHECK(lt::bencode(t.generate()) == t.generate_buf());
+}

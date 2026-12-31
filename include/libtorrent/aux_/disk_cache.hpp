@@ -18,6 +18,7 @@ see LICENSE file.
 #include <algorithm>
 #include <vector>
 #include <array>
+#include <tuple>
 
 #include "libtorrent/storage_defs.hpp"
 #include "libtorrent/disk_interface.hpp" // for default_block_size
@@ -197,6 +198,9 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 	// disk so far. This is used to determine how many blocks are left to flush
 	// from this piece without requiring read-back to hash them, by substracting
 	// flushed_cursor from hasher_cursor.
+	// Only maintained for pieces with v1 hashing. A piece without it never
+	// needs read-back, so it stays 0; use num_jobs to tell whether anything is
+	// left to flush.
 	std::uint16_t flushed_cursor = 0;
 
 	// the number of blocks that have a write job associated with them
@@ -213,7 +217,7 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 
 	// this is set when the piece has been populated with all blocks;
 	// it will make it prioritized for flushing to disk.
-	// it will be cleared once all blocks have been flushed.
+	// it stays set until the piece is cleared or evicted.
 	static constexpr cached_piece_flags force_flush_flag = 0_bit;
 
 	// when set, there is a thread currently hashing blocks and updating the
@@ -263,14 +267,26 @@ struct TORRENT_EXTRA_EXPORT cached_piece_entry
 
 	// returns the number of blocks in this piece that have been hashed and
 	// ready to be flushed without requiring reading them back in the future.
+	// A piece without v1 hashing is left out of the cheap flush pass, the
+	// expensive pass visits it first instead (see flush_order())
 	int cheap_to_flush() const
 	{
+		if (!(flags & v1_hashes_flag))
+			return 0;
 		return int(hasher_cursor) - int(flushed_cursor);
 	}
 
 	bool need_force_flush() const
 	{
 		return bool(flags & force_flush_flag);
+	}
+
+	// pieces ready to be flushed are ordered first, then by piece index so
+	// contiguous pieces are flushed sequentially. The storage index is left
+	// out to avoid always favoring the same torrent
+	std::tuple<bool, piece_index_t> force_flush_order() const
+	{
+		return {!(flags & force_flush_flag), piece.piece};
 	}
 
 	bool needs_hasher_kick() const
@@ -364,11 +380,10 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 			mi::ordered_non_unique<
 				mi::const_mem_fun<cached_piece_entry, int, &cached_piece_entry::cheap_to_flush>,
 				std::greater<void>>,
-			// ordered by whether the piece is ready to be flushed or not
-			// true is ordered before false
-			mi::ordered_non_unique<
-				mi::const_mem_fun<cached_piece_entry, bool, &cached_piece_entry::need_force_flush>,
-				std::greater<void>>,
+			// pieces ready to be flushed first, then by piece index
+			mi::ordered_non_unique<mi::const_mem_fun<cached_piece_entry,
+				std::tuple<bool, piece_index_t>,
+				&cached_piece_entry::force_flush_order>>,
 			// hash-table lookup of individual pieces. faster than index 0
 			mi::hashed_unique<
 				mi::member<cached_piece_entry, piece_location, &cached_piece_entry::piece>>,
@@ -549,9 +564,16 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 			TORRENT_ASSERT(m_num_unhashed >= actual_unhashed);
 			m_num_unhashed -= actual_unhashed;
 			{
+				// the hash is final, so a block that is both hashed and flushed
+				// has no further use for its buffer. A piece without v1 hashing
+				// doesn't track flushed_cursor, but every block is hashed now,
+				// and has_buf() implies flushed
 				TORRENT_ASSERT(m_allocator);
 				bulk_free_buffer to_free(*m_allocator);
-				for (auto& cbe : piece_iter->get_blocks().subspan(0, piece_iter->flushed_cursor))
+				auto const flushed = is_v1
+					? piece_iter->get_blocks().subspan(0, piece_iter->flushed_cursor)
+					: piece_iter->get_blocks();
+				for (auto& cbe : flushed)
 				{
 					if (cbe.has_buf())
 					{
@@ -564,16 +586,18 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 			// a clear_piece is a fence job, and the fence waits for this hash
 			// job
 			TORRENT_ASSERT(piece_iter->clear_piece == nullptr);
-			if (piece_iter->flushed_cursor == piece_iter->blocks_in_piece())
+			// no write jobs left means everything written this session is on
+			// disk. flushed_cursor can't tell, it stops at a block that is only
+			// on disk (partial piece at startup) and isn't maintained without
+			// v1 hashing
+			if (piece_iter->num_jobs == 0)
 			{
-				// insert() only fills blocks at or past flushed_cursor, and a
-				// flush only starts on a piece with write jobs, so no thread is
-				// flushing this piece
+				// a flush only starts on a piece with write jobs, and the jobs
+				// are only taken off num_jobs once it completes
 				TORRENT_ASSERT(!(piece_iter->flags & cached_piece_entry::flushing_flag));
-				TORRENT_ASSERT(piece_iter->num_jobs == 0);
-				// defensive, in case the invariants above are broken
+				// defensive, in case the invariant above is broken
 				if (!(piece_iter->flags & cached_piece_entry::flushing_flag)
-					&& piece_iter->num_jobs == 0 && piece_iter->clear_piece == nullptr)
+					&& piece_iter->clear_piece == nullptr)
 				{
 					free_piece(*piece_iter);
 					view.erase(piece_iter);
@@ -636,8 +660,8 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 	};
 
 	// Transfer a buffer already accounted for by account_pending_write() into
-	// the cache. The return value indicates whether the piece needs its hasher
-	// kicked.
+	// the cache. The caller is expected to act on need_hasher_kick in the
+	// returned flags.
 	insert_result_flags insert(piece_location loc,
 		int block_idx,
 		bool force_flush,
@@ -655,13 +679,17 @@ struct TORRENT_EXTRA_EXPORT disk_cache
 
 	void set_max_size(int max_size);
 
-	enum hash_result: std::uint8_t
+	enum hash_result : std::uint8_t
 	{
 		job_completed,
 		job_queued,
 		post_job,
 	};
 
+	// A piece with no v1 hash to compute (v2-only, or hash checks disabled) is
+	// also given force_flush_flag. This isn't reported back; the caller is
+	// expected to wake a flushing thread for such storages, nothing else will
+	// until the hash job completes.
 	hash_result try_hash_piece(piece_location loc, disk_job* hash_job);
 
 	// Hangs hash_job on the piece if there are pending v2 hash queue
@@ -941,6 +969,20 @@ void disk_cache::drain_v2_hash_queue(Fun store,
 						// past the cursor.
 						if (piece_iter->flags & cached_piece_entry::v1_hashes_flag)
 							++m_num_unhashed;
+					}
+					else if ((piece_iter->flags & cached_piece_entry::v1_hashes_flag)
+						&& int(entry.block) >= piece_iter->hasher_cursor && cbe2.is_flushed()
+						&& !cbe2.has_buf()
+						&& !(piece_iter->flags & cached_piece_entry::damaged_flag))
+					{
+						// the buffer was queue-owned when flush_piece_impl()
+						// flushed the block, so it couldn't know whether we would
+						// re-park it. Dropping it is what loses the data the v1
+						// hasher still needs
+						++m_stats.damaged_pieces;
+						view.modify(piece_iter, [](cached_piece_entry& e) {
+							e.flags |= cached_piece_entry::damaged_flag;
+						});
 					}
 					continue;
 				}

@@ -1092,13 +1092,20 @@ class FlagsTest(TorrentHandleTest):
             self.assertTrue(self.handle.flags() & lt.torrent_flags.paused)
 
     def test_old_super_seeding(self) -> None:
-        # super_seeding turns itself off when done checking. To prevent
-        # flakiness, wait until we're done checking
+        # only seeds can be super seeding
         for _ in lib.loop_until_timeout(5, msg="checking"):
             if self.handle.status().state not in (
                 lt.torrent_status.checking_files,
                 lt.torrent_status.checking_resume_data,
             ):
+                break
+
+        path = pathlib.Path(self.dir.name) / os.fsdecode(self.torrent.files[0].path)
+        path.write_bytes(self.torrent.files[0].data)
+        self.handle.force_recheck()
+
+        for _ in lib.loop_until_timeout(5, msg="seed"):
+            if self.handle.status().is_seeding:
                 break
 
         self.assertFalse(self.handle.flags() & lt.torrent_flags.super_seeding)

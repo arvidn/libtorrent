@@ -2704,6 +2704,15 @@ retry:
 		// I2P reconnection timing constants
 		constexpr seconds initial_reconnect_delay = seconds(1);
 		constexpr seconds max_reconnect_delay = minutes(5);
+
+		// errors in the i2p category concern only the stream being accepted,
+		// and may be caused by the remote peer (e.g. an oversized destination
+		// line). The exception is INVALID_ID, the bridge no longer knows our
+		// session. Any other error is from the connection to the SAM bridge.
+		bool sam_session_lost(error_code const& e)
+		{
+			return e.category() != i2p_category() || e == i2p_error::invalid_id;
+		}
 	}
 
 #endif
@@ -2840,7 +2849,7 @@ retry:
 #endif
 			// a router restart leaves the idle SAM control socket looking
 			// open. Don't close a session that replaced this one.
-			if (session_id == m_i2p_conn.session_id())
+			if (sam_session_lost(e) && session_id == m_i2p_conn.session_id())
 			{
 				error_code ignore;
 				m_i2p_conn.close(ignore);
@@ -2863,6 +2872,8 @@ retry:
 		m_i2p_listen_socket.reset();
 		// don't reset the socket the next accept is about to use
 		reset_socket.disarm();
+		// TODO: 2 after a failed accept, defer the next one. A bridge that
+		// keeps failing STREAM ACCEPT makes this a busy loop
 		open_new_incoming_i2p_connection();
 	}
 
