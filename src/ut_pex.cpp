@@ -137,6 +137,17 @@ namespace libtorrent { namespace {
 				if (!send_peer(*peer)) continue;
 
 				tcp::endpoint remote = peer->remote();
+
+				// if the peer has told us which port its listening on,
+				// use that port. But only if we didn't connect to the peer.
+				// if we connected to it, use the port we know works
+				if (!peer->is_outgoing())
+				{
+					torrent_peer const* const pi = peer->peer_info_struct();
+					if (pi != nullptr && pi->port > 0)
+						remote.port(pi->port);
+				}
+
 				m_old_peers.insert(remote);
 
 				auto const di = dropped.find(remote);
@@ -150,16 +161,6 @@ namespace libtorrent { namespace {
 						continue;
 
 					auto const* const p = static_cast<bt_peer_connection const*>(peer);
-
-					// if the peer has told us which port its listening on,
-					// use that port. But only if we didn't connect to the peer.
-					// if we connected to it, use the port we know works
-					if (!p->is_outgoing())
-					{
-						torrent_peer const* const pi = peer->peer_info_struct();
-						if (pi != nullptr && pi->port > 0)
-							remote.port(pi->port);
-					}
 
 					// no supported flags to set yet
 					// 0x01 - peer supports encryption

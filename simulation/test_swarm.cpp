@@ -41,12 +41,17 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/random.hpp"
 #include "libtorrent/torrent_info.hpp"
 #include "libtorrent/time.hpp"
+#include "libtorrent/bdecode.hpp"
+#include "libtorrent/extensions.hpp"
+#include "libtorrent/peer_connection_handle.hpp"
 #include "settings.hpp"
 #include "setup_transfer.hpp" // for ep()
 #include "fake_peer.hpp"
+#include "create_torrent.hpp"
 
 #include "simulator/nat.hpp"
 #include "simulator/queue.hpp"
+#include "simulator/utils.hpp" // for timer
 #include "utils.hpp"
 
 #include <fstream>
@@ -1085,4 +1090,101 @@ TORRENT_TEST(pex)
 // TODO: test the different storage allocation modes
 // TODO: test contiguous buffer
 
+#ifndef TORRENT_DISABLE_EXTENSIONS
+namespace {
+// records the peers node 0 reports as added and dropped
+struct pex_recorder : lt::torrent_plugin
+{
+	struct peer : lt::peer_plugin
+	{
+		explicit peer(pex_recorder& r) : m_recorder(r) {}
 
+		void add_handshake(lt::entry& h) override { h["m"]["ut_pex"] = 1; }
+
+		bool on_extended(int const length, int const msg, lt::span<char const> body) override
+		{
+			if (msg != 1) return false;
+			if (int(body.size()) < length) return true;
+			lt::error_code ec;
+			lt::bdecode_node const pex = lt::bdecode(body, ec);
+			TEST_CHECK(!ec);
+			m_recorder.added += pex.dict_find_string_value("added").to_string();
+			m_recorder.dropped += pex.dict_find_string_value("dropped").to_string();
+			return true;
+		}
+
+		pex_recorder& m_recorder;
+	};
+
+	std::shared_ptr<lt::peer_plugin> new_connection(lt::peer_connection_handle const& pc) override
+	{
+		if (pc.remote().address() != addr("50.0.0.1")) return nullptr;
+		return std::make_shared<peer>(*this);
+	}
+
+	std::string added;
+	std::string dropped;
+};
+}
+
+// a peer that connected to us must be dropped with the same (listen) port it was
+// added with, not the source port of the connection
+TORRENT_TEST(pex_dropped_incoming_peer)
+{
+	sim::default_config cfg;
+	sim::simulation sim{cfg};
+
+	auto recorder = std::make_shared<pex_recorder>();
+	std::vector<std::unique_ptr<sim::asio::io_context>> ios;
+	std::vector<std::shared_ptr<lt::session>> nodes;
+	std::vector<lt::session_proxy> zombies;
+
+	lt::add_torrent_params params = ::create_torrent(0, false);
+	params.flags &= ~lt::torrent_flags::paused;
+	params.flags &= ~lt::torrent_flags::auto_managed;
+
+	// node 1, 2 and 3 connect to node 0. Node 1 records the PEX messages and
+	// node 2 is the one that disconnects
+	for (int i = 0; i < 4; ++i)
+	{
+		ios.push_back(std::make_unique<sim::asio::io_context>(sim
+			, addr(("50.0.0." + std::to_string(i + 1)).c_str())));
+
+		lt::settings_pack pack = settings();
+		// uTP connections are made from the listen port
+		pack.set_bool(settings_pack::enable_outgoing_utp, false);
+		nodes.push_back(std::make_shared<lt::session>(i == 1
+			? lt::session_params(pack, {}) : lt::session_params(pack), *ios.back()));
+
+		lt::add_torrent_params p = params;
+		if (i > 0) p.peers.push_back(ep("50.0.0.1", 6881));
+		if (i == 1) p.extensions.push_back([&](lt::torrent_handle const&, lt::client_data_t)
+			{ return recorder; });
+		nodes.back()->async_add_torrent(p);
+	}
+	print_alerts(*nodes[0]);
+
+	sim::timer t1(sim, lt::seconds(90), [&](boost::system::error_code const&)
+	{
+		zombies.push_back(nodes[2]->abort());
+		nodes[2].reset();
+	});
+
+	sim::timer t2(sim, lt::seconds(200), [&](boost::system::error_code const&)
+	{
+		for (auto& n : nodes)
+		{
+			if (!n) continue;
+			zombies.push_back(n->abort());
+			n.reset();
+		}
+	});
+
+	sim.run();
+
+	// 50.0.0.3:6881
+	std::string const node2("\x32\0\0\x03\x1a\xe1", 6);
+	TEST_CHECK(recorder->added.find(node2) != std::string::npos);
+	TEST_CHECK(recorder->dropped == node2);
+}
+#endif
