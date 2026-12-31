@@ -2351,6 +2351,15 @@ retry:
 		// I2P reconnection timing constants
 		constexpr seconds initial_reconnect_delay = seconds(1);
 		constexpr seconds max_reconnect_delay = minutes(5);
+
+		// errors in the i2p category concern only the stream being accepted,
+		// and may be caused by the remote peer (e.g. an oversized destination
+		// line). The exception is INVALID_ID, the bridge no longer knows our
+		// session. Any other error is from the connection to the SAM bridge.
+		bool sam_session_lost(error_code const& e)
+		{
+			return e.category() != i2p_category() || e == i2p_error::invalid_id;
+		}
 	}
 
 #endif
@@ -2470,36 +2479,40 @@ retry:
 	void session_impl::on_i2p_accept(error_code const& e)
 	{
 		COMPLETE_ASYNC("session_impl::on_i2p_accept");
-		if (e == boost::asio::error::operation_aborted)
-		{
-			// if it was closed for belonging to a previous SAM session, accept on
-			// the current one
-			m_i2p_listen_socket.reset();
-			open_new_incoming_i2p_connection();
-			return;
-		}
 		// whatever the outcome, this accept is done. A socket left behind would
 		// keep open_new_incoming_i2p_connection() from ever accepting again,
 		// not even on a new SAM session
 		auto reset_socket = aux::scope_end([&] { m_i2p_listen_socket.reset(); });
+		if (m_abort) return;
+		auto const& stream = std::get<i2p_stream>(*m_i2p_listen_socket);
 		if (e)
 		{
-			if (m_alerts.should_post<listen_failed_alert>())
+			if (e != boost::asio::error::operation_aborted)
 			{
-				m_alerts.emplace_alert<listen_failed_alert>("i2p"
-					, operation_t::sock_accept
-					, e, socket_type_t::i2p);
-			}
+				if (m_alerts.should_post<listen_failed_alert>())
+				{
+					m_alerts.emplace_alert<listen_failed_alert>("i2p"
+						, operation_t::sock_accept
+						, e, socket_type_t::i2p);
+				}
 #ifndef TORRENT_DISABLE_LOGGING
-			if (should_log())
-				session_log("i2p SAM connection failure: %s", e.message().c_str());
+				if (should_log())
+					session_log("i2p SAM connection failure: %s", e.message().c_str());
 #endif
-			return;
-		}
+			}
 
+			// only retry an aborted accept on a different SAM session
+			if (sam_session_lost(e) && stream.session_id() == m_i2p_conn.session_id())
+			{
+				error_code ignore;
+				m_i2p_conn.close(ignore);
+				schedule_i2p_reconnect();
+				return;
+			}
+		}
 		// reject before a peer_connection exists, so an invalid destination
 		// cannot trigger the torrent's connection limit eviction
-		if (std::get<i2p_stream>(*m_i2p_listen_socket).destination().empty())
+		else if (stream.destination().empty())
 		{
 #ifndef TORRENT_DISABLE_LOGGING
 			if (should_log())

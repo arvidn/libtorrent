@@ -140,13 +140,7 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 
 	void set_session_id(char const* id) { m_id = id; }
 
-	// true if cmd_create_master_session ended up creating a MASTER session
-	// with a STREAM subsession
-	bool is_master() const { return m_state == read_session_add_response; }
-
-	// true if cmd_create_master_session failed when creating the MASTER session
-	// or its subsession, as opposed to failing before getting that far
-	bool master_failed() const { return m_state == read_master_create_response || is_master(); }
+	string_view session_id() const { return m_id; }
 
 	// the binary destination to connect to, it must be valid
 	void set_destination(span<char const> d);
@@ -173,14 +167,14 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 	template <class Handler>
 	void async_connect(endpoint_type const&, Handler h)
 	{
-		// since we don't support regular endpoints, just ignore the one
-		// provided and use m_dest.
+		async_handshake(aux::wrap_allocator(
+			[](error_code const& ec, bool, Handler hn) { std::move(hn)(ec); }, std::move(h)));
+	}
 
-		// the connect is split up in the following steps:
-		// 1. resolve name of proxy server
-		// 2. connect to SAM bridge
-		// 4 send command message (CONNECT/ACCEPT)
-
+	// the second argument tells the caller whether we attempted MASTER
+	template <class Handler>
+	void async_handshake(Handler h)
+	{
 		m_closed = false;
 		m_resolver.async_resolve(m_hostname, aux::to_string(m_port).data(), aux::wrap_allocator(
 			[this](error_code const& ec, tcp::resolver::results_type ips, Handler hn) {
@@ -200,7 +194,10 @@ private:
 	{
 		return proxy_base::handle_error(
 			m_closed ? error_code(boost::asio::error::operation_aborted) : e,
-			std::forward<Handler>(h));
+			[&](error_code const& ec) {
+				std::move(h)(ec,
+					m_state == read_master_create_response || m_state == read_session_add_response);
+			});
 	}
 
 	enum state_t : std::uint8_t
@@ -252,7 +249,7 @@ private:
 			// the handler may destroy this stream
 			error_code ec;
 			close(ec);
-			std::move(h)(e);
+			std::move(h)(e, false);
 			return;
 		}
 
@@ -260,7 +257,7 @@ private:
 		// connecting would open the socket again
 		if (m_closed)
 		{
-			std::move(h)(boost::asio::error::operation_aborted);
+			std::move(h)(boost::asio::error::operation_aborted, false);
 			return;
 		}
 
@@ -348,7 +345,7 @@ private:
 			set_incoming_destination(m_buffer.data());
 			// the handler may issue the next command into m_buffer
 			std::vector<char>().swap(m_buffer);
-			std::move(h)(e);
+			std::move(h)(e, false);
 			return;
 		}
 
@@ -375,12 +372,14 @@ private:
 				case cmd_create_master_session:
 					if (reply.version == "3.3"_sv)
 					{
-						send_session_create(std::move(h), "MASTER", read_master_create_response);
+						m_state = read_master_create_response;
+						send_session_create(std::move(h), "MASTER");
 						break;
 					}
 					[[fallthrough]];
 				case cmd_create_session:
-					send_session_create(std::move(h), "STREAM", read_session_create_response);
+					m_state = read_session_create_response;
+					send_session_create(std::move(h), "STREAM");
 					break;
 				case cmd_accept:
 					send_accept(std::move(h));
@@ -391,14 +390,14 @@ private:
 				case cmd_none:
 				case cmd_incoming:
 					std::vector<char>().swap(m_buffer);
-					std::move(h)(e);
+					std::move(h)(e, false);
 			}
 			break;
 		case read_connect_response:
 		case read_session_create_response:
 		case read_session_add_response:
 			std::vector<char>().swap(m_buffer);
-			std::move(h)(e);
+			std::move(h)(e, m_state == read_session_add_response);
 			break;
 		case read_master_create_response:
 			send_session_add(std::move(h));
@@ -483,10 +482,9 @@ private:
 	// anything on its own, it needs subsessions added to it. All subsessions
 	// share its destination and tunnels
 	template <typename Handler>
-	void send_session_create(Handler h, char const* const style, state_t const next_state)
+	void send_session_create(Handler h, char const* const style)
 	{
 		TORRENT_ASSERT(m_magic == 0x1337);
-		m_state = next_state;
 		if (!format_command(
 				"SESSION CREATE STYLE=%s ID=%s%s "
 				"DESTINATION=TRANSIENT SIGNATURE_TYPE=7 i2cp.leaseSetEncType=4,0 "
@@ -494,7 +492,7 @@ private:
 				"inbound.lengthVariance=%d outbound.lengthVariance=%d\n",
 				style,
 				m_id.c_str(),
-				next_state == read_master_create_response ? "-m" : "",
+				style == "MASTER"_sv ? "-m" : "",
 				m_session_options.m_inbound_quantity,
 				m_session_options.m_outbound_quantity,
 				m_session_options.m_inbound_length,
@@ -646,14 +644,18 @@ private:
 		m_sam_socket->set_session_options(session_options);
 
 		ADD_OUTSTANDING_ASYNC("i2p_stream::on_sam_connect");
-		m_sam_socket->async_connect(tcp::endpoint(),
-			aux::wrap_allocator([this, s = m_sam_socket](error_code const& ec,
-									Handler hn) { on_sam_connect(ec, s, std::move(hn)); },
-				std::move(handler)));
+		m_sam_socket->async_handshake(aux::wrap_allocator(
+			[this, s = m_sam_socket](error_code const& ec, bool const master, Handler hn) {
+				on_sam_connect(ec, master, s, std::move(hn));
+			},
+			std::move(handler)));
 	}
 
 	template <typename Handler>
-	void on_sam_connect(error_code const& ec, std::shared_ptr<control_stream> const& s, Handler h)
+	void on_sam_connect(error_code const& ec,
+		bool const master,
+		std::shared_ptr<control_stream> const& s,
+		Handler h)
 	{
 		COMPLETE_ASYNC("i2p_stream::on_sam_connect");
 
@@ -664,7 +666,7 @@ private:
 			return;
 		}
 
-		if (ec && s->master_failed())
+		if (ec && master)
 		{
 			// The SAM bridge may support MASTER sessions, but still fail to
 			// create one. The Java SAM bridge does if its UDP port is taken.
@@ -689,13 +691,13 @@ private:
 		read_line(s);
 
 		do_name_lookup("ME",
-			[this, w = std::weak_ptr<control_stream>(s), hn = std::move(h)](
+			[this, w = std::weak_ptr<control_stream>(s), master, hn = std::move(h)](
 				error_code const& e, char const* dst) mutable {
 				// this SAM session was closed or replaced
 				if (w.lock() != m_sam_socket)
 					std::move(hn)(e);
 				else
-					set_local_endpoint(e, dst, std::move(hn));
+					set_local_endpoint(e, dst, master, std::move(hn));
 			});
 	}
 
@@ -716,7 +718,7 @@ private:
 		error_code const& ec, std::size_t len, std::shared_ptr<control_stream> const& s);
 
 	template <typename Handler>
-	void set_local_endpoint(error_code const& ec, char const* dest, Handler h)
+	void set_local_endpoint(error_code const& ec, char const* dest, bool const master, Handler h)
 	{
 		error_code e = ec;
 		if (!e && (dest == nullptr || !set_local_destination(dest)))
@@ -725,7 +727,7 @@ private:
 		if (e)
 			drop_session(e);
 		else
-			m_master = m_sam_socket->is_master();
+			m_master = master;
 
 		std::move(h)(e);
 	}
