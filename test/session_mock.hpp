@@ -165,7 +165,7 @@ struct session_mock : aux::session_interface
 		static std::string const empty;
 		return empty;
 	}
-	char const* i2p_session() const override { return nullptr; }
+	char const* i2p_session() const override { return ""; }
 	i2p_connection& i2p_conn() override
 	{
 		static i2p_connection dummy(_io_context);

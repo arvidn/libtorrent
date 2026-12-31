@@ -2514,9 +2514,13 @@ namespace {
 #endif
 		)
 		{
-			auto const port = m_ses.listen_port(
-				t->is_ssl_torrent() ? aux::transport::ssl : aux::transport::plaintext
-				, local_endpoint().address());
+			auto const announce_port =
+				std::uint16_t(m_settings.get_int(settings_pack::announce_port));
+			auto const port = announce_port != 0
+				? int(announce_port)
+				: m_ses.listen_port(
+					  t->is_ssl_torrent() ? aux::transport::ssl : aux::transport::plaintext,
+					  local_endpoint().address());
 			if (port != 0) handshake["p"] = port;
 		}
 

@@ -2170,6 +2170,22 @@ TORRENT_TEST(removed)
 	TEST_CHECK(a != nullptr);
 }
 
+TORRENT_TEST(piece_priority_need_save_resume)
+{
+	lt::session ses(settings());
+	add_torrent_params p = generate_torrent();
+	p.save_path = ".";
+	torrent_handle const h = ses.add_torrent(std::move(p));
+	wait_for_downloading(ses, "");
+
+	h.save_resume_data();
+	TEST_CHECK(wait_for_alert(ses, save_resume_data_alert::alert_type));
+	TEST_CHECK(!h.need_save_resume_data(torrent_handle::if_config_changed));
+
+	h.piece_priority(0_piece, dont_download);
+	TEST_CHECK(h.need_save_resume_data(torrent_handle::if_config_changed));
+}
+
 #if TORRENT_ABI_VERSION == 1
 namespace {
 // adds a torrent through the deprecated add_torrent_params::resume_data

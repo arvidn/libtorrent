@@ -177,6 +177,10 @@ TORRENT_TEST(flag_super_seeding_not_seed)
 	TEST_CHECK(h.is_valid());
 	TEST_CHECK(wait_for_state(ses, "flag_super_seeding_not_seed", torrent_status::downloading));
 	TEST_EQUAL(h.flags() & torrent_flags::super_seeding, torrent_flags_t{});
+
+	// once checked, a non-seed can't enter super seeding
+	h.set_flags(torrent_flags::super_seeding);
+	TEST_EQUAL(h.flags() & torrent_flags::super_seeding, torrent_flags_t{});
 	print_alerts(ses);
 }
 #endif

@@ -1170,6 +1170,9 @@ TORRENT_VERSION_NAMESPACE_4
 
 				if (make_v2) info.add("meta version", 2);
 
+				if (make_v1 && !m_multifile && m_include_mtime && m_files.front().mtime)
+					info.add("mtime", m_files.front().mtime);
+
 				info.add("name", m_name);
 				info.add("piece length", m_piece_length);
 
@@ -1181,6 +1184,11 @@ TORRENT_VERSION_NAMESPACE_4
 
 				if (m_private)
 					info.add("private", 1);
+
+#if TORRENT_ABI_VERSION < 3
+				if (make_v1 && !m_multifile && !m_filehashes.empty())
+					info.add("sha1", m_filehashes.front().to_string());
+#endif
 
 				if (!m_similar.empty())
 				{
@@ -1195,13 +1203,6 @@ TORRENT_VERSION_NAMESPACE_4
 
 				if (make_v1 && !m_multifile)
 				{
-					if (m_include_mtime && m_files.front().mtime)
-						info.add("mtime", m_files.front().mtime);
-
-#if TORRENT_ABI_VERSION < 3
-					if (!m_filehashes.empty())
-						info.add("sha1", m_filehashes.front().to_string());
-#endif
 					if (m_include_symlinks
 						&& (m_files.front().flags & file_storage::flag_symlink))
 					{
