@@ -38,10 +38,6 @@ namespace libtorrent { namespace {
 
 	bool include_peer(aux::peer_connection const& p)
 	{
-		// don't send out those peers that we haven't connected to
-		// (that have connected to us) and that aren't sharing their
-		// listening port
-		if (!p.is_outgoing() && !p.received_listen_port()) return false;
 		// don't send out peers that we haven't successfully connected to
 		if (p.is_connecting()) return false;
 		if (p.in_handshake()) return false;
