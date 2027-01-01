@@ -218,7 +218,8 @@ void setup_swarm(int num_nodes,
 	std::function<void(test_disk&, int)> customize_disk,
 	int const piece_size,
 	int const num_pieces,
-	lt::create_flags_t const torrent_flags)
+	lt::create_flags_t const torrent_flags,
+	int const num_files)
 {
 	int const pieces = num_pieces >= 0 ? num_pieces : (type & swarm_test::large_torrent) ? 50 : 9;
 
@@ -246,7 +247,7 @@ void setup_swarm(int num_nodes,
 	}
 	else
 	{
-		atp = ::create_test_torrent(piece_size, pieces, torrent_flags);
+		atp = ::create_test_torrent(piece_size, pieces, torrent_flags, num_files);
 	}
 
 	if (bool(type & swarm_test::download) && bool(type & swarm_test::upload))

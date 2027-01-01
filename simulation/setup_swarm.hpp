@@ -71,6 +71,7 @@ void setup_swarm(int num_nodes
 // like the above, but lets a test customize a specific node's (non-real)
 // test_disk and the layout of the generated test torrent. v1-only code
 // paths, such as smart_ban, need create_torrent::v1_only in torrent_flags.
+// num_files is passed to create_test_torrent() and ignored with real_disk.
 void setup_swarm(int num_nodes,
 	swarm_test_t type,
 	sim::simulation& sim,
@@ -84,7 +85,8 @@ void setup_swarm(int num_nodes,
 	std::function<void(test_disk&, int)> customize_disk,
 	int piece_size,
 	int num_pieces,
-	lt::create_flags_t torrent_flags);
+	lt::create_flags_t torrent_flags,
+	int num_files = 1);
 
 struct dsl_config : sim::default_config
 {

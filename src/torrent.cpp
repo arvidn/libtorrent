@@ -1420,8 +1420,27 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		//INVARIANT_CHECK;
 
-		m_hash_picker = std::make_unique<hash_picker>(m_torrent_file->layout()
-			, m_merkle_trees);
+		m_hash_picker = std::make_unique<hash_picker>(
+			m_torrent_file->layout(), m_merkle_trees, m_file_priority);
+		update_wanted_hashes({});
+	}
+
+	// shrinks the trees that have no block hashes, of files whose priority
+	// changed from old_priority to dont_download. The hash picker reads
+	// m_file_priority itself
+	void torrent::update_wanted_hashes(
+		aux::vector<download_priority_t, file_index_t> const& old_priority)
+	{
+		auto const end = std::min(m_file_priority.end_index(), m_merkle_trees.end_index());
+		for (file_index_t f{0}; f < end; ++f)
+		{
+			if (m_file_priority[f] != dont_download
+				|| (f < old_priority.end_index() && old_priority[f] == dont_download)
+				|| !m_merkle_trees[f].release_unused())
+				continue;
+			if (m_hash_picker)
+				m_hash_picker->hashes_released(f);
+		}
 	}
 
 	aux::smart_ban* torrent::get_smart_ban()
@@ -5093,6 +5112,13 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 				sb->record_block_hashes(piece, block_hashes);
 		}
 
+		// the hashes of a dont_download file are not requested until its tree
+		// holds block hashes to verify, which it does now. Don't count on
+		// another message from a peer to trigger the request
+		if (boost::indeterminate(ret)
+			&& file_priority(torrent_file().layout().file_index_at_piece(piece)) == dont_download)
+			send_hash_requests();
+
 		return ret;
 	}
 
@@ -6255,7 +6281,8 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 		if (m_file_priority != prios)
 		{
 			update_piece_priorities(prios);
-			m_file_priority = std::move(prios);
+			std::swap(m_file_priority, prios);
+			update_wanted_hashes(prios);
 			set_need_save_resume(torrent_handle::if_config_changed);
 #ifndef TORRENT_DISABLE_SHARE_MODE
 			if (m_flags & torrent_flags::share_mode) recalc_share_mode();
@@ -7731,6 +7758,11 @@ bool trigger_announce(reannounce_flags_t const flags, time_point const t, aux::a
 		m_hash_picker->hashes_rejected(req);
 		// the rejected request stays ineligible until min_request_interval has
 		// passed, so this can only issue other pending hash requests
+		send_hash_requests();
+	}
+
+	void torrent::send_hash_requests()
+	{
 		for (auto* peer : m_connections)
 		{
 			if (peer->type() != connection_type::bittorrent) continue;

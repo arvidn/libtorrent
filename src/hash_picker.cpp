@@ -77,50 +77,52 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 	return true;
 }
 
-	hash_picker::hash_picker(file_storage const& files
-		, aux::vector<aux::merkle_tree, file_index_t>& trees)
-		: m_files(files)
-		, m_merkle_trees(trees)
-		, m_piece_layer(merkle_num_layers(files.piece_length() / default_block_size))
-		, m_piece_tree_root_layer(m_piece_layer + merkle_num_layers(512))
+hash_picker::hash_picker(file_storage const& files,
+	aux::vector<aux::merkle_tree, file_index_t>& trees,
+	aux::vector<download_priority_t, file_index_t> const& file_priority)
+	: m_files(files)
+	, m_merkle_trees(trees)
+	, m_file_priority(file_priority)
+	, m_piece_layer(merkle_num_layers(files.piece_length() / default_block_size))
+	, m_piece_tree_root_layer(m_piece_layer + merkle_num_layers(512))
+{
+	m_piece_hash_requested.resize(trees.size());
+	// m_merkle_trees is empty for a v1-only torrent, unlike m_files
+	for (file_index_t f : m_merkle_trees.range())
 	{
-		m_piece_hash_requested.resize(trees.size());
-		// m_merkle_trees is empty for a v1-only torrent, unlike m_files
-		for (file_index_t f : m_merkle_trees.range())
+		if (m_files.pad_file_at(f))
+			continue;
+
+		auto const& tree = m_merkle_trees[f];
+
+		if (m_files.file_size(f) <= m_files.piece_length())
+			continue;
+
+		m_piece_hash_requested[f].resize((m_files.file_num_pieces(f) + 511) / 512);
+
+		int const piece_layer_idx =
+			merkle_num_layers(merkle_num_leafs(m_files.file_num_blocks(f))) - m_piece_layer;
+		int const piece_layer_start = merkle_layer_start(piece_layer_idx);
+
+		// check for hashes we already have and flag entries in m_piece_hash_requested
+		// so that we don't request them again
+		for (int i = 0; i < int(m_piece_hash_requested[f].size()); ++i)
 		{
-			if (m_files.pad_file_at(f)) continue;
-
-			auto const& tree = m_merkle_trees[f];
-
-			if (m_files.file_size(f) <= m_files.piece_length())
-				continue;
-
-			m_piece_hash_requested[f].resize((m_files.file_num_pieces(f) + 511) / 512);
-
-			int const piece_layer_idx = merkle_num_layers(
-				merkle_num_leafs(m_files.file_num_blocks(f))) - m_piece_layer;
-			int const piece_layer_start = merkle_layer_start(piece_layer_idx);
-
-			// check for hashes we already have and flag entries in m_piece_hash_requested
-			// so that we don't request them again
-			for (int i = 0; i < int(m_piece_hash_requested[f].size()); ++i)
+			for (int j = i * 512;; ++j)
 			{
-				for (int j = i * 512;; ++j)
+				if (j == (i + 1) * 512 || j >= m_files.file_num_pieces(f))
 				{
-					if (j == (i + 1) * 512 || j >= m_files.file_num_pieces(f))
-					{
-						m_piece_hash_requested[f][i].have = true;
-						break;
-					}
-					if ((m_files.piece_length() == default_block_size
-							&& !tree.blocks_verified(j, 1))
-						|| (m_files.piece_length() > default_block_size
-							&& !tree.has_node(piece_layer_start + j)))
-						break;
+					m_piece_hash_requested[f][i].have = true;
+					break;
 				}
+				if ((m_files.piece_length() == default_block_size && !tree.blocks_verified(j, 1))
+					|| (m_files.piece_length() > default_block_size
+						&& !tree.has_node(piece_layer_start + j)))
+					break;
 			}
 		}
 	}
+}
 
 	hash_request hash_picker::pick_hashes(typed_bitfield<piece_index_t> const& pieces)
 	{
@@ -171,6 +173,8 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 		for (auto const fidx : m_piece_hash_requested.range())
 		{
 			if (m_files.pad_file_at(fidx) || m_files.file_size(fidx) == 0) continue;
+			if (skip_file(fidx))
+				continue;
 
 			int const file_first_piece = int(m_files.file_offset(fidx) / m_files.piece_length());
 			int const num_layers = file_num_layers(fidx);
@@ -275,6 +279,15 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 		if (base_layer_idx <= 0)
 			return add_hashes_result(false);
 
+		// drop hashes requested before the file was set to dont_download, so
+		// they don't allocate its full tree. They are requested again if the
+		// file is wanted later
+		if (skip_file(req.file))
+		{
+			hashes_released(req.file);
+			return add_hashes_result(true);
+		}
+
 		auto& dst_tree = m_merkle_trees[req.file];
 		int const dest_start_idx = merkle_to_flat_index(base_layer_idx, req.index);
 		auto const file_piece_offset = m_files.piece_index_at_file(req.file) - piece_index_t{0};
@@ -322,6 +335,28 @@ bool validate_hash_request(hash_request const& hr, file_storage const& fs)
 		}
 
 		return ret;
+	}
+
+	void hash_picker::hashes_released(file_index_t const file)
+	{
+		auto const of_file = [file](piece_block_request const& r) { return r.file == file; };
+		auto& reqs = m_piece_block_requests;
+		reqs.erase(std::remove_if(reqs.begin(), reqs.end(), of_file), reqs.end());
+
+		if (m_piece_hash_requested[file].empty())
+			return;
+		int const piece_layer_idx =
+			merkle_num_layers(merkle_num_leafs(m_files.file_num_blocks(file))) - m_piece_layer;
+		if (m_merkle_trees[file].has_node(merkle_layer_start(piece_layer_idx)))
+			return;
+		for (auto& r : m_piece_hash_requested[file])
+			r = piece_hash_request{};
+	}
+
+	bool hash_picker::skip_file(file_index_t const file) const
+	{
+		return file < m_file_priority.end_index() && m_file_priority[file] == dont_download
+			&& !m_merkle_trees[file].is_full_tree();
 	}
 
 	// h must be the hash of data already written to disk; add_hashes() later

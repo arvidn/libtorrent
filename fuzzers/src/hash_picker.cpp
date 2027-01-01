@@ -27,6 +27,7 @@ see LICENSE file.
 #include "libtorrent/aux_/merkle_tree.hpp"
 #include "libtorrent/aux_/vector.hpp"
 #include "libtorrent/disk_interface.hpp" // for default_block_size
+#include "libtorrent/download_priority.hpp"
 #include "libtorrent/file_storage.hpp"
 #include "libtorrent/units.hpp"
 
@@ -42,6 +43,7 @@ namespace {
 
 	file_storage g_fs;
 	aux::vector<aux::merkle_tree, file_index_t> g_trees;
+	aux::vector<download_priority_t, file_index_t> const g_file_priority;
 	std::unique_ptr<aux::hash_picker> g_picker;
 
 } // anonymous namespace
@@ -61,7 +63,7 @@ extern "C" int LLVMFuzzerInitialize(int*, char***)
 	g_trees.emplace_back(
 		num_pieces * (piece_size / default_block_size), piece_size / default_block_size, root);
 
-	g_picker = std::make_unique<aux::hash_picker>(g_fs, g_trees);
+	g_picker = std::make_unique<aux::hash_picker>(g_fs, g_trees, g_file_priority);
 	return 0;
 }
 
