@@ -101,6 +101,10 @@ struct TORRENT_EXTRA_EXPORT http_connection
 #endif
 		);
 
+	// Limit the endpoints attempted for each URL, after address filtering.
+	// Non-positive values leave the number of endpoints unrestricted.
+	void set_max_endpoints(int limit) { m_max_endpoints = limit; }
+
 	void close(bool force = false);
 
 	aux::socket_type const& socket() const { return *m_sock; }
@@ -141,6 +145,7 @@ private:
 	// if the current connection attempt fails, we'll connect to the
 	// endpoint with this index (in m_endpoints) next
 	int m_next_ep;
+	int m_max_endpoints = 0;
 
 	// heap allocated so a replaced socket keeps its address until it is
 	// destroyed, see create_socket()
