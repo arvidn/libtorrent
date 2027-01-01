@@ -150,14 +150,31 @@ void run_i2p_test(test_transfer_flags_t const flags,
 		test_disk(),
 		seeder_disk,
 		// SAM session setup alone takes several high latency round trips
-		120s);
+		(flags & tx::i2p_idle) ? 720s : 120s);
 }
 
+
+// i2pd and the Java SAM bridge differ in ways that matter to us
+void run_i2p_test_all_bridges(test_transfer_flags_t const flags)
+{
+	run_i2p_test(flags);
+	run_i2p_test(flags | tx::i2p_ping | tx::i2p_keep_open_on_error | tx::i2p_keep_accepts
+		| tx::i2p_append_ports | tx::i2p_quote_id);
+}
 }
 
-TORRENT_TEST(i2p) { run_i2p_test({}); }
+TORRENT_TEST(i2p) { run_i2p_test_all_bridges({}); }
+
+TORRENT_TEST(i2p_idle_session) { run_i2p_test_all_bridges(tx::i2p_idle); }
+
+TORRENT_TEST(i2p_master_session_refused) { run_i2p_test_all_bridges(tx::i2p_refuse_master); }
+
+TORRENT_TEST(i2p_session_lost) { run_i2p_test_all_bridges(tx::i2p_session_lost); }
 
 TORRENT_TEST(i2p_v2_only) { run_i2p_test(tx::v2_only); }
+
+// a SAM bridge without support for MASTER sessions
+TORRENT_TEST(i2p_sam31) { run_i2p_test_all_bridges(tx::i2p_sam31); }
 
 TORRENT_TEST(i2p_v1_only) { run_i2p_test(tx::v1_only); }
 

@@ -116,7 +116,15 @@ void run_test(
 	socks5.bind_start_port(3000);
 #if TORRENT_USE_I2P
 	sim::asio::io_context sam_ios{sim, sam_bridge};
-	sim::sam_server sam(sam_ios, 7656);
+	sim::sam_server sam(sam_ios,
+		7656,
+		{(flags & tx::i2p_sam31) ? 1 : 3,
+			bool(flags & tx::i2p_ping),
+			bool(flags & tx::i2p_refuse_master),
+			bool(flags & tx::i2p_keep_open_on_error),
+			bool(flags & tx::i2p_keep_accepts),
+			bool(flags & tx::i2p_append_ports),
+			bool(flags & tx::i2p_quote_id)});
 #endif
 
 	lt::session_params params;
@@ -187,9 +195,28 @@ void run_test(
 		i2p_downloader.connect_peer(*dest);
 		i2p_downloader = lt::torrent_handle();
 	};
+	bool i2p_drop_session = bool(flags & tx::i2p_session_lost);
+	sim::asio::high_resolution_timer i2p_idle_timer(sam_ios);
 	sam.on_session([&](address const& a) {
 		if (a != peer1)
 			return;
+		if (std::exchange(i2p_drop_session, false))
+		{
+			post(sam_ios, [&] { sam.close_session(peer1); });
+			return;
+		}
+		if (flags & tx::i2p_idle)
+		{
+			auto const dest = sam.destination(peer1);
+			i2p_idle_timer.expires_after(std::chrono::minutes(10));
+			i2p_idle_timer.async_wait([&, dest](boost::system::error_code const&) {
+				// the session must still be the same
+				TEST_CHECK(sam.destination(peer1) == dest);
+				i2p_seed_ready = bool(sam.destination(peer1));
+				i2p_connect();
+			});
+			return;
+		}
 		i2p_seed_ready = true;
 		i2p_connect();
 	});

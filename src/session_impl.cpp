@@ -2351,6 +2351,15 @@ retry:
 		// I2P reconnection timing constants
 		constexpr seconds initial_reconnect_delay = seconds(1);
 		constexpr seconds max_reconnect_delay = minutes(5);
+
+		// errors in the i2p category concern only the stream being accepted,
+		// and may be caused by the remote peer (e.g. an oversized destination
+		// line). The exception is INVALID_ID, the bridge no longer knows our
+		// session. Any other error is from the connection to the SAM bridge.
+		bool sam_session_lost(error_code const& e)
+		{
+			return e.category() != i2p_category() || e == i2p_error::invalid_id;
+		}
 	}
 
 #endif
@@ -2442,6 +2451,16 @@ retry:
 		// it's OK to start torrents and use this socket to
 		// do i2p name lookups
 
+		// an accept still pending belongs to a previous SAM session, and would
+		// never complete. Its socket is in use until on_i2p_accept() is called,
+		// which starts the next one
+		if (m_i2p_listen_socket)
+		{
+			error_code ignore;
+			m_i2p_listen_socket->close(ignore);
+			return;
+		}
+
 		open_new_incoming_i2p_connection();
 	}
 
@@ -2472,22 +2491,26 @@ retry:
 		// keep open_new_incoming_i2p_connection() from ever accepting again,
 		// not even on a new SAM session
 		auto reset_socket = aux::scope_end([&] { m_i2p_listen_socket.reset(); });
-		if (e == boost::asio::error::operation_aborted) return;
+		if (m_abort)
+			return;
 		if (e)
 		{
-			if (m_alerts.should_post<listen_failed_alert>())
+			if (e != boost::asio::error::operation_aborted)
 			{
-				m_alerts.emplace_alert<listen_failed_alert>("i2p"
-					, operation_t::sock_accept
-					, e, socket_type_t::i2p);
-			}
+				if (m_alerts.should_post<listen_failed_alert>())
+				{
+					m_alerts.emplace_alert<listen_failed_alert>(
+						"i2p", operation_t::sock_accept, e, socket_type_t::i2p);
+				}
 #ifndef TORRENT_DISABLE_LOGGING
-			if (should_log())
-				session_log("i2p SAM connection failure: %s", e.message().c_str());
+				if (should_log())
+					session_log("i2p SAM connection failure: %s", e.message().c_str());
 #endif
-			// a router restart leaves the idle SAM control socket looking
-			// open. Don't close a session that replaced this one.
-			if (session_id == m_i2p_conn.session_id())
+			}
+
+			// A router restart may leave the control socket looking open.
+			// Never close a session that replaced the one we accepted on.
+			if (sam_session_lost(e) && session_id == m_i2p_conn.session_id())
 			{
 				error_code ignore;
 				m_i2p_conn.close(ignore);
