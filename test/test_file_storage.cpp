@@ -167,6 +167,23 @@ TORRENT_TEST(rename_file2)
 }
 #endif
 
+TORRENT_TEST(rename_file_to_original_name)
+{
+	file_storage st;
+	st.add_file(combine_path("test", "a"), 10000);
+	renamed_files rf;
+	rf.rename_file(st, file_index_t{0}, combine_path("test", "a"));
+	TEST_CHECK(rf.export_filenames(st).empty());
+
+	rf.rename_file(st, file_index_t{0}, combine_path("test", "b"));
+	rf.rename_file(st, file_index_t{0}, combine_path("test", "a"));
+	// the entry is kept, the storage may be built on a file_storage with
+	// another name for the file
+	file_storage other;
+	other.add_file(combine_path("test", "c"), 10000);
+	TEST_EQUAL(rf.file_path(other, file_index_t{0}), combine_path("test", "a"));
+}
+
 TORRENT_TEST(pointer_offset)
 {
 	// test applying pointer offset
