@@ -1443,12 +1443,14 @@ namespace aux {
 			session_interface& m_ses;
 
 #if TORRENT_USE_RTC
-			void generate_rtc_offers(int /*count*/
-				, std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler) override
+			void generate_rtc_offers(int /*count*/,
+				sha1_hash const& /*info_hash*/,
+				std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler)
+				override
 			{
 				handler(boost::asio::error::operation_not_supported, {});
 			}
-			void on_rtc_offer(aux::rtc_offer const&) override {}
+			void on_rtc_offer(sha1_hash const&, aux::rtc_offer const&) override {}
 			void on_rtc_answer(aux::rtc_answer const&) override {}
 #endif
 

@@ -6907,8 +6907,9 @@ bool trigger_announce(aux::session_interface& ses,
 	}
 
 #if TORRENT_USE_RTC
-	void torrent::generate_rtc_offers(int const count
-		, std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler)
+	void torrent::generate_rtc_offers(int const count,
+		sha1_hash const& info_hash,
+		std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler)
 	{
 		if (!rtc_allowed())
 		{
@@ -6929,13 +6930,23 @@ bool trigger_announce(aux::session_interface& ses,
 			TORRENT_ASSERT(count > 0);
 			m_rtc_signaling = std::make_shared<aux::rtc_signaling>(m_ses.get_context(),
 				weak_from_this(),
-				[weak_self = weak_from_this()](aux::rtc_stream_init init) {
+				[weak_self = weak_from_this()](aux::rtc_stream_init init, sha1_hash const& ih) {
 					if (auto const self = weak_self.lock())
-						self->on_rtc_stream(std::move(init));
+						self->on_rtc_stream(std::move(init), ih);
 				});
 		}
 
-		m_rtc_signaling->generate_offers(count, std::move(handler));
+		m_rtc_signaling->generate_offers(count, info_hash, std::move(handler));
+	}
+
+	std::optional<protocol_version> torrent::protocol_of(sha1_hash const& info_hash) const
+	{
+		for (protocol_version const v : all_versions)
+		{
+			if (m_info_hash.has(v) && m_info_hash.get(v) == info_hash)
+				return v;
+		}
+		return std::nullopt;
 	}
 
 	bool torrent::rtc_allowed() const
@@ -6956,14 +6967,16 @@ bool trigger_announce(aux::session_interface& ses,
 		return !m_abort && !is_paused() && !m_graceful_pause_mode;
 	}
 
-	void torrent::on_rtc_offer(aux::rtc_offer const& offer)
+	void torrent::on_rtc_offer(sha1_hash const& info_hash, aux::rtc_offer const& offer)
 	{
 		if (!rtc_allowed() || !rtc_accepts_peers())
+			return;
+		if (!protocol_of(info_hash))
 			return;
 		// do_pause() may have released m_rtc_signaling, the tracker can
 		// still relay to us before we announce new offers
 		if (m_rtc_signaling)
-			m_rtc_signaling->process_offer(offer);
+			m_rtc_signaling->process_offer(offer, info_hash);
 	}
 
 	void torrent::on_rtc_answer(aux::rtc_answer const& answer)
@@ -6974,11 +6987,16 @@ bool trigger_announce(aux::session_interface& ses,
 			m_rtc_signaling->process_answer(answer);
 	}
 
-	void torrent::on_rtc_stream(aux::rtc_stream_init stream_init)
+	void torrent::on_rtc_stream(aux::rtc_stream_init stream_init, sha1_hash const& info_hash)
 	{
 		// the torrent may have become an SSL torrent while the data channel
 		// was negotiated, or been paused
 		if (!rtc_allowed() || !rtc_accepts_peers())
+			return;
+		// resolved only now, metadata received since the offer may have
+		// revealed that the info hash is a truncated v2 hash
+		auto const protocol = protocol_of(info_hash);
+		if (!protocol)
 			return;
 		aux::socket_type s(aux::rtc_stream(m_ses.get_context(), stream_init));
 
@@ -7006,8 +7024,11 @@ bool trigger_announce(aux::session_interface& ses,
 
 		need_peer_list();
 		torrent_state st = get_peer_list_state();
+		// the remote peer only knows the info hash of the swarm the tracker
+		// relayed the offer in, and expects it in our handshake
+		pex_flags_t const flags = *protocol == protocol_version::V2 ? pex_lt_v2 : pex_flags_t{};
 		torrent_peer* peerinfo =
-			m_peer_list->add_rtc_peer(endpoint, peer_source_flags_t{}, {}, &st);
+			m_peer_list->add_rtc_peer(endpoint, peer_source_flags_t{}, flags, &st);
 		peers_erased(st.erased);
 		if (peerinfo)
 			create_peer_connection(peerinfo, std::move(s), std::move(endpoint));

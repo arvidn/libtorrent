@@ -230,9 +230,14 @@ namespace libtorrent::aux {
 			, const std::string& msg
 			, seconds32 retry_interval) = 0;
 #if TORRENT_USE_RTC
-		virtual void generate_rtc_offers(int count
-			, std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler) = 0;
-		virtual void on_rtc_offer(aux::rtc_offer const&) = 0;
+		// info_hash is the one announced, or received with the offer. A
+		// hybrid torrent is in two swarms, and a WebRTC peer only knows the
+		// info hash of the swarm the tracker relayed its offer in. For the v2
+		// swarm it's the truncated v2 info hash, trackers only take 20 bytes
+		virtual void generate_rtc_offers(int count,
+			sha1_hash const& info_hash,
+			std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler) = 0;
+		virtual void on_rtc_offer(sha1_hash const& info_hash, aux::rtc_offer const&) = 0;
 		virtual void on_rtc_answer(aux::rtc_answer const&) = 0;
 #endif
 #ifndef TORRENT_DISABLE_LOGGING

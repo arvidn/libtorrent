@@ -180,7 +180,7 @@ rtc_offer_id rtc_signaling::generate_offer_id() const
 	return id;
 }
 
-void rtc_signaling::generate_offers(int count, offers_handler handler)
+void rtc_signaling::generate_offers(int count, sha1_hash const& info_hash, offers_handler handler)
 {
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling generating %d offers", count);
@@ -204,6 +204,7 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 
 		auto& conn = create_connection(*t,
 			offer_id,
+			info_hash,
 			[weak_this = weak_from_this(), offer_id, pid](error_code const& ec, std::string sdp) {
 				auto self = weak_this.lock();
 				if (!self)
@@ -256,7 +257,7 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 	}
 }
 
-void rtc_signaling::process_offer(rtc_offer const& offer)
+void rtc_signaling::process_offer(rtc_offer const& offer, sha1_hash const& info_hash)
 {
 	auto const t = m_torrent.lock();
 	if (!t)
@@ -291,8 +292,10 @@ void rtc_signaling::process_offer(rtc_offer const& offer)
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling processing remote offer");
 #endif
-	auto& conn = create_connection(
-		*t, offer.id, [weak_this = weak_from_this(), offer](error_code const& ec, std::string sdp) {
+	auto& conn = create_connection(*t,
+		offer.id,
+		info_hash,
+		[weak_this = weak_from_this(), offer](error_code const& ec, std::string sdp) {
 			auto self = weak_this.lock();
 			if (!self)
 				return;
@@ -371,8 +374,10 @@ void rtc_signaling::process_answer(rtc_answer const& answer)
 	}
 }
 
-rtc_signaling::connection& rtc_signaling::create_connection(
-	torrent const& t, rtc_offer_id const& offer_id, description_handler handler)
+rtc_signaling::connection& rtc_signaling::create_connection(torrent const& t,
+	rtc_offer_id const& offer_id,
+	sha1_hash const& info_hash,
+	description_handler handler)
 {
 	if (auto it = m_connections.find(offer_id); it != m_connections.end())
 		return it->second;
@@ -458,6 +463,7 @@ rtc_signaling::connection& rtc_signaling::create_connection(
 	time_duration const timeout = seconds(std::max(connection_timeout, 1));
 	connection conn(m_io_context);
 	conn.peer_connection = std::move(pc);
+	conn.info_hash = info_hash;
 	conn.timer.expires_after(timeout);
 	conn.timer.async_wait(std::bind(&rtc_signaling::on_data_channel
 		, shared_from_this()
@@ -539,7 +545,7 @@ void rtc_signaling::on_data_channel(error_code const& ec
 #endif
 
 	TORRENT_ASSERT(dc);
-	m_rtc_stream_handler(rtc_stream_init{conn.peer_connection, dc});
+	m_rtc_stream_handler(rtc_stream_init{conn.peer_connection, dc}, conn.info_hash);
 }
 
 rtc_signaling::offer_batch::offer_batch(int count, rtc_signaling::offers_handler handler)

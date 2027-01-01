@@ -863,16 +863,20 @@ namespace libtorrent::aux {
 		void update_auto_sequential();
 	private:
 #if TORRENT_USE_RTC
-		void generate_rtc_offers(int count
-			, std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler) override;
-		void on_rtc_offer(aux::rtc_offer const& offer) override;
+		void generate_rtc_offers(int count,
+			sha1_hash const& info_hash,
+			std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler) override;
+		void on_rtc_offer(sha1_hash const& info_hash, aux::rtc_offer const& offer) override;
 		void on_rtc_answer(aux::rtc_answer const& answer) override;
 
 		// false if the proxy or i2p settings don't permit WebRTC
 		bool rtc_allowed() const;
 		bool rtc_accepts_peers() const;
 
-		void on_rtc_stream(aux::rtc_stream_init stream_init);
+		// info_hash may be a truncated v2 info hash
+		std::optional<protocol_version> protocol_of(sha1_hash const& info_hash) const;
+
+		void on_rtc_stream(aux::rtc_stream_init stream_init, sha1_hash const& info_hash);
 #endif
 		void remove_connection(peer_connection const* p);
 	public:

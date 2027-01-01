@@ -1233,8 +1233,10 @@ namespace libtorrent::aux {
 			if (p->connection)
 				return nullptr; // the peer is already connected
 
-			// update and return it
+			// update and return it. The swarm the offer was relayed in
+			// decides the protocol, a previous connection may have used the other
 			p->port = remote.port();
+			p->protocol_v2 = bool(flags & pex_lt_v2);
 			return p;
 		}
 
