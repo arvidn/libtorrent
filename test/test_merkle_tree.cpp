@@ -530,6 +530,11 @@ TORRENT_TEST(drop_block_layer)
 		TEST_CHECK(!t.has_node(first_leaf));
 		TEST_CHECK(t.build_sparse_vector() == resume);
 
+		// a late hash response must not bring the block hashes back
+		TEST_CHECK(t.add_hashes(
+			first_leaf, piece_index_t::diff_type(0), range(f, first_leaf, num_leafs), {}));
+		TEST_CHECK(!t.has_node(first_leaf));
+
 		// a re-check must still tell good blocks from bad ones
 		for (int i = 0; i < num_blocks; ++i)
 			t.set_block(i, i == 2 ? rand_sha256() : f[first_leaf + i]);

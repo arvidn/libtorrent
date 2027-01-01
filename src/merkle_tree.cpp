@@ -315,6 +315,11 @@ namespace {
 			return ret;
 		}
 
+		// without any block hashes there's nothing to check. This is likely a late
+		// response, from before drop_block_layer(). Don't bring them back
+		if (m_mode == mode_t::piece_layer)
+			return ret;
+
 		allocate_full();
 
 		// TODO: this can be optimized by using m_tree as storage to fill this
@@ -1058,7 +1063,7 @@ namespace {
 	void merkle_tree::drop_block_layer()
 	{
 		INVARIANT_CHECK;
-		if (m_mode != mode_t::block_layer || m_blocks_per_piece_log == 0)
+		if (m_mode != mode_t::block_layer || m_blocks_per_piece_log == 0 || m_num_blocks == 1)
 			return;
 
 		// the piece hash of a file with a single piece is the root, not padded
