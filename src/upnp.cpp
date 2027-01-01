@@ -383,6 +383,7 @@ port_mapping_t upnp::add_mapping(portmap_protocol const p, int const external_po
 		m.external_port = external_port;
 		m.local_ep = local_ep;
 		m.device = device;
+		m.failcount = 0;
 
 		if (!d.service_namespace.empty()) update_map(d, mapping_index);
 	}
@@ -920,7 +921,8 @@ void upnp::update_map(rootdevice& d, port_mapping_t const i)
 		if (m.failcount > 5)
 		{
 			m.act = portmap_action::none;
-			// giving up
+			// giving up, stop refreshing this mapping
+			m.expires = max_time();
 			next(d, i);
 			return;
 		}
@@ -1546,6 +1548,14 @@ void upnp::on_upnp_map_response(error_code const& e
 
 	mapping_t& m = d.mapping[mapping];
 
+	// delete_mapping() was called while the add was in flight. Retrying the
+	// add would lose the delete
+	if (s.error_code != -1 && m.act == portmap_action::del)
+	{
+		update_map(d, mapping);
+		return;
+	}
+
 	if (s.error_code == 725)
 	{
 		// The gateway only supports permanent leases
@@ -1557,6 +1567,7 @@ void upnp::on_upnp_map_response(error_code const& e
 	}
 	else if (s.error_code == 727)
 	{
+		++m.failcount;
 		return_error(mapping, s.error_code);
 	}
 	else if ((s.error_code == 718 || s.error_code == 501) && m.failcount < 4)
@@ -1572,6 +1583,7 @@ void upnp::on_upnp_map_response(error_code const& e
 	}
 	else if (s.error_code != -1)
 	{
+		++m.failcount;
 		return_error(mapping, s.error_code);
 	}
 
@@ -1736,7 +1748,15 @@ void upnp::on_expire(error_code const& ec)
 
 			if (d.mapping[m].expires <= now)
 			{
-				d.mapping[m].act = portmap_action::add;
+				if (d.mapping[m].act != portmap_action::del && d.mapping[m].failcount > 5)
+				{
+					// too many failures in a row, give up on this mapping
+					d.mapping[m].expires = max_time();
+					continue;
+				}
+				// a pending delete must not be turned into a refresh
+				if (d.mapping[m].act != portmap_action::del)
+					d.mapping[m].act = portmap_action::add;
 				// update_map() may skip this mapping. Make sure we don't fire
 				// again immediately
 				d.mapping[m].expires = now + seconds(30);
