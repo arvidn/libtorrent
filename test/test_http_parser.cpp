@@ -527,6 +527,11 @@ TORRENT_TEST(http_parser)
 	TEST_CHECK(!is_valid_tracker_url("http://:8080/path"));
 	// invalid hostname characters
 	TEST_CHECK(!is_valid_tracker_url("http://under_score.example/announce"));
+	// out-of-range ports are not valid tracker URLs
+	TEST_CHECK(!is_valid_tracker_url("udp://tracker.example:99999/announce"));
+	TEST_CHECK(!is_valid_tracker_url("udp://tracker.example:65536/announce"));
+	TEST_CHECK(!is_valid_tracker_url("http://tracker.example:0/announce"));
+	TEST_CHECK(is_valid_tracker_url("udp://tracker.example:65535/announce"));
 
 	// test url_has_unencoded_chars
 
