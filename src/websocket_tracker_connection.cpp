@@ -554,7 +554,7 @@ void websocket_tracker_connection::on_read(error_code ec, std::size_t /* bytes_r
 				self->queue_answer({std::move(hash), std::move(local_pid), std::move(answer)});
 			};
 
-			cb->on_rtc_offer(*response.offer);
+			cb->on_rtc_offer(info_hash, *response.offer);
 		}
 	}
 

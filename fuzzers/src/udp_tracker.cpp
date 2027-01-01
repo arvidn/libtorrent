@@ -75,9 +75,10 @@ namespace {
 
 #if TORRENT_USE_RTC
 		void generate_rtc_offers(int,
+			lt::sha1_hash const&,
 			std::function<void(lt::error_code const&, std::vector<lt::aux::rtc_offer>)>) override
 		{}
-		void on_rtc_offer(lt::aux::rtc_offer const&) override {}
+		void on_rtc_offer(lt::sha1_hash const&, lt::aux::rtc_offer const&) override {}
 		void on_rtc_answer(lt::aux::rtc_answer const&) override {}
 #endif
 

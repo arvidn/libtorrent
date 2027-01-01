@@ -100,8 +100,9 @@ struct ws_request_callback : request_callback
 		last_error = ec;
 	}
 #if TORRENT_USE_RTC
-	void generate_rtc_offers(int
-		, std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler) override
+	void generate_rtc_offers(int,
+		sha1_hash const&,
+		std::function<void(error_code const&, std::vector<aux::rtc_offer>)> handler) override
 	{
 		++num_offer_requests;
 		if (defer_offers)
@@ -109,7 +110,7 @@ struct ws_request_callback : request_callback
 		else
 			handler(offer_error, {});
 	}
-	void on_rtc_offer(aux::rtc_offer const&) override {}
+	void on_rtc_offer(sha1_hash const&, aux::rtc_offer const&) override {}
 	void on_rtc_answer(aux::rtc_answer const&) override {}
 #endif
 #ifndef TORRENT_DISABLE_LOGGING

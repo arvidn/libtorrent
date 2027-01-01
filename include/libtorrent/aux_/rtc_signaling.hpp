@@ -88,7 +88,7 @@ struct rtc_offer
 struct TORRENT_EXTRA_EXPORT rtc_signaling final : std::enable_shared_from_this<rtc_signaling>
 {
 	using offers_handler = std::function<void(error_code const&, std::vector<rtc_offer> const&)>;
-	using rtc_stream_handler = std::function<void(rtc_stream_init)>;
+	using rtc_stream_handler = std::function<void(rtc_stream_init, sha1_hash const&)>;
 
 	rtc_signaling(io_context& ioc, std::weak_ptr<torrent> t, rtc_stream_handler handler);
 	~rtc_signaling();
@@ -98,8 +98,12 @@ struct TORRENT_EXTRA_EXPORT rtc_signaling final : std::enable_shared_from_this<r
 	rtc_signaling(rtc_signaling&&) noexcept = delete;
 
 	void close();
-	void generate_offers(int count, offers_handler handler);
-	void process_offer(rtc_offer const& offer);
+	// info_hash is the one the offers are exchanged under, the peer
+	// handshake must use the same one. It's passed on to the stream handler
+	// rather than resolved to a protocol version here, the torrent's info
+	// hashes may change when it receives metadata
+	void generate_offers(int count, sha1_hash const& info_hash, offers_handler handler);
+	void process_offer(rtc_offer const& offer, sha1_hash const& info_hash);
 	void process_answer(rtc_answer const& answer);
 
 #ifndef TORRENT_DISABLE_LOGGING
@@ -131,6 +135,7 @@ private:
 		std::shared_ptr<rtc::PeerConnection> peer_connection;
 		std::shared_ptr<rtc::DataChannel> data_channel;
 		std::optional<peer_id> pid;
+		sha1_hash info_hash;
 		bool incoming = false;
 
 		// set on an outgoing connection until its local offer has been
@@ -142,8 +147,10 @@ private:
 
 	rtc_offer_id generate_offer_id() const;
 
-	connection& create_connection(
-		torrent const& t, rtc_offer_id const& offer_id, description_handler handler);
+	connection& create_connection(torrent const& t,
+		rtc_offer_id const& offer_id,
+		sha1_hash const& info_hash,
+		description_handler handler);
 	void on_generated_offer(error_code const& ec, rtc_offer offer);
 	void on_generated_answer(error_code const& ec, rtc_answer answer, rtc_offer offer);
 	void on_data_channel(error_code const& ec, rtc_offer_id offer_id, std::shared_ptr<rtc::DataChannel> dc);
