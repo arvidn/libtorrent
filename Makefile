@@ -1,4 +1,4 @@
-VERSION=2.0.16
+VERSION=2.0.17
 
 BUILD_CONFIG=release link=shared crypto=openssl warnings=off address-model=64
 
