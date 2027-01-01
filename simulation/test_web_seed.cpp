@@ -328,6 +328,233 @@ TORRENT_TEST(redirect_chain_limit)
 	TEST_EQUAL(num_requests, 6);
 }
 
+namespace {
+
+// serves the first num_requests requests for the file, and refuses all later
+// ones with the given status, like a signed URL that expires. A negative
+// num_requests never refuses
+void serve_then_refuse(sim::http_server& http,
+	std::string const& path,
+	lt::file_storage const& fs,
+	file_index_t const file,
+	int const num_requests,
+	int const status,
+	int& refused)
+{
+	std::int64_t const file_offset = fs.file_offset(file);
+	std::int64_t const file_size = fs.file_size(file);
+	int const piece_size = fs.piece_length();
+	auto served = std::make_shared<int>(0);
+	http.register_handler(
+		path, [=, &refused](std::string, std::string, std::map<std::string, std::string>& headers) {
+			if (num_requests >= 0 && (*served)++ >= num_requests)
+			{
+				++refused;
+				return sim::send_response(status, "Refused", 0);
+			}
+			std::int64_t start = 0;
+			std::int64_t end = file_size;
+			auto const it = headers.find("range");
+			if (it != headers.end())
+			{
+				std::string const range = it->second.substr(it->second.find('=') + 1);
+				start = std::stoll(range.substr(0, range.find('-')));
+				end = std::stoll(range.substr(range.find('-') + 1)) + 1;
+			}
+			std::string const header = "Content-Range: bytes " + std::to_string(start) + "-"
+				+ std::to_string(end - 1) + "/" + std::to_string(file_size) + "\r\n";
+			char const* extra_headers[4] = {header.c_str(), "", "", ""};
+			return sim::send_response(206, "Partial Content", int(end - start), extra_headers)
+				+ generate_content(file_offset, piece_size, start, end - start);
+		});
+}
+
+struct expiry_config
+{
+	// the first URL handed out for file f serves num_served[f] requests (all
+	// of them if negative), and refuses all later ones with this status
+	std::array<int, 2> num_served{{1, 1}};
+	int status = 403;
+	// later URLs work. Otherwise they are the same as the first ones
+	bool fresh_urls = true;
+	// file 2 is only downloaded once file 1 is complete
+	bool file2_after_file1 = false;
+	// two web seeds, each with only one of the files, redirect into the same
+	// redirect target
+	bool two_seeds = false;
+};
+
+struct expiry_result
+{
+	bool seeding = false;
+	int refused = 0;
+	std::array<int, 2> redirects{};
+	std::array<bool, 2> completed{};
+};
+
+// web seeds at 2.2.2.2 (and 2.2.2.3) redirect the files to 3.3.3.3
+expiry_result test_expired_redirect(expiry_config const& cfg)
+{
+	using namespace lt;
+	std::vector<lt::create_file_entry> files;
+	// with 1 MiB requests (see below), each file takes several
+	files.emplace_back(combine_path("foo", "1"), 0x400000);
+	files.emplace_back(combine_path("foo", "2"), 0x400000);
+	lt::add_torrent_params params = ::create_torrent(std::move(files));
+	params.url_seeds.push_back("http://2.2.2.2:8080/");
+	if (cfg.two_seeds)
+		params.url_seeds.push_back("http://2.2.2.3:8080/");
+	if (cfg.file2_after_file1)
+		params.file_priorities = {lt::default_priority, lt::dont_download};
+
+	file_storage const& fs = params.ti->layout();
+	expiry_result ret;
+
+	run_test(
+		[&params](lt::session& ses) {
+			settings_pack pack;
+			pack.set_int(settings_pack::urlseed_max_request_bytes, 0x100000);
+			ses.apply_settings(pack);
+			ses.async_add_torrent(params);
+		},
+		[&](lt::session&, lt::alert const* alert) {
+			if (lt::alert_cast<lt::torrent_finished_alert>(alert))
+				ret.seeding = true;
+			if (auto const* fc = lt::alert_cast<lt::file_completed_alert>(alert))
+			{
+				ret.completed[std::size_t(static_cast<int>(fc->index))] = true;
+				if (cfg.file2_after_file1 && fc->index == file_index_t(0))
+					fc->handle.file_priority(file_index_t(1), lt::default_priority);
+			}
+		},
+		[&](sim::simulation& sim, lt::session&) {
+			sim::asio::io_context web_server1(sim, make_address_v4("2.2.2.2"));
+			sim::http_server http1(web_server1, 8080);
+			sim::asio::io_context web_server3(sim, make_address_v4("2.2.2.3"));
+			sim::http_server http3(web_server3, 8080);
+			sim::asio::io_context web_server2(sim, make_address_v4("3.3.3.3"));
+			sim::http_server http2(web_server2, 4444);
+
+			for (int f = 0; f < 2; ++f)
+			{
+				std::string const name = "file" + std::to_string(f + 1);
+				// with two web seeds, 2.2.2.3 has the second file, 2.2.2.2 the
+				// first. A request for the other one gets a 404
+				sim::http_server& redirector = (cfg.two_seeds && f == 1) ? http3 : http1;
+				redirector.register_handler("/foo/" + std::to_string(f + 1),
+					[&ret, f, name, &cfg](
+						std::string, std::string, std::map<std::string, std::string>&) {
+						bool const first = ret.redirects[std::size_t(f)]++ == 0;
+						std::string const target = "http://3.3.3.3:4444/"
+							+ std::string(first || !cfg.fresh_urls ? "expiring/" : "fresh/") + name;
+						std::string const header = "Location: " + target + "\r\n";
+						char const* extra_headers[4] = {header.c_str(), "", "", ""};
+						return sim::send_response(302, "Found", 0, extra_headers);
+					});
+				serve_then_refuse(http2,
+					"/expiring/" + name,
+					fs,
+					file_index_t(f),
+					cfg.num_served[std::size_t(f)],
+					cfg.status,
+					ret.refused);
+				serve_content_for(http2, "/fresh/" + name, fs, file_index_t(f));
+			}
+
+			sim.run();
+		},
+		lt::seconds{200});
+
+	std::printf("seeding: %d completed: %d %d refused: %d redirects: %d %d\n",
+		ret.seeding,
+		ret.completed[0],
+		ret.completed[1],
+		ret.refused,
+		ret.redirects[0],
+		ret.redirects[1]);
+	return ret;
+}
+
+} // anonymous namespace
+
+// a web seed may redirect to signed URLs that expire, e.g. on a CDN. Once the
+// redirect target refuses a file it has served before, the web seed that
+// redirected there must be asked again, for fresh URLs
+TORRENT_TEST(expired_redirect)
+{
+	auto const r = test_expired_redirect({});
+	TEST_CHECK(r.refused > 0);
+	TEST_CHECK(r.seeding);
+	TEST_EQUAL(r.redirects[0], 2);
+	TEST_EQUAL(r.redirects[1], 2);
+}
+
+// any 4xx status counts, not just 403
+TORRENT_TEST(expired_redirect_404)
+{
+	expiry_config cfg;
+	cfg.status = 404;
+	auto const r = test_expired_redirect(cfg);
+	TEST_CHECK(r.refused > 0);
+	TEST_CHECK(r.seeding);
+}
+
+// two web seeds redirect into the same redirect target. When it expires,
+// both must be asked again. All files of an expired target are given back,
+// so file 1 may be redirected again with a URL that still works
+TORRENT_TEST(expired_redirect_two_seeds)
+{
+	expiry_config cfg;
+	cfg.two_seeds = true;
+	auto const r = test_expired_redirect(cfg);
+	TEST_CHECK(r.refused > 0);
+	TEST_CHECK(r.seeding);
+	TEST_CHECK(r.redirects[0] >= 2);
+	TEST_EQUAL(r.redirects[1], 2);
+}
+
+// a redirect target that refuses from the start has not expired. The web seed
+// must not be asked for the same redirect over and over
+TORRENT_TEST(redirect_refused_from_start)
+{
+	expiry_config cfg;
+	cfg.num_served = {{0, 0}};
+	cfg.fresh_urls = false;
+	auto const r = test_expired_redirect(cfg);
+	TEST_CHECK(!r.seeding);
+	TEST_CHECK(r.refused > 0);
+	TEST_EQUAL(r.redirects[0], 1);
+	TEST_EQUAL(r.redirects[1], 1);
+}
+
+// the redirect target has served file 1 completely when file 2 is first
+// requested, and refuses that from the start. File 2 is missing there, it
+// has not expired, so it must not be redirected again
+TORRENT_TEST(redirect_refused_one_file)
+{
+	expiry_config cfg;
+	cfg.num_served = {{-1, 0}};
+	cfg.fresh_urls = false;
+	cfg.file2_after_file1 = true;
+	auto const r = test_expired_redirect(cfg);
+	TEST_CHECK(r.completed[0]);
+	TEST_CHECK(!r.completed[1]);
+	TEST_CHECK(r.refused > 0);
+	TEST_EQUAL(r.redirects[0], 1);
+	TEST_EQUAL(r.redirects[1], 1);
+}
+
+// 429 Too Many Requests asks us to come back later, it's not an expiry
+TORRENT_TEST(redirect_too_many_requests)
+{
+	expiry_config cfg;
+	cfg.status = 429;
+	auto const r = test_expired_redirect(cfg);
+	TEST_CHECK(r.refused > 0);
+	TEST_EQUAL(r.redirects[0], 1);
+	TEST_EQUAL(r.redirects[1], 1);
+}
+
 using transfer_test_flags_t =
 	lt::flags::bitfield_flag<std::uint8_t, struct transfer_test_flags_tag>;
 
