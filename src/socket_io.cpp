@@ -118,6 +118,13 @@ namespace libtorrent::aux {
 			return ret;
 		}
 
+		// parse_decimal only parses a leading number, so reject any
+		// trailing characters (e.g. "6881junk") instead of ignoring them
+		if (port.find_first_not_of("0123456789") != string_view::npos)
+		{
+			ec = errors::invalid_port;
+			return ret;
+		}
 		auto const port_num = parse_decimal(port);
 		if (!port_num || *port_num <= 0 || *port_num > std::numeric_limits<std::uint16_t>::max())
 		{

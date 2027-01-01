@@ -239,6 +239,20 @@ TORRENT_TEST(parse_missing_hash)
 	TEST_EQUAL(ec, error_code(errors::missing_info_hash_in_uri));
 }
 
+TORRENT_TEST(parse_peer_and_dht_port_trailing_junk)
+{
+	// ports with trailing junk must not be accepted as their numeric prefix
+	add_torrent_params p = parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+		"&x.pe=1.2.3.4:6881junk&dht=example.com:6881junk");
+	TEST_CHECK(p.peers.empty());
+	TEST_CHECK(p.dht_nodes.empty());
+
+	p = parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+		"&x.pe=1.2.3.4:6881&dht=example.com:6881");
+	TEST_EQUAL(p.peers.size(), 1);
+	TEST_EQUAL(p.dht_nodes.size(), 1);
+}
+
 TORRENT_TEST(parse_base32_hash)
 {
 	// parse_magnet_uri

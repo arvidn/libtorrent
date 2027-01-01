@@ -478,8 +478,10 @@ namespace libtorrent {
 				auto const divider = value.find_last_of(':');
 				if (divider != std::string::npos)
 				{
-					auto const port = aux::parse_decimal(value.substr(divider + 1));
-					if (port && *port > 0 && *port < int(std::numeric_limits<std::uint16_t>::max()))
+					auto const port_str = value.substr(divider + 1);
+					auto const port = aux::parse_decimal(port_str);
+					if (port_str.find_first_not_of("0123456789") == std::string::npos
+						&& port && *port > 0 && *port < int(std::numeric_limits<std::uint16_t>::max()))
 						p.dht_nodes.emplace_back(value.substr(0, divider), *port);
 				}
 			}
