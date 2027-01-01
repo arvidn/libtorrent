@@ -775,6 +775,7 @@ target_optional_compile_definitions(torrent-rasterbar PUBLIC FEATURE NAME i2p DE
 	DESCRIPTION "build with I2P support" DISABLED TORRENT_USE_I2P=0)
 target_optional_compile_definitions(torrent-rasterbar PUBLIC FEATURE NAME webtorrent DEFAULT ON
 	DESCRIPTION "build with WebTorrent support" DISABLED TORRENT_USE_RTC=0)
+feature_option(boost-json-library "link against the boost.json library instead of using it header-only (required by newer boost versions)" OFF)
 target_optional_compile_definitions(torrent-rasterbar PUBLIC FEATURE NAME logging DEFAULT ON
 	DESCRIPTION "build with logging" DISABLED TORRENT_DISABLE_LOGGING)
 target_optional_compile_definitions(torrent-rasterbar PUBLIC FEATURE NAME mutable-torrents DEFAULT ON
@@ -1018,7 +1019,12 @@ if(webtorrent)
     else()
         target_link_libraries(torrent-rasterbar PUBLIC datachannel-static)
     endif()
-    target_compile_definitions(torrent-rasterbar PRIVATE BOOST_JSON_HEADER_ONLY)
+    if (boost-json-library)
+        find_public_dependency(Boost REQUIRED COMPONENTS json)
+        target_link_libraries(torrent-rasterbar PRIVATE Boost::json)
+    else()
+        target_compile_definitions(torrent-rasterbar PRIVATE BOOST_JSON_HEADER_ONLY)
+    endif()
 endif()
 
 if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
