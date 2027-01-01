@@ -366,6 +366,16 @@ TORRENT_TEST(http_parser)
 	TEST_CHECK(parse_url_components("http://host.com/path/to/file", ec)
 		== std::make_tuple("http", "", "host.com", -1, "/path/to/file"));
 
+	// userinfo without a password: the ':' in userinfo is optional
+	TEST_CHECK(parse_url_components("http://user@host.com/path", ec)
+		== std::make_tuple("http", "user", "host.com", -1, "/path"));
+
+	TEST_CHECK(parse_url_components("http://user@host.com:80/path", ec)
+		== std::make_tuple("http", "user", "host.com", 80, "/path"));
+
+	TEST_CHECK(parse_url_components("http://user@[2001:ff00::1]:42/path", ec)
+		== std::make_tuple("http", "user", "2001:ff00::1", 42, "/path"));
+
 	TEST_CHECK(parse_url_components("ftp://host.com:21/path/to/file", ec)
 		== std::make_tuple("ftp", "", "host.com", 21, "/path/to/file"));
 
