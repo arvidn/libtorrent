@@ -55,6 +55,10 @@ void websocket_stream::close()
 	if (auto handler = std::exchange(m_connect_handler, nullptr))
 		post(m_io_service, std::bind(std::move(handler), error::operation_aborted));
 
+	// the filter may hold a reference back to whoever owns this stream, so
+	// don't keep it alive past the point where it can still be called
+	m_endpoint_filter = nullptr;
+
 	m_keepalive_timer.cancel();
 	m_open = false;
 
@@ -157,6 +161,19 @@ void websocket_stream::on_resolve(error_code const& ec, std::vector<address> con
 	std::vector<tcp::endpoint> endpoints;
 	for (auto const& addr : addresses)
 		endpoints.emplace_back(addr, m_port);
+
+	if (auto filter = std::exchange(m_endpoint_filter, nullptr))
+	{
+		error_code filter_ec = filter(endpoints);
+		if (!filter_ec && endpoints.empty())
+			filter_ec = errors::banned_by_ip_filter;
+		if (filter_ec)
+		{
+			if (auto handler = std::exchange(m_connect_handler, nullptr))
+				post(m_io_service, std::bind(std::move(handler), filter_ec));
+			return;
+		}
+	}
 
 	do_tcp_connect(std::move(endpoints));
 }
