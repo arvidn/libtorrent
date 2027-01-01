@@ -220,6 +220,9 @@ TORRENT_TEST(sam_reply_result)
 			 reply_t{"ID=\"foo\"", i2p_error::parse_failed},
 			 reply_t{"MESSAGE=\"not RESULT=OK\"", i2p_error::parse_failed},
 			 reply_t{"RESULT=", i2p_error::num_errors},
+			 // the closing quote is missing
+			 reply_t{"RESULT=\"OK", i2p_error::parse_failed},
+			 reply_t{"RESULT=OK ID=\"foo", i2p_error::parse_failed},
 		 })
 	{
 		int opened = 0;

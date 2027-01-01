@@ -98,7 +98,15 @@ namespace libtorrent {
 				return ret;
 			string_view value;
 			if (!line.empty() && line[0] == '"')
-				std::tie(value, line) = split_string(line.substr(1), '"');
+			{
+				line.remove_prefix(1);
+				if (line.find('"') == string_view::npos)
+				{
+					ret.ec = i2p_error::parse_failed;
+					return ret;
+				}
+				std::tie(value, line) = split_string(line, '"');
+			}
 			else
 				std::tie(value, line) = split_string(line, ' ');
 
