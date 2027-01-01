@@ -19,17 +19,19 @@ namespace libtorrent { namespace aux {
 	// for simplifying implementation
 	using std::chrono::system_clock;
 
-	namespace {
-	system_clock::time_point system_now()
+
+	// consider using std::chrono::clock_cast on C++20
+	time_t to_time_t(const time_point32 tp)
 	{
-#ifdef TORRENT_BUILD_SIMULATOR
-		return system_clock::from_time_t(1722056360)
-			+ duration_cast<system_clock::duration>(clock_type::now().time_since_epoch());
-#else
-		return system_clock::now();
-#endif
+		// special case for unset value
+		if (tp == time_point32(seconds32(0))) return 0;
+
+		const auto lt_now = clock_type::now();
+		const auto sys_now = system_clock::now();
+
+		const auto r = sys_now + std::chrono::duration_cast<system_clock::duration>(tp - lt_now) + lt::milliseconds(500);
+		return system_clock::to_time_t(r);
 	}
-	} // anonymous namespace
 
 	// consider using std::chrono::clock_cast on C++20
 	time_point32 from_time_t(const std::time_t t)
@@ -38,7 +40,7 @@ namespace libtorrent { namespace aux {
 		if (t == 0) return time_point32(seconds32(0));
 
 		const auto tp = system_clock::from_time_t(t);
-		const auto sys_now = system_now();
+		const auto sys_now = system_clock::now();
 		const auto lt_now = clock_type::now();
 
 		auto r = lt_now + std::chrono::duration_cast<clock_type::duration>(tp - sys_now);
@@ -46,5 +48,12 @@ namespace libtorrent { namespace aux {
 		return std::chrono::time_point_cast<seconds32>(r + milliseconds(500));
 	}
 
-	time_t posix_time() { return system_clock::to_time_t(system_now()); }
+	time_t posix_time()
+	{
+#ifdef TORRENT_BUILD_SIMULATOR
+		return 1722056360 + clock_type::now().time_since_epoch().count();
+#else
+		return ::time(nullptr);
+#endif
+	}
 } }

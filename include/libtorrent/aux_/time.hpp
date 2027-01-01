@@ -23,6 +23,7 @@ namespace libtorrent { namespace aux {
 	TORRENT_EXTRA_EXPORT time_point time_now();
 	TORRENT_EXTRA_EXPORT time_point32 time_now32();
 
+	TORRENT_EXTRA_EXPORT std::time_t to_time_t(time_point32 tp);
 	TORRENT_EXTRA_EXPORT time_point32 from_time_t(std::time_t t);
 
 	// returns the current posix time (UTC)

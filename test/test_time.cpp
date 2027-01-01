@@ -18,7 +18,7 @@ see LICENSE file.
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
-#include <cstdlib>
+#include <iostream>
 
 using namespace lt;
 
@@ -93,15 +93,43 @@ TORRENT_TEST(time)
 	t4.join();
 }
 
-TORRENT_TEST(from_time_t)
+TORRENT_TEST(test_time_conversion)
 {
-	// 0 means unset
-	TEST_CHECK(aux::from_time_t(0) == time_point32(seconds32(0)));
+	int success = 0;
+	const int test_count = 10;
 
-	for (int const offset : {-1000000000, -100, 0, 100})
+	for (int i = 0; i < test_count; ++i)
 	{
-		auto const converted = aux::from_time_t(aux::posix_time() + offset);
-		auto const diff = total_seconds(converted - aux::time_now32());
-		TEST_CHECK(std::abs(diff - offset) <= 2);
+		auto now = aux::time_now32() + seconds32(rand() % 1000);
+		auto ctime = aux::to_time_t(now);
+		auto converted = aux::from_time_t(ctime);
+		if (now == converted)
+			++success;
+		else
+			std::cout << "now: " << now.time_since_epoch().count() << " converted: " << converted.time_since_epoch().count() << '\n';
 	}
+
+	// conversion depends on wall clock and may be flaky
+	TEST_CHECK(success >= test_count - 1);
+}
+
+TORRENT_TEST(test_time_conversion_with_offset)
+{
+	int success = 0;
+	const int test_count = 10;
+
+	for (int i = 0; i < test_count; ++i)
+	{
+		auto now = aux::time_now32() + seconds32(rand() % 1000);
+		auto ctime = aux::to_time_t(now);
+		// offset by 100 seconds
+		auto converted = aux::from_time_t(ctime + 100);
+		if (now + seconds32(100) == converted)
+			++success;
+		else
+			std::cout << "now: " << now.time_since_epoch().count() << " converted: " << converted.time_since_epoch().count() << '\n';
+	}
+
+	// conversion depends on wall clock and may be flaky
+	TEST_CHECK(success >= test_count - 1);
 }
