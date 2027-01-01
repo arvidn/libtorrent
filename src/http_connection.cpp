@@ -323,8 +323,10 @@ void http_connection::start(std::string const& hostname, int port
 			is_i2p = true;
 			m_i2p_conn = i2p_conn;
 			// quadruple the timeout for i2p destinations
-			// because i2p is sloooooow
-			m_completion_timeout *= 4;
+			// because i2p is sloooooow. Not when shutting down though, it's not
+			// worth stalling for
+			if (!write_only())
+				m_completion_timeout *= 4;
 
 			if (i2p_conn->proxy().type != settings_pack::i2p_proxy)
 			{
@@ -365,8 +367,10 @@ void http_connection::start(std::string const& hostname, int port
 		if (is_i2p)
 		{
 			ADD_OUTSTANDING_ASYNC("http_connection::on_i2p_resolve");
-			i2p_conn->async_name_lookup(
-				hostname.c_str(), std::bind(&http_connection::on_i2p_resolve, me, _1, _2));
+			i2p_conn->async_name_lookup(hostname.c_str(),
+				std::bind(&http_connection::on_i2p_resolve, me, _1, _2),
+				i2p_connection::lookup_kind::tracker,
+				m_resolve_flags);
 		}
 		else
 #endif

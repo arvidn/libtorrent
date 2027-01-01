@@ -1019,7 +1019,9 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 
 #if TORRENT_USE_I2P
 		m_i2p_reconnect_timer.cancel();
-		m_i2p_conn.close(ec);
+		// the stopped events below still need the SAM session. on_tick() closes
+		// it once they're done
+		m_i2p_conn.abort();
 #endif
 		stop_ip_notifier();
 		stop_lsd();
@@ -2417,7 +2419,7 @@ retry:
 	void session_impl::on_i2p_open(error_code const& ec)
 	{
 		// the SAM session was closed or replaced
-		if (ec == boost::asio::error::operation_aborted)
+		if (ec == boost::asio::error::operation_aborted || m_abort)
 			return;
 
 		if (ec)
@@ -3573,6 +3575,10 @@ retry:
 			{
 				// this is where shutdown completes. We won't issue another
 				// on_tick()
+#if TORRENT_USE_I2P
+				error_code ignore;
+				m_i2p_conn.close(ignore);
+#endif
 				return;
 			}
 #if defined TORRENT_ASIO_DEBUGGING

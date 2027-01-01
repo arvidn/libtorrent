@@ -3976,6 +3976,79 @@ i2p_tracker_case const i2p_tracker_cases[] = {
 		{0, 0, 0, 0, 0, 0, 0}},
 };
 
+namespace {
+
+// aborts a session with an i2p torrent, 30 seconds in. From then on, every name
+// lookup takes ``lookup_time``. Returns the events the tracker received
+std::vector<std::string> i2p_abort_events(lt::time_duration const lookup_time)
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context bridge_ios(sim, addr("60.0.0.1"));
+	sim::asio::io_context tracker_ios(sim, addr("3.0.0.1"));
+	sim::asio::io_context ios0(sim, addr("50.0.0.1"));
+
+	sim::sam_server sam(bridge_ios, 7656);
+	sam.add_server_tunnel("tracker.i2p", {addr("3.0.0.1"), 8080});
+
+	std::vector<std::string> events;
+	sim::http_server http(tracker_ios, 8080);
+	http.register_handler(
+		"/announce", [&](std::string, std::string req, std::map<std::string, std::string>&) {
+			for (char const* e : {"started", "stopped"})
+			{
+				if (req.find(std::string("&event=") + e) != std::string::npos)
+					events.push_back(e);
+			}
+			std::string const body = "d8:intervali1800e5:peers0:e";
+			return sim::send_response(200, "OK", int(body.size())) + body;
+		});
+
+	settings_pack pack = settings();
+	pack.set_str(settings_pack::listen_interfaces, "50.0.0.1:6881");
+	pack.set_str(settings_pack::i2p_hostname, "60.0.0.1");
+	pack.set_int(settings_pack::i2p_port, 7656);
+	auto ses = std::make_shared<lt::session>(pack, ios0);
+
+	lt::add_torrent_params params = ::create_torrent(0, true, 9, lt::create_torrent::v1_only);
+	params.flags &= ~(lt::torrent_flags::auto_managed | lt::torrent_flags::paused);
+	params.trackers.push_back("http://tracker.i2p/announce");
+	ses->async_add_torrent(std::move(params));
+
+	lt::session_proxy zombie;
+	sim::timer abort(sim, lt::seconds(30), [&](boost::system::error_code const&) {
+		TEST_CHECK(sam.destination(addr("50.0.0.1")));
+		sam.on_lookup([=](std::string_view, std::string&) { return lookup_time; });
+		zombie = ses->abort();
+		ses.reset();
+	});
+	// stop_tracker_timeout is 5 seconds, and applies to the request and then to
+	// flushing the connection
+	sim::timer stop(sim, lt::seconds(42), [&](boost::system::error_code const&) {
+		// the SAM session is closed
+		TEST_CHECK(!sam.destination(addr("50.0.0.1")));
+		sam.stop();
+	});
+	sim.run();
+	return events;
+}
+
+}
+
+// the stopped event is sent once the session is shutting down. The SAM session
+// has to stay open for the tracker's name to be looked up and connected to
+TORRENT_TEST(i2p_tracker_stopped_event_on_abort)
+{
+	TEST_CHECK(i2p_abort_events(lt::milliseconds(500))
+		== std::vector<std::string>({"started", "stopped"}));
+}
+
+// the SAM bridge not responding doesn't keep the session from shutting down
+TORRENT_TEST(i2p_abort_unresponsive_sam_bridge)
+{
+	TEST_CHECK(i2p_abort_events(lt::hours(1)) == std::vector<std::string>({"started"}));
+}
+
 TORRENT_TEST(i2p_tracker_combinations)
 {
 	for (auto const& tc : i2p_tracker_cases)

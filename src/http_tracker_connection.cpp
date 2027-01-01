@@ -378,9 +378,10 @@ namespace libtorrent::aux {
 			5,
 			user_agent,
 			bi,
-			(tracker_req().event == event_t::stopped ? aux::resolver_interface::cache_only
-													 : aux::resolver_flags{})
-				| aux::resolver_interface::abort_on_shutdown,
+			// i2p name lookups have no cache. The one for a stopped event has to
+			// complete even when we're shutting down
+			tracker_req().event == event_t::stopped ? aux::resolver_interface::cache_only
+													: aux::resolver_interface::abort_on_shutdown,
 #if TORRENT_ABI_VERSION == 1
 			tracker_req().auth,
 #else
