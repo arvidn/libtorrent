@@ -188,12 +188,12 @@ private:
 	// an operation that had completed already when close() was called is
 	// aborted too
 	template <typename Handler>
-	bool handle_error(error_code const& e, Handler&& h)
+	bool handle_error(error_code const& e, Handler h)
 	{
 		return proxy_base::handle_error(
 			m_closed ? error_code(boost::asio::error::operation_aborted) : e,
-			[&](error_code const& ec) {
-				std::move(h)(ec,
+			[this, inner = std::move(h)](error_code const& ec) mutable {
+				std::move(inner)(ec,
 					m_state == read_master_create_response || m_state == read_session_add_response);
 			});
 	}
@@ -322,7 +322,7 @@ private:
 		{
 			if (read_pos >= max_line_length)
 			{
-				handle_error(error_code(i2p_error::parse_failed, i2p_category()), h);
+				handle_error(error_code(i2p_error::parse_failed, i2p_category()), std::move(h));
 				return;
 			}
 			ADD_OUTSTANDING_ASYNC("i2p_stream::read_line");
@@ -423,7 +423,7 @@ private:
 		m_state = read_connect_response;
 		if (!format_connect_command())
 		{
-			handle_error(boost::asio::error::message_size, h);
+			handle_error(boost::asio::error::message_size, std::move(h));
 			return;
 		}
 		ADD_OUTSTANDING_ASYNC("i2p_stream::start_read_line");
@@ -443,7 +443,7 @@ private:
 		m_state = read_accept_response;
 		if (!format_command("STREAM ACCEPT ID=%s\n", m_id.c_str()))
 		{
-			handle_error(boost::asio::error::message_size, h);
+			handle_error(boost::asio::error::message_size, std::move(h));
 			return;
 		}
 		ADD_OUTSTANDING_ASYNC("i2p_stream::start_read_line");
@@ -463,7 +463,7 @@ private:
 		m_state = read_session_add_response;
 		if (!format_command("SESSION ADD STYLE=STREAM ID=%s\n", m_id.c_str()))
 		{
-			handle_error(boost::asio::error::message_size, h);
+			handle_error(boost::asio::error::message_size, std::move(h));
 			return;
 		}
 		ADD_OUTSTANDING_ASYNC("i2p_stream::start_read_line");
@@ -498,7 +498,7 @@ private:
 				m_session_options.m_inbound_length_variance,
 				m_session_options.m_outbound_length_variance))
 		{
-			handle_error(boost::asio::error::message_size, h);
+			handle_error(boost::asio::error::message_size, std::move(h));
 			return;
 		}
 		ADD_OUTSTANDING_ASYNC("i2p_stream::start_read_line");
