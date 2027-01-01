@@ -311,10 +311,16 @@ namespace aux {
 			switch (tokens[token].type)
 			{
 			case bdecode_token::integer:
-				if (m_buffer[tokens[token].offset + 1] == '0'
-					&& m_buffer[tokens[token].offset + 2] != 'e')
+				// skip an optional minus sign, so that i-01e and i-0e
+				// are flagged as well as i01e
+				int const sign = (m_buffer[tokens[token].offset + 1] == '-') ? 1 : 0;
+				if (m_buffer[tokens[token].offset + 1 + sign] == '0'
+					&& (m_buffer[tokens[token].offset + 2 + sign] != 'e' || sign != 0))
 				{
-					std::snprintf(error.data(), std::size_t(error.size()), "leading zero in integer");
+					std::snprintf(error.data(), std::size_t(error.size())
+						, (sign != 0 && m_buffer[tokens[token].offset + 2 + sign] == 'e')
+							? "negative zero in integer"
+							: "leading zero in integer");
 					return true;
 				}
 				break;
