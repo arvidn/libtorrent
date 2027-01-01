@@ -26,6 +26,7 @@ see LICENSE file.
 #include "libtorrent/settings_pack.hpp"
 #include "simulator/simulator.hpp"
 #include "socks_server.hpp"
+#include "infrastructure_scope.hpp"
 #include "simulator/utils.hpp"
 #include "setup_swarm.hpp"
 #include "utils.hpp"
@@ -151,6 +152,8 @@ namespace aux {
 
 void* operator new(std::size_t sz)
 {
+	if (infrastructure_scope::active())
+		return std::malloc(sz);
 	if (--g_alloc_counter == 0)
 	{
 		char stack[10000];

@@ -27,6 +27,10 @@ see LICENSE file.
 #include <tuple>
 #include <set>
 #include <unordered_map>
+#if TORRENT_USE_ASSERTS || defined TORRENT_DEBUG_REFCOUNTS
+#include <cstdlib>
+#include <new>
+#endif
 
 #include "libtorrent/peer_id.hpp"
 #include "libtorrent/assert.hpp"
@@ -57,6 +61,32 @@ namespace libtorrent::aux {
 	using picker_options_t = flags::bitfield_flag<std::uint16_t, struct picker_options_tag>;
 	using download_queue_t = aux::strong_typedef<std::uint8_t, struct dl_queue_tag>;
 	using piece_extent_t = aux::strong_typedef<int, struct piece_extent_tag>;
+
+#if TORRENT_USE_ASSERTS || defined TORRENT_DEBUG_REFCOUNTS
+	// debug bookkeeping bypasses operator new, so that tests injecting
+	// allocation failures only fail allocations release builds make
+	template <typename T>
+	struct debug_allocator
+	{
+		using value_type = T;
+
+		debug_allocator() = default;
+		template <typename U>
+		debug_allocator(debug_allocator<U> const&) noexcept
+		{}
+
+		T* allocate(std::size_t const n)
+		{
+			void* const ret = std::malloc(n * sizeof(T));
+			if (ret == nullptr)
+				throw std::bad_alloc();
+			return static_cast<T*>(ret);
+		}
+		void deallocate(T* const p, std::size_t) noexcept { std::free(p); }
+
+		friend bool operator==(debug_allocator, debug_allocator) noexcept { return true; }
+	};
+#endif
 
 	struct piece_count
 	{
@@ -120,7 +150,7 @@ namespace libtorrent::aux {
 #if TORRENT_USE_ASSERTS
 			// to allow verifying the invariant of blocks belonging to the right piece
 			piece_index_t piece_index{-1};
-			std::set<aux::torrent_peer*> peers;
+			std::set<aux::torrent_peer*, std::less<>, debug_allocator<aux::torrent_peer*>> peers;
 #endif
 		};
 
@@ -704,7 +734,10 @@ namespace libtorrent::aux {
 
 #ifdef TORRENT_DEBUG_REFCOUNTS
 			// all the peers that have this piece
-			std::set<const aux::torrent_peer*> have_peers;
+			std::set<const aux::torrent_peer*,
+				std::less<>,
+				debug_allocator<const aux::torrent_peer*>>
+				have_peers;
 #endif
 
 			// index is set to this to indicate that this piece has been

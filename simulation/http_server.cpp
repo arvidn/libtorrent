@@ -18,6 +18,7 @@ All rights reserved.
 
 #include "simulator/simulator.hpp"
 #include "http_server.hpp"
+#include "infrastructure_scope.hpp"
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/aux_/throw.hpp"
 
@@ -219,6 +220,7 @@ namespace sim {
 
 	void http_server::on_accept(error_code const& ec, tcp::socket peer)
 	{
+		infrastructure_scope const scope;
 		if (ec)
 		{
 			std::printf("http_server::on_accept: (%d) %s\n", ec.value(), ec.message().c_str());
@@ -260,6 +262,7 @@ namespace sim {
 #if TORRENT_USE_SSL
 	void http_server::on_handshake(error_code const& ec)
 	{
+		infrastructure_scope const scope;
 		if (ec)
 		{
 			std::printf("http_server::on_handshake: (%d) %s\n", ec.value(), ec.message().c_str());
@@ -405,6 +408,7 @@ namespace sim {
 	void http_server::on_read(error_code const& ec, size_t bytes_transferred)
 	try
 	{
+		infrastructure_scope const scope;
 		if (ec)
 		{
 			std::printf("http_server::on_read: (%d) %s\n", ec.value(), ec.message().c_str());
@@ -490,6 +494,7 @@ namespace sim {
 		,
 		bool close)
 	{
+		infrastructure_scope const scope;
 		if (ec)
 		{
 			std::printf("http_server::on_write: (%d) %s\n", ec.value(), ec.message().c_str());
@@ -532,6 +537,7 @@ namespace sim {
 			// unblocks instead of stalling this server's accept loop forever.
 			m_shutdown_timer.expires_after(chrono::seconds(3));
 			m_shutdown_timer.async_wait([this](error_code const& ec) {
+				infrastructure_scope const scope;
 				// a non-empty ec means the timer was cancelled because the
 				// shutdown below already completed; nothing left to do.
 				if (ec || !m_connection)
@@ -548,6 +554,7 @@ namespace sim {
 
 			std::get<lt::aux::ssl_stream<lt::tcp::socket>>(*m_connection)
 				.async_shutdown([this](error_code const& ec) {
+					infrastructure_scope const scope;
 					m_shutdown_timer.cancel();
 					finish_close(ec);
 				});
