@@ -166,7 +166,7 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 	void async_connect(endpoint_type const&, Handler h)
 	{
 		async_handshake(aux::wrap_allocator(
-			[](error_code const& ec, bool, Handler hn) { std::move(hn)(ec); }, std::move(h)));
+			[](error_code const& ec, bool, Handler&& hn) { std::move(hn)(ec); }, std::move(h)));
 	}
 
 	// the second argument tells the caller whether we attempted MASTER
@@ -174,10 +174,13 @@ struct TORRENT_EXTRA_EXPORT i2p_stream : aux::proxy_base
 	void async_handshake(Handler h)
 	{
 		m_closed = false;
-		m_resolver.async_resolve(m_hostname, aux::to_string(m_port).data(), aux::wrap_allocator(
-			[this](error_code const& ec, tcp::resolver::results_type ips, Handler hn) {
-				do_connect(ec, std::move(ips), std::move(hn));
-			}, std::move(h)));
+		m_resolver.async_resolve(m_hostname,
+			aux::to_string(m_port).data(),
+			aux::wrap_allocator(
+				[this](error_code const& ec, tcp::resolver::results_type ips, Handler&& hn) {
+					do_connect(ec, std::move(ips), std::move(hn));
+				},
+				std::move(h)));
 	}
 
 	// a NAMING REPLY or an incoming connection's destination line carries a
@@ -261,10 +264,10 @@ private:
 
 		auto i = ips.begin();
 		ADD_OUTSTANDING_ASYNC("i2p_stream::connected");
-		m_sock.async_connect(i->endpoint(), aux::wrap_allocator(
-			[this](error_code const& ec, Handler hn) {
-				connected(ec, std::move(hn));
-			}, std::move(h)));
+		m_sock.async_connect(i->endpoint(),
+			aux::wrap_allocator(
+				[this](error_code const& ec, Handler&& hn) { connected(ec, std::move(hn)); },
+				std::move(h)));
 	}
 
 	template <typename Handler>
@@ -287,7 +290,7 @@ private:
 		async_write(m_sock,
 			boost::asio::buffer(cmd.data(), cmd.size()),
 			aux::wrap_allocator(
-				[this](error_code const& ec, std::size_t, Handler hn) {
+				[this](error_code const& ec, std::size_t, Handler&& hn) {
 					start_read_line(ec, std::move(hn));
 				},
 				std::move(h)));
@@ -302,10 +305,13 @@ private:
 
 		ADD_OUTSTANDING_ASYNC("i2p_stream::read_line");
 		m_buffer.assign(1, '\0');
-		async_read(m_sock, boost::asio::buffer(m_buffer), aux::wrap_allocator(
-			[this](error_code const& ec, std::size_t, Handler hn) {
-				read_line(ec, std::move(hn));
-			}, std::move(h)));
+		async_read(m_sock,
+			boost::asio::buffer(m_buffer),
+			aux::wrap_allocator(
+				[this](error_code const& ec, std::size_t, Handler&& hn) {
+					read_line(ec, std::move(hn));
+				},
+				std::move(h)));
 	}
 
 	template <typename Handler>
@@ -328,10 +334,13 @@ private:
 			ADD_OUTSTANDING_ASYNC("i2p_stream::read_line");
 			// read another byte from the socket
 			m_buffer.resize(read_pos + 1);
-			async_read(m_sock, boost::asio::buffer(&m_buffer[read_pos], 1), aux::wrap_allocator(
-			[this](error_code const& ec, std::size_t, Handler hn) {
-				read_line(ec, std::move(hn));
-			}, std::move(h)));
+			async_read(m_sock,
+				boost::asio::buffer(&m_buffer[read_pos], 1),
+				aux::wrap_allocator(
+					[this](error_code const& ec, std::size_t, Handler&& hn) {
+						read_line(ec, std::move(hn));
+					},
+					std::move(h)));
 			return;
 		}
 		m_buffer[read_pos - 1] = 0;
@@ -408,10 +417,13 @@ private:
 			m_command = cmd_incoming;
 			m_buffer.assign(1, '\0');
 			ADD_OUTSTANDING_ASYNC("i2p_stream::read_line");
-			async_read(m_sock, boost::asio::buffer(m_buffer), aux::wrap_allocator(
-				[this](error_code const& err, std::size_t, Handler hn) {
-					read_line(err, std::move(hn));
-				}, std::move(h)));
+			async_read(m_sock,
+				boost::asio::buffer(m_buffer),
+				aux::wrap_allocator(
+					[this](error_code const& err, std::size_t, Handler&& hn) {
+						read_line(err, std::move(hn));
+					},
+					std::move(h)));
 			break;
 		}
 	}
@@ -430,7 +442,7 @@ private:
 		async_write(m_sock,
 			boost::asio::buffer(m_buffer),
 			aux::wrap_allocator(
-				[this](error_code const& ec, std::size_t, Handler hn) {
+				[this](error_code const& ec, std::size_t, Handler&& hn) {
 					start_read_line(ec, std::move(hn));
 				},
 				std::move(h)));
@@ -450,7 +462,7 @@ private:
 		async_write(m_sock,
 			boost::asio::buffer(m_buffer),
 			aux::wrap_allocator(
-				[this](error_code const& ec, std::size_t, Handler hn) {
+				[this](error_code const& ec, std::size_t, Handler&& hn) {
 					start_read_line(ec, std::move(hn));
 				},
 				std::move(h)));
@@ -470,7 +482,7 @@ private:
 		async_write(m_sock,
 			boost::asio::buffer(m_buffer),
 			aux::wrap_allocator(
-				[this](error_code const& ec, std::size_t, Handler hn) {
+				[this](error_code const& ec, std::size_t, Handler&& hn) {
 					start_read_line(ec, std::move(hn));
 				},
 				std::move(h)));
@@ -505,7 +517,7 @@ private:
 		async_write(m_sock,
 			boost::asio::buffer(m_buffer),
 			aux::wrap_allocator(
-				[this](error_code const& ec, std::size_t, Handler hn) {
+				[this](error_code const& ec, std::size_t, Handler&& hn) {
 					start_read_line(ec, std::move(hn));
 				},
 				std::move(h)));
@@ -643,7 +655,7 @@ private:
 
 		ADD_OUTSTANDING_ASYNC("i2p_stream::on_sam_connect");
 		m_sam_socket->async_handshake(aux::wrap_allocator(
-			[this, s = m_sam_socket](error_code const& ec, bool const master, Handler hn) {
+			[this, s = m_sam_socket](error_code const& ec, bool const master, Handler&& hn) {
 				on_sam_connect(ec, master, s, std::move(hn));
 			},
 			std::move(handler)));

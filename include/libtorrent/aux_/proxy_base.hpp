@@ -334,7 +334,7 @@ struct wrap_allocator_t
 	template <class... A>
 	void operator()(A&&... a) &
 	{
-		m_handler(std::forward<A>(a)..., m_underlying_handler);
+		m_handler(std::forward<A>(a)..., UnderlyingHandler(m_underlying_handler));
 	}
 
 	using allocator_type = typename boost::asio::associated_allocator<UnderlyingHandler>::type;
