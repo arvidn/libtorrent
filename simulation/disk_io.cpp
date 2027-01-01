@@ -412,6 +412,7 @@ struct test_disk_io final : lt::disk_interface
 		m_v2 = params.v2;
 		m_blocks_per_piece = fs.piece_length() / lt::default_block_size;
 		m_have.resize(m_files->num_pieces() * m_blocks_per_piece, m_state.files == existing_files_mode::full_valid);
+		m_corrupt.resize(m_files->num_pieces() * m_blocks_per_piece);
 		m_pad_bytes = compute_pad_bytes(fs);
 
 		if (m_state.files == existing_files_mode::partial_valid)
@@ -434,6 +435,7 @@ struct test_disk_io final : lt::disk_interface
 		m_v2 = false;
 		m_blocks_per_piece = 0;
 		m_have.clear();
+		m_corrupt.clear();
 	}
 
 	void abort(bool) override {}
@@ -455,16 +457,31 @@ struct test_disk_io final : lt::disk_interface
 		queue_event(seek_time + m_state.read_time, [this, r, h = std::move(h)]() mutable {
 			lt::disk_buffer_holder buf(*this, new char[lt::default_block_size]);
 
-			if (m_have.get_bit(block_index(r)))
+			bool const have = m_have.get_bit(block_index(r));
+			bool const stored_corrupt = m_corrupt.get_bit(block_index(r));
+
+			bool inject_corrupt = false;
+			if (!stored_corrupt && have)
 			{
-				if (m_state.corrupt_data_in-- <= 0)
-					lt::aux::random_bytes({buf.data(), r.length});
-				else
-					generate_block(buf.data(),
-						r,
-						pads_in_req(m_pad_bytes, r, m_files->piece_size(r.piece)),
-						m_files->piece_size(r.piece),
-						m_state.content_period);
+				bool const piece_matches = m_state.corrupt_piece == lt::piece_index_t{-1}
+					|| r.piece == m_state.corrupt_piece;
+				if (piece_matches && m_state.corrupt_data_in-- <= 0)
+					inject_corrupt = true;
+			}
+
+			if (stored_corrupt || inject_corrupt)
+			{
+				// a real disk returns whatever wrong bytes were actually
+				// stored, not uninitialized memory
+				lt::aux::random_bytes({buf.data(), r.length});
+			}
+			else if (have)
+			{
+				generate_block(buf.data(),
+					r,
+					pads_in_req(m_pad_bytes, r, m_files->piece_size(r.piece)),
+					m_files->piece_size(r.piece),
+					m_state.content_period);
 			}
 
 			post(m_ioc, [h=std::move(h), b=std::move(buf)] () mutable { h(std::move(b), lt::storage_error{}); });
@@ -517,7 +534,16 @@ struct test_disk_io final : lt::disk_interface
 			if (valid)
 			{
 				m_have.set_bit(block_index(r));
+				m_corrupt.clear_bit(block_index(r));
 				m_state.space_left -= lt::default_block_size;
+			}
+			else
+			{
+				// a real disk stores whatever bytes it's given; mark this
+				// block written so hashing it later mismatches, rather than
+				// being treated as never written
+				m_have.clear_bit(block_index(r));
+				m_corrupt.set_bit(block_index(r));
 			}
 
 			post(m_ioc, [h=std::move(h)]{ h(lt::storage_error()); });
@@ -572,7 +598,9 @@ struct test_disk_io final : lt::disk_interface
 			int const block_idx = static_cast<int>(piece) * m_blocks_per_piece;
 			for (int i = 0; i < payload_blocks; ++i)
 			{
-				if (m_have.get_bit(block_idx + i))
+				// a corrupt block was still written, so it must still
+				// produce a (mismatching) hash below rather than bail out here
+				if (m_have.get_bit(block_idx + i) || m_corrupt.get_bit(block_idx + i))
 					continue;
 
 				lt::sha1_hash ph{};
@@ -601,6 +629,22 @@ struct test_disk_io final : lt::disk_interface
 					block_hashes,
 					pads_in_piece(m_pad_bytes, piece),
 					m_state.content_period);
+
+			// substitute a mismatching hash for each block actually
+			// written with the wrong content, and for the whole-piece v1
+			// hash if any of them were
+			bool any_corrupt = false;
+			for (int i = 0; i < payload_blocks; ++i)
+			{
+				if (!m_corrupt.get_bit(block_idx + i))
+					continue;
+				any_corrupt = true;
+				if (i < int(block_hashes.size()))
+					block_hashes[i] = rand_sha256();
+			}
+			if (any_corrupt)
+				hash = rand_sha1();
+
 			complete_hash(
 				piece, [h = std::move(h), piece, hash] { h(piece, hash, lt::storage_error{}); });
 		});
@@ -619,7 +663,11 @@ struct test_disk_io final : lt::disk_interface
 			int const block_idx = static_cast<int>(piece) * m_blocks_per_piece
 				+ offset / lt::default_block_size;
 			lt::sha256_hash hash;
-			if (!m_have.get_bit(block_idx))
+			if (m_corrupt.get_bit(block_idx))
+			{
+				hash = rand_sha256();
+			}
+			else if (!m_have.get_bit(block_idx))
 			{
 				if (m_state.files == existing_files_mode::full_invalid)
 					hash = rand_sha256();
@@ -851,6 +899,11 @@ private:
 	// when computing the hash of a piece where not all blocks are written, will
 	// fail
 	lt::bitfield m_have;
+
+	// marks blocks written with the wrong content, as opposed to a block
+	// never written at all (absent from m_have); a corrupt block still
+	// produces a mismatching hash, the way a real disk would
+	lt::bitfield m_corrupt;
 
 	int m_blocks_per_piece = 0;
 
