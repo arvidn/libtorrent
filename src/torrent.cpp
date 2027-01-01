@@ -2069,8 +2069,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 
 		// --- MAPPED FILES ---
 		file_storage const& fs = m_torrent_file->layout();
-		file_storage const& storage_fs = m_torrent_file->files_impl();
 #if TORRENT_ABI_VERSION < 4
+		file_storage const& storage_fs = m_torrent_file->files_impl();
 		// renames are saved against layout(). Files moved by the deprecated
 		// remap_files() can't be expressed as renames, recording them would
 		// associate the original files with the wrong data on resume
@@ -2083,16 +2083,16 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// resolved. Renames imported below override these. This is best
 		// effort, the torrent may have been loaded with a higher
 		// max_duplicate_filenames, with all renames in add_torrent_params.
-		// The renames apply to the file indices of the storage, which is built
-		// from files_impl(). It's only different from layout() after the
-		// deprecated remap_files() or rename_file()
+		// Resolve the names in layout(), as when loading the torrent. Every
+		// duplicate needs an entry, or a client setting it back to its original
+		// name is not saved
 		if (!remapped)
 		{
 			error_code ec;
 			auto const resolved = aux::resolve_duplicate_filenames(
-				storage_fs, load_torrent_limits{}.max_duplicate_filenames, ec);
+				fs, load_torrent_limits{}.max_duplicate_filenames, ec);
 			if (!ec)
-				m_renamed_files.import_filenames(storage_fs, resolved);
+				m_renamed_files.import_filenames(fs, resolved);
 		}
 #if TORRENT_ABI_VERSION < 4
 		// a torrent_info may carry renames (e.g. resolved duplicate filenames)

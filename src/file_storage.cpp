@@ -260,6 +260,9 @@ TORRENT_VERSION_NAMESPACE_4_END
 		if (new_filename.size() == 0)
 			return;
 
+		if (new_filename == fs.file_path(index) && m_renamed_files.count(index) == 0)
+			return;
+
 		if (is_complete(new_filename))
 		{
 			auto& entry = m_renamed_files[index];

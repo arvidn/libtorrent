@@ -237,3 +237,36 @@ TORRENT_TEST(utp_small_kernel_send_buf)
 	TEST_EQUAL(metric(cnt, "utp.utp_redundant_pkts_in"), 0);
 }
 
+TORRENT_TEST(utp_abort)
+{
+#if TORRENT_UTP_LOG
+	lt::aux::set_utp_stream_logging(true);
+#endif
+
+	// 50 kB/s with a high latency, to make the uTP timeouts long
+	dsl_config cfg(50, 500000, milliseconds(400));
+	sim::simulation sim{cfg};
+
+	time_point aborted;
+	int num_peers = 0;
+
+	setup_swarm(
+		2,
+		swarm_test::upload | swarm_test::large_torrent | swarm_test::no_auto_stop,
+		sim,
+		[](lt::settings_pack& pack) { utp_only(pack); },
+		[](lt::add_torrent_params& params) { params.flags |= torrent_flags::seed_mode; },
+		[](lt::alert const*, lt::session&) {},
+		[&](int const ticks, lt::session& s) -> bool {
+			if (ticks < 8)
+				return false;
+			num_peers = s.get_torrents()[0].status().num_peers;
+			aborted = lt::clock_type::now();
+			return true;
+		});
+
+	TEST_EQUAL(num_peers, 1);
+
+	// shutting down must not wait for the uTP connections to time out
+	TEST_CHECK(lt::clock_type::now() - aborted < lt::seconds(1));
+}

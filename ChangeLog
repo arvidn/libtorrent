@@ -1,6 +1,8 @@
 2.1.4 not released
 
 	* fix last_upload and last_download being shifted when the system clock changes
+	* don't store file renames that don't change the name
+	* fix binding sockets to a network device on macOS, for IPv6 and on macOS 14 and earlier
 	* only seeds can be in super-seeding mode
 	* bump default disk cache to 200 MiB
 	* fix whole_pieces_threshold never taking effect for torrents with pieces larger than 8 MiB

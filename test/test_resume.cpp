@@ -2077,6 +2077,19 @@ TORRENT_TEST(resume_duplicate_filenames_unresolved_override)
 		renamed == (std::map<file_index_t, std::string>{{1_file, combine_path("dup", "bar.txt")}}));
 }
 
+TORRENT_TEST(resume_duplicate_filenames_renamed_to_original)
+{
+	// with file 0 renamed away, the names loaded from resume data don't collide.
+	// File 1 must still be saved, or it's renamed again on the next load
+	add_torrent_params p = unresolved_duplicate_filenames();
+	p.renamed_files[0_file] = combine_path("dup", "bar.txt");
+	p.renamed_files[1_file] = combine_path("dup", "foo.txt");
+	auto const renamed = saved_renamed_files(read_resume_data(write_resume_data_buf(p)));
+	TEST_CHECK(renamed
+		== (std::map<file_index_t, std::string>{
+			{0_file, combine_path("dup", "bar.txt")}, {1_file, combine_path("dup", "foo.txt")}}));
+}
+
 #if TORRENT_ABI_VERSION < 4
 TORRENT_TEST(resume_torrent_info_renamed_file)
 {
