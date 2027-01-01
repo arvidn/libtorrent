@@ -10,6 +10,7 @@ see LICENSE file.
 
 #include "test.hpp"
 #include "setup_transfer.hpp" // for supports_ipv6
+#include "libtorrent/aux_/bind_to_device.hpp"
 #include "libtorrent/aux_/enum_net.hpp"
 #include "libtorrent/address.hpp"
 #include "libtorrent/aux_/ip_helpers.hpp"
@@ -23,8 +24,70 @@ see LICENSE file.
 #include <net/if.h> // for IFF_UP
 #endif
 
+#if defined __APPLE__ && !defined TORRENT_BUILD_SIMULATOR
+#include <net/if.h> // for if_nametoindex
+#define TEST_BOUND_IF 1
+#else
+#define TEST_BOUND_IF 0
+#endif
+
 using namespace lt;
 using namespace lt::aux;
+
+#if TEST_BOUND_IF
+namespace {
+
+// binds a socket to the loopback interface and returns the interface index the
+// kernel says it's bound to. 0 means it's not bound to any interface
+template <typename Protocol>
+unsigned int bound_interface(Protocol const& protocol, int const level, int const name)
+{
+	io_context ios;
+	typename Protocol::socket sock(ios);
+	sock.open(protocol);
+
+	error_code ec;
+	bind_device(sock, "lo0", ec);
+	TEST_CHECK(!ec);
+
+	unsigned int ret = 0;
+	socklen_t len = sizeof(ret);
+	TEST_EQUAL(::getsockopt(sock.native_handle(), level, name, &ret, &len), 0);
+	return ret;
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(bind_device_v4)
+{
+	unsigned int const lo = if_nametoindex("lo0");
+	TEST_CHECK(lo != 0);
+	TEST_EQUAL(bound_interface(tcp::v4(), IPPROTO_IP, IP_BOUND_IF), lo);
+	TEST_EQUAL(bound_interface(udp::v4(), IPPROTO_IP, IP_BOUND_IF), lo);
+}
+
+TORRENT_TEST(bind_device_v6)
+{
+	if (!supports_ipv6())
+		return;
+
+	unsigned int const lo = if_nametoindex("lo0");
+	TEST_CHECK(lo != 0);
+	TEST_EQUAL(bound_interface(tcp::v6(), IPPROTO_IPV6, IPV6_BOUND_IF), lo);
+	TEST_EQUAL(bound_interface(udp::v6(), IPPROTO_IPV6, IPV6_BOUND_IF), lo);
+}
+
+TORRENT_TEST(bind_device_unknown)
+{
+	io_context ios;
+	tcp::socket sock(ios);
+	sock.open(tcp::v4());
+
+	error_code ec;
+	bind_device(sock, "no-such-device", ec);
+	TEST_CHECK(ec);
+}
+#endif
 
 TORRENT_TEST(normalize_address)
 {
