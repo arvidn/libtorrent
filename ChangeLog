@@ -1,5 +1,6 @@
 2.0.17 not released
 
+	* announce torrents added before the DHT is started as soon as it is
 	* fix crash when a hybrid torrent with inconsistent v1 and v2 hashes has more than one piece being hashed
 	* improve detection of network changes on linux
 	* fix hybrid torrents failing with "v1 and v2 hashes do not describe the same data" when a piece failed twice

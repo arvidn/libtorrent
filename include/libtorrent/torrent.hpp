@@ -862,6 +862,7 @@ namespace libtorrent {
 
 #ifndef TORRENT_DISABLE_DHT
 		void dht_announce();
+		bool should_announce_dht() const;
 #endif
 
 #if TORRENT_ABI_VERSION == 1
@@ -1384,7 +1385,6 @@ namespace libtorrent {
 		static void on_dht_announce_response_disp(std::weak_ptr<torrent> t
 			, protocol_version v, std::vector<tcp::endpoint> const& peers);
 		void on_dht_announce_response(protocol_version v, std::vector<tcp::endpoint> const& peers);
-		bool should_announce_dht() const;
 #endif
 
 #ifndef TORRENT_DISABLE_STREAMING

@@ -6154,6 +6154,15 @@ namespace {
 
 		// the timer is not re-armed while the DHT is disabled
 		update_dht_announce_interval();
+
+		// torrents that were added before the DHT was started have not been
+		// announced yet. Don't make them wait for their turn
+		m_dht_torrents.clear();
+		for (auto const& t : m_torrents)
+		{
+			if (t->num_known_peers() < 50 && t->should_announce_dht())
+				prioritize_dht(t);
+		}
 	}
 
 	void session_impl::stop_dht()
