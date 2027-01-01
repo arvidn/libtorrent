@@ -479,6 +479,17 @@ TORRENT_TEST(get_piece_layer)
 	}
 }
 
+TORRENT_TEST(get_piece_layer_single_piece)
+{
+	// a file smaller than a piece
+	aux::merkle_tree t(num_blocks, 1024, f[0].data());
+	TEST_CHECK(t.get_piece_layer() == aux::vector<sha256_hash>{f[0]});
+
+	t.load_tree(span<sha256_hash const>(f).first(int(t.size())), empty_verified);
+	TEST_CHECK(t.verified_leafs() == all_set(num_blocks));
+	TEST_CHECK(t.get_piece_layer() == aux::vector<sha256_hash>{f[0]});
+}
+
 TORRENT_TEST(get_piece_layer_piece_layer_mode)
 {
 	aux::merkle_tree t(num_blocks, 4, f[0].data());
