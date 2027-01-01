@@ -87,7 +87,18 @@ namespace libtorrent::aux {
 			}
 			// strip the brackets
 			hostname.assign(start + 1, port_pos);
-			port_pos = std::find(port_pos, url.end(), ':');
+			// only an optional port may follow the closing bracket;
+			// anything else before the path is part of neither the
+			// host nor the port and makes the URL invalid
+			auto const after_bracket = port_pos + 1;
+			if (after_bracket != end
+				&& (after_bracket == url.end() || *after_bracket != ':'))
+			{
+				ec = errors::invalid_hostname;
+				goto exit;
+			}
+			port_pos = (after_bracket != url.end() && *after_bracket == ':')
+				? after_bracket : end;
 			ipv6_literal = true;
 		}
 		else

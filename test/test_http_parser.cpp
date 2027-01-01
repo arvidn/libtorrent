@@ -409,6 +409,24 @@ TORRENT_TEST(http_parser)
 
 	parse_url_components("http://[2001:ff00::1:42/path/to/file", ec);
 	TEST_CHECK(ec == error_code(errors::expected_close_bracket_in_address));
+	ec.clear();
+
+	// junk between the IPv6 closing bracket and the port/path
+	// must not be silently skipped
+	parse_url_components("udp://[::1]junk:6881/announce", ec);
+	TEST_CHECK(ec == error_code(errors::invalid_hostname));
+	ec.clear();
+
+	parse_url_components("udp://[::1]junk/announce", ec);
+	TEST_CHECK(ec == error_code(errors::invalid_hostname));
+	ec.clear();
+
+	TEST_CHECK(parse_url_components("udp://[::1]:6881/announce", ec)
+		== std::make_tuple("udp", "", "::1", 6881, "/announce"));
+	TEST_CHECK(parse_url_components("udp://[::1]/announce", ec)
+		== std::make_tuple("udp", "", "::1", -1, "/announce"));
+	TEST_CHECK(parse_url_components("udp://[::1]", ec)
+		== std::make_tuple("udp", "", "::1", -1, "/"));
 
 	parse_url_components("http:/", ec);
 	TEST_CHECK(ec == error_code(errors::unsupported_url_protocol));
