@@ -227,6 +227,14 @@ namespace {
 	{
 		aux::vector<sha256_hash> ret;
 
+		// the piece hash of a file with a single piece is the root, it's not
+		// padded to a full piece
+		if (m_mode != mode_t::uninitialized_tree && num_pieces() == 1)
+		{
+			ret.push_back(root());
+			return ret;
+		}
+
 		switch (m_mode)
 		{
 			case mode_t::uninitialized_tree: break;
