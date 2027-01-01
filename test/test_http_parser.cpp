@@ -425,8 +425,8 @@ TORRENT_TEST(http_parser)
 		== std::make_tuple("udp", "", "::1", 6881, "/announce"));
 	TEST_CHECK(parse_url_components("udp://[::1]/announce", ec)
 		== std::make_tuple("udp", "", "::1", -1, "/announce"));
-	TEST_CHECK(parse_url_components("udp://[::1]", ec)
-		== std::make_tuple("udp", "", "::1", -1, "/"));
+	TEST_CHECK(
+		parse_url_components("udp://[::1]", ec) == std::make_tuple("udp", "", "::1", -1, "/"));
 
 	parse_url_components("http:/", ec);
 	TEST_CHECK(ec == error_code(errors::unsupported_url_protocol));
