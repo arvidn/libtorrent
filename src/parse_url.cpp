@@ -126,7 +126,7 @@ namespace libtorrent::aux {
 			}
 			auto const port_num = parse_decimal(
 				url.substr(std::size_t(port_pos - url.begin()), std::size_t(end - port_pos)));
-			if (!port_num)
+			if (!port_num || *port_num < 1 || *port_num > 65535)
 			{
 				ec = errors::invalid_port;
 				goto exit;
