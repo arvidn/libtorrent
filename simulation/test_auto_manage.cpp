@@ -42,6 +42,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "simulator/simulator.hpp"
 #include "simulator/utils.hpp" // for timer
 #include <iostream>
+#include <set>
 
 using namespace sim;
 using namespace lt;
@@ -379,6 +380,59 @@ TORRENT_TEST(seed_limit)
 				num_started += !(h.status().flags & torrent_flags::paused);
 			}
 			TEST_EQUAL(num_started, 3);
+		});
+}
+
+// queued torrents are checked back to back, in queue order and without
+// exceeding active_checking
+TORRENT_TEST(checking_queue)
+{
+	run_test(
+		[](settings_pack& sett) {
+			sett.set_int(settings_pack::active_checking, 1);
+		},
+
+		[](lt::session& ses) {
+			for (int i = 0; i < num_torrents; ++i)
+			{
+				lt::add_torrent_params params = ::create_torrent(i, true);
+				params.flags |= torrent_flags::auto_managed;
+				params.flags |= torrent_flags::paused;
+				ses.async_add_torrent(params);
+			}
+		},
+
+		[](lt::session& ses) {
+			std::vector<lt::alert*> alerts;
+			ses.pop_alerts(&alerts);
+
+			lt::time_point const start_time = alerts[0]->timestamp();
+			lt::time_point last_checked = start_time;
+			std::set<torrent_handle> queued;
+			std::set<torrent_handle> checking;
+			int num_checked = 0;
+			for (alert* a : alerts)
+			{
+				if (auto const* sc = alert_cast<state_changed_alert>(a))
+				{
+					if (sc->state == torrent_status::checking_files)
+						queued.insert(sc->handle);
+					else if (sc->prev_state == torrent_status::checking_files)
+					{
+						TEST_EQUAL(int(sc->handle.queue_position()), -1);
+						checking.erase(sc->handle);
+						last_checked = sc->timestamp();
+						++num_checked;
+					}
+				}
+				else if (auto const* r = alert_cast<torrent_resumed_alert>(a))
+				{
+					if (queued.erase(r->handle)) checking.insert(r->handle);
+					TEST_CHECK(checking.size() <= 1);
+				}
+			}
+			TEST_EQUAL(num_checked, num_torrents);
+			TEST_CHECK(last_checked - start_time < lt::seconds(3));
 		});
 }
 
