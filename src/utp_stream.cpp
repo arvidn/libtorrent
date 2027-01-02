@@ -278,11 +278,11 @@ void utp_socket_impl::update_mtu_limits()
 
 	if (m_mtu_floor > m_mtu_ceiling)
 	{
-		// this is the case where we drop an MTU probe once we're in steady
-		// state. Assume the probe was lost by chance, and don't decrement the
-		// ceiling. We're still restarting the Path MTU discovery, so if the MTU
-		// did in fact chance, we'll be notified again, when not in steady
-		// state.
+		// this is the case where we drop several MTU probes in a row once we're
+		// in steady state, see probe_too_big(). It may still be by chance, so
+		// don't decrement the ceiling. We're restarting the Path MTU discovery,
+		// so if the MTU did in fact change, we'll be notified again, when not in
+		// steady state.
 		m_mtu_ceiling = m_mtu_floor;
 
 		// the path MTU may have changed. Perform another search
@@ -302,6 +302,20 @@ void utp_socket_impl::update_mtu_limits()
 	// clear the mtu probe sequence number since
 	// it was either dropped or acked
 	m_mtu_seq = 0;
+}
+
+// called when an MTU probe of ``size`` bytes was lost. Returns true if we should
+// assume it was because of its size. Once the search is done, probes are no
+// larger than the floor, which is known to work. Losing one of those is most
+// likely ordinary packet loss, unless it happens several times in a row
+bool utp_socket_impl::probe_too_big(int const size)
+{
+	// the same number as MAX_PROBES in RFC 8899
+	int const max_lost = 3;
+
+	if (size <= m_mtu_floor && ++m_floor_probes_lost < max_lost) return false;
+	m_floor_probes_lost = 0;
+	return true;
 }
 
 int utp_stream::send_delay() const
@@ -1984,10 +1998,13 @@ bool utp_socket_impl::resend_packet(packet* p, bool fast_resend)
 	{
 		m_mtu_seq = 0;
 		p->mtu_probe = false;
-		// we got multiple acks for the packet before our probe, assume
-		// it was dropped because it was too big
-		m_mtu_ceiling = p->size - 1;
-		update_mtu_limits();
+		// we got multiple acks for the packet before our probe, it may have
+		// been dropped because it was too big
+		if (probe_too_big(p->size))
+		{
+			m_mtu_ceiling = p->size - 1;
+			update_mtu_limits();
+		}
 	}
 
 	// we can only resend the packet if there's
@@ -2221,6 +2238,7 @@ std::uint32_t utp_socket_impl::ack_packet(packet_ptr p, time_point const receive
 		TORRENT_ASSERT(p->mtu_probe);
 		// our mtu probe was acked!
 		m_mtu_floor = std::max(m_mtu_floor, p->size);
+		m_floor_probes_lost = 0;
 		update_mtu_limits();
 	}
 
@@ -3433,10 +3451,13 @@ void utp_socket_impl::tick(time_point const now)
 			&& m_mtu_seq != 0)
 		{
 			// we timed out, and the only outstanding packet
-			// we had was the probe. Assume it was dropped
+			// we had was the probe. It may have been dropped
 			// because it was too big
-			m_mtu_ceiling = m_mtu - 1;
-			update_mtu_limits();
+			if (probe_too_big(m_mtu))
+			{
+				m_mtu_ceiling = m_mtu - 1;
+				update_mtu_limits();
+			}
 			ignore_loss = true;
 		}
 
