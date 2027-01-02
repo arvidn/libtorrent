@@ -1,4 +1,4 @@
-2.1.4 not released
+2.1.4 released
 
 	* support v2 and hybrid torrents over webtorrent
 	* don't keep v2 block hashes in memory once a torrent is seeding
