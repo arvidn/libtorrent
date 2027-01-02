@@ -235,6 +235,9 @@ struct ip_change_notifier_impl final : ip_change_notifier
 	{
 		if (m_reach)
 			SCNetworkReachabilitySetDispatchQueue(m_reach.get(), nullptr);
+		// the callback may still be running on the queue
+		if (m_queue)
+			dispatch_sync_f(m_queue.get(), nullptr, [](void*) {});
 
 		m_cb = nullptr;
 		m_reach = nullptr;
@@ -335,6 +338,9 @@ struct ip_change_notifier_impl final : ip_change_notifier
 	{
 		if (m_store)
 			SCDynamicStoreSetDispatchQueue(m_store.get(), nullptr);
+		// the callback may still be running on the queue
+		if (m_queue)
+			dispatch_sync_f(m_queue.get(), nullptr, [](void*) {});
 
 		m_cb = nullptr;
 		m_store = nullptr;
