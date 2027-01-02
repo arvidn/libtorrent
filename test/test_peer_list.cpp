@@ -1671,6 +1671,46 @@ TORRENT_TEST(port_filter_rtc_connected)
 	TEST_EQUAL(con->was_disconnected(), false);
 	TEST_CHECK(rtc->connection == con.get());
 }
+
+// a hybrid torrent's WebRTC peer may make its next offer in the other swarm,
+// and must then be handshaked with that swarm's info hash
+TORRENT_TEST(rtc_peer_reused_across_swarms)
+{
+	torrent_state st = init_state();
+	mock_torrent t(&st);
+	st.allow_multiple_connections_per_ip = false;
+	peer_list p(allocator);
+	t.m_p = &p;
+
+	torrent_peer* const rtc = p.add_rtc_peer(ep("10.0.0.1", 6881), {}, {}, &st);
+	TEST_CHECK(rtc != nullptr);
+	if (rtc == nullptr)
+		return;
+	TEST_CHECK(!rtc->protocol_v2);
+
+	for (bool const v2 : {true, false})
+	{
+		auto con = std::make_shared<mock_peer_connection>(&t, true, rtc->ip());
+		p.set_connection(rtc, con.get());
+		con->set_peer_info(rtc);
+
+		// an offer from a connected peer is refused, and leaves the
+		// connection's entry alone
+		TEST_CHECK(p.add_rtc_peer(ep("10.0.0.1", 6882), {}, v2 ? pex_lt_v2 : pex_flags_t{}, &st)
+			== nullptr);
+		TEST_EQUAL(bool(rtc->protocol_v2), !v2);
+
+		p.connection_closed(*con, 0, &st);
+		TEST_CHECK(rtc->connection == nullptr);
+
+		torrent_peer* const reused =
+			p.add_rtc_peer(ep("10.0.0.1", 6883), {}, v2 ? pex_lt_v2 : pex_flags_t{}, &st);
+		TEST_CHECK(reused == rtc);
+		TEST_EQUAL(bool(rtc->protocol_v2), v2);
+		TEST_EQUAL(rtc->port, 6883);
+		TEST_EQUAL(p.num_peers(), 1);
+	}
+}
 #endif
 
 // test incoming connection when we are at the list size limit
