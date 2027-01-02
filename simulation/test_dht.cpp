@@ -331,6 +331,45 @@ TORRENT_TEST(dht_dual_stack_mutable_item)
 }
 
 #if !defined TORRENT_DISABLE_DHT && !defined TORRENT_DISABLE_LOGGING
+// a torrent added before the DHT is started is announced once it is started, not
+// one dht_announce_interval (15 minutes) later
+TORRENT_TEST(dht_announce_on_start)
+{
+	sim::default_config cfg;
+	sim::simulation sim{cfg};
+
+	int num_announces = 0;
+	setup_swarm(1, swarm_test::download, sim
+		// add session
+		, [](lt::settings_pack&) {}
+		// add torrent
+		, [](lt::add_torrent_params&) {}
+		// on alert
+		, [&](lt::alert const* a, lt::session&)
+		{
+			if (auto const* p = lt::alert_cast<lt::torrent_log_alert>(a))
+			{
+				if (p->log_message() == std::string("START DHT announce"))
+					++num_announces;
+			}
+		}
+		// terminate?
+		, [](int ticks, lt::session& ses) -> bool
+		{
+			if (ticks == 5)
+			{
+				settings_pack pack;
+				pack.set_bool(settings_pack::enable_dht, true);
+				ses.apply_settings(pack);
+			}
+			return ticks == 10;
+		});
+
+	sim.run();
+
+	TEST_CHECK(num_announces > 0);
+}
+
 TORRENT_TEST(dht_announce_after_restart)
 {
 	sim::default_config cfg;
