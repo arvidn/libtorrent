@@ -147,6 +147,8 @@ namespace libtorrent::aux {
 		m_piece_map.resize(num_pieces, piece_pos(0, 0));
 		m_reverse_cursor = m_piece_map.end_index();
 		m_cursor = piece_index_t(0);
+		m_sequential_begin = m_cursor;
+		m_sequential_end = m_reverse_cursor;
 
 		for (auto& c : m_downloads) c.clear();
 		m_block_info.clear();
@@ -364,6 +366,8 @@ namespace libtorrent::aux {
 		TORRENT_ASSERT(last_piece < piece_index_t(num_pieces()));
 		m_cursor = first_piece;
 		m_reverse_cursor = next(last_piece);
+		m_sequential_begin = m_cursor;
+		m_sequential_end = m_reverse_cursor;
 		for (auto i = m_piece_map.begin() + static_cast<int>(m_cursor)
 			, end(m_piece_map.end()); i != end && (i->flushed() || i->filtered());
 			++i, ++m_cursor);
@@ -372,6 +376,16 @@ namespace libtorrent::aux {
 			m_reverse_cursor > piece_index_t(0) && (i->flushed() || i->filtered());
 			++i, --m_reverse_cursor);
     }
+
+	void piece_picker::extend_cursors(piece_index_t const index)
+	{
+		if (index < m_sequential_begin || index >= m_sequential_end)
+			return;
+		if (index < m_cursor)
+			m_cursor = index;
+		if (index >= m_reverse_cursor)
+			m_reverse_cursor = next(index);
+	}
 
 	span<piece_picker::block_info> piece_picker::mutable_blocks_for_piece(
 		downloading_piece const& dp)
@@ -1679,12 +1693,7 @@ namespace libtorrent::aux {
 
 		if (!p.filtered())
 		{
-			// update cursors
-			if (m_reverse_cursor == m_cursor)
-			{
-				m_reverse_cursor = piece_index_t(0);
-				m_cursor = m_piece_map.end_index();
-			}
+			extend_cursors(index);
 		}
 
 		// unless we have the piece, p.index is its position in the piece list
@@ -1903,12 +1912,7 @@ namespace libtorrent::aux {
 
 			if (!p.flushed())
 			{
-				// update cursors
-				if (m_reverse_cursor == m_cursor)
-				{
-					m_reverse_cursor = piece_index_t(0);
-					m_cursor = m_piece_map.end_index();
-				}
+				extend_cursors(index);
 			}
 			ret = true;
 		}
