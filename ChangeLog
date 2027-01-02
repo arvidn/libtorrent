@@ -1,6 +1,7 @@
 2.1.4 not released
 
 	* fix last_upload and last_download being shifted when the system clock changes
+	* don't keep v2 block hashes in memory once a torrent is seeding
 	* don't store file renames that don't change the name
 	* fix binding sockets to a network device on macOS, for IPv6 and on macOS 14 and earlier
 	* only seeds can be in super-seeding mode
@@ -115,7 +116,7 @@
 	* added support for WebTorrent
 	* removed support for BEP 17 web seeds (in favor of BEP 19)
 
-2.0.17 not released
+2.0.17 released
 
 	* fix crash when a hybrid torrent with inconsistent v1 and v2 hashes has more than one piece being hashed
 	* improve detection of network changes on linux

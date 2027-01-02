@@ -3360,7 +3360,15 @@ bool is_i2p_torrent(add_torrent_params const& p)
 			string_view const protocol = string_view(ae.url).substr(0, pos);
 			if (protocol == "ws" || protocol == "wss")
 			{
-				// WebSocket trackers will ignore the endpoint anyway
+				// a WebSocket tracker is announced to over a single connection,
+				// from the listen socket WebTorrent uses
+				auto const ls = aux::webtorrent_listen_socket(ses);
+				auto const end = ae.endpoints.begin() + int(valid_endpoints);
+				auto const it = std::find_if(ae.endpoints.begin(),
+					end,
+					[&](aux::announce_endpoint const& aep) { return aep.socket == ls; });
+				if (it != end)
+					std::swap(*it, ae.endpoints.front());
 				valid_endpoints = std::min(valid_endpoints, std::size_t(1));
 			}
 		}
@@ -9014,7 +9022,7 @@ namespace {
 		}
 		if (connection_limit_factor == 0) connection_limit_factor = 100;
 
-		std::int64_t const limit = std::int64_t(m_max_connections) * 100 / connection_limit_factor;
+		std::int64_t const limit = std::int64_t(m_max_connections) * connection_limit_factor / 100;
 
 		bool maybe_replace_peer = false;
 
@@ -9586,6 +9594,11 @@ namespace {
 	void torrent::completed()
 	{
 		maybe_done_flushing();
+
+		// a seed only needs the block hashes to answer hash requests for
+		// individual blocks, they're not worth the space
+		for (auto& tree : m_merkle_trees)
+			tree.drop_block_layer();
 
 		set_state(torrent_status::seeding);
 		update_state_timers();

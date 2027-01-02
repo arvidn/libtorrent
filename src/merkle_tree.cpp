@@ -205,6 +205,14 @@ namespace {
 	{
 		aux::vector<sha256_hash> ret;
 
+		// the piece hash of a file with a single piece is the root, it's not
+		// padded to a full piece
+		if (m_mode != mode_t::uninitialized_tree && num_pieces() == 1)
+		{
+			ret.push_back(root());
+			return ret;
+		}
+
 		switch (m_mode)
 		{
 			case mode_t::uninitialized_tree: break;
@@ -314,6 +322,11 @@ namespace {
 			// more pieces should be reported as passed
 			return ret;
 		}
+
+		// without any block hashes there's nothing to check. This is likely a late
+		// response, from before drop_block_layer(). Don't bring them back
+		if (m_mode == mode_t::piece_layer)
+			return ret;
 
 		allocate_full();
 
@@ -911,20 +924,10 @@ namespace {
 			}
 			case mode_t::block_layer:
 			{
-				if (num_pieces() == 1)
-				{
-					// the piece hash is the root, which get_piece_layer() would
-					// compute padded to a full piece
-					mask.set_bit(0);
-					ret.push_back(root());
-				}
-				else
-				{
-					auto layer = get_piece_layer();
-					for (int i = piece_layer_start(), end = i + int(layer.size()); i < end; ++i)
-						mask.set_bit(i);
-					ret = std::move(layer);
-				}
+				auto layer = get_piece_layer();
+				for (int i = piece_layer_start(), end = i + int(layer.size()); i < end; ++i)
+					mask.set_bit(i);
+				ret = std::move(layer);
 				break;
 			}
 		}
@@ -1053,6 +1056,18 @@ namespace {
 			m_block_verified.clear();
 			return;
 		}
+	}
+
+	void merkle_tree::drop_block_layer()
+	{
+		INVARIANT_CHECK;
+		if (m_mode != mode_t::block_layer || m_blocks_per_piece_log == 0 || m_num_blocks == 1)
+			return;
+
+		// the piece hash of a file with a single piece is the root, not padded
+		// to a full piece
+		m_tree = num_pieces() == 1 ? aux::vector<sha256_hash>(1, root()) : get_piece_layer();
+		m_mode = mode_t::piece_layer;
 	}
 
 	void merkle_tree::optimize_storage_piece_layer()

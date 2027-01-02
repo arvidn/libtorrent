@@ -307,3 +307,59 @@ TORRENT_TEST(dht_dual_stack_mutable_item)
 
 #endif // TORRENT_DISABLE_DHT
 }
+
+#if !defined TORRENT_DISABLE_DHT && !defined TORRENT_DISABLE_LOGGING
+TORRENT_TEST(dht_announce_after_restart)
+{
+	sim::default_config cfg;
+	sim::simulation sim{cfg};
+
+	auto enable_dht = [](lt::session& ses, bool const enable) {
+		settings_pack pack;
+		pack.set_bool(settings_pack::enable_dht, enable);
+		ses.apply_settings(pack);
+	};
+
+	int num_announces = 0;
+	setup_swarm(
+		1,
+		swarm_test::download,
+		sim
+		// add session
+		,
+		[](lt::settings_pack& pack) { pack.set_int(settings_pack::dht_announce_interval, 30); }
+		// add torrent
+		,
+		[](lt::add_torrent_params&) {} // on alert
+		,
+		[&](lt::alert const* a, lt::session&) {
+			if (auto const* p = lt::alert_cast<lt::torrent_log_alert>(a))
+			{
+				if (p->log_message() == std::string("START DHT announce"))
+					++num_announces;
+			}
+		}
+		// terminate?
+		,
+		[&](int ticks, lt::session& ses) -> bool {
+			if (ticks == 0)
+				enable_dht(ses, true);
+			if (ticks == 100)
+			{
+				TEST_CHECK(num_announces > 0);
+				enable_dht(ses, false);
+			}
+			// leave the DHT disabled for longer than the announce interval
+			if (ticks == 200)
+			{
+				num_announces = 0;
+				enable_dht(ses, true);
+			}
+			return ticks == 300;
+		});
+
+	sim.run();
+
+	TEST_CHECK(num_announces > 0);
+}
+#endif

@@ -60,7 +60,7 @@ jobs:
         run: echo 'explicit test_upnp ;' >>test/Jamfile
 
       - name: build and run tests
-        run: (cd test; b2 ${{ matrix.config }} -l400 warnings-as-errors=on debug-iterators=on invariant-checks=full asserts=on deterministic-tests openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib")
+        run: (cd test; b2 ${{ matrix.config }} boost-json=library -l400 warnings-as-errors=on debug-iterators=on invariant-checks=full asserts=on deterministic-tests openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib")
 
       - name: run tests (flaky)
         uses: nick-fields/retry@v4
@@ -68,7 +68,7 @@ jobs:
           timeout_minutes: 30
           retry_wait_seconds: 1
           max_attempts: 3
-          command: (cd test; b2 ${{ matrix.config }} -l400 warnings-as-errors=on debug-iterators=on invariant-checks=full asserts=on openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib")
+          command: (cd test; b2 ${{ matrix.config }} boost-json=library -l400 warnings-as-errors=on debug-iterators=on invariant-checks=full asserts=on openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib")
 
 
    sim:
@@ -98,7 +98,7 @@ jobs:
       - name: build and run simulations
         run: |
           cd simulation
-          b2 -l400 warnings-as-errors=on debug-iterators=on invariant-checks=full asserts=on openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib"
+          b2 boost-json=library -l400 warnings-as-errors=on debug-iterators=on invariant-checks=full asserts=on openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib"
 
 
    build:
@@ -131,7 +131,7 @@ jobs:
 
       - name: build library
         run: |
-          b2 ${{ matrix.config }} -l400 warnings-as-errors=on openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib"
+          b2 ${{ matrix.config }} boost-json=library -l400 warnings-as-errors=on openssl-include="$OPENSSL_ROOT/include" openssl-lib="$OPENSSL_ROOT/lib"
 
 
    cmake:
@@ -160,7 +160,7 @@ jobs:
 
       - name: cmake configure
         run: |
-          cmake -B build-cmake -GNinja -DCMAKE_BUILD_TYPE=Debug -Dbuild_tests=ON -Dbuild_examples=ON -Dbuild_tools=ON -Dwebtorrent=on -Dasserts=on -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          cmake -B build-cmake -GNinja -DCMAKE_BUILD_TYPE=Debug -Dbuild_tests=ON -Dbuild_examples=ON -Dbuild_tools=ON -Dwebtorrent=on -Dboost-json-library=ON -Dasserts=on -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
       - name: cmake build
         run: cmake --build build-cmake

@@ -33,6 +33,7 @@ if $(BOOST_ROOT)
 
 	use-project /boost : $(BOOST_ROOT) ;
 	alias boost_system : : : : <include>$(BOOST_ROOT) ;
+	alias boost_json : /boost/json//boost_json : : : <include>$(BOOST_ROOT) ;
 }
 else
 {
@@ -41,7 +42,15 @@ else
 		<include>/opt/homebrew/include
 		;
 
+	local boost-lib-search-path =
+		<search>/usr/local/opt/boost/lib
+		<search>/opt/homebrew/lib
+		;
+
 	alias boost_system : : : : $(boost-include-path) ;
+	# distributions' static boost libraries are not built with -fPIC, so they
+	# can't be linked into a shared object, like the python module
+	lib boost_json : : <name>boost_json <link>shared $(boost-lib-search-path) : : $(boost-include-path) ;
 }
 
 use-project /try_signal : ./deps/try_signal ;
@@ -233,6 +242,18 @@ rule linking ( properties * )
 		if <webtorrent>on in $(properties)
 		{
 			result += <library>/libdatachannel//libdatachannel/<link>static/<warnings-as-errors>off ;
+		}
+	}
+
+	if <webtorrent>on in $(properties)
+	{
+		if <boost-json>library in $(properties)
+		{
+			result += <library>boost_json ;
+		}
+		else
+		{
+			result += <define>BOOST_JSON_HEADER_ONLY ;
 		}
 	}
 
@@ -708,6 +729,9 @@ feature.compose <deprecated-functions>4 : <define>TORRENT_ABI_VERSION=4 ;
 
 feature boost-link : default static shared : propagated composite ;
 
+# newer versions of boost.json don't support header-only mode
+feature boost-json : header-only library : propagated ;
+
 # msvc enables debug iterators by default in debug builds whereas GCC and
 # clang do not, that's why "default" is there. msvc has incorrect noexcept
 # constructors on some containers when enabling debug iterators, so it's
@@ -1037,8 +1061,6 @@ lib torrent
 	<link>shared:<define>TORRENT_BUILDING_SHARED
 	<define>BOOST_NO_DEPRECATED
 	<link>shared:<define>BOOST_SYSTEM_SOURCE
-
-	<define>BOOST_JSON_HEADER_ONLY
 
 	# https://github.com/chriskohlhoff/asio/issues/290#issuecomment-377727614
 	<define>_SILENCE_CXX17_ALLOCATOR_VOID_DEPRECATION_WARNING

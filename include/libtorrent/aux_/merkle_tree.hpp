@@ -114,6 +114,11 @@ struct TORRENT_EXTRA_EXPORT merkle_tree
 
 	aux::vector<sha256_hash> get_piece_layer() const;
 
+	// if all block hashes are known, drop them and only keep the piece layer.
+	// This is the same state as a complete tree loaded from resume data. The
+	// block hashes can be recomputed from disk
+	void drop_block_layer();
+
 	enum class set_block_result
 	{
 		ok, unknown, hash_failed, block_hash_failed

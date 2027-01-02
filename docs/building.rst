@@ -290,6 +290,14 @@ Build features
 |                          | * ``shared`` - links dynamically against the boost |
 |                          |   libraries.                                       |
 +--------------------------+----------------------------------------------------+
+| ``boost-json``           | Only used when building with WebTorrent support.   |
+|                          |                                                    |
+|                          | * ``header-only`` - default. Use boost.json as a   |
+|                          |   header-only library.                             |
+|                          | * ``library`` - link against the boost.json        |
+|                          |   library. Required by newer versions of boost,    |
+|                          |   which no longer support header-only mode.        |
++--------------------------+----------------------------------------------------+
 | ``openssl-lib``          | can be used to specify the directory where libssl  |
 |                          | and libcrypto are installed (or the windows        |
 |                          | counterparts).                                     |
@@ -595,6 +603,10 @@ Other build options are:
 +-----------------------+---------------------------------------------------+
 | ``encryption``        | Defaults ``ON``. Support trackers and bittorrent  |
 |                       | over TLS, and obfuscated bittorrent connections.  |
++-----------------------+---------------------------------------------------+
+| ``boost-json-library``| Defaults ``OFF``. Link against the boost.json     |
+|                       | library instead of using it header-only. Required |
+|                       | by newer versions of boost.                       |
 +-----------------------+---------------------------------------------------+
 
 Options are set on the ``cmake`` command line with the ``-D`` option or later on using ``ccmake`` or ``cmake-gui`` applications. ``cmake`` run outputs a summary of all available options and their current values.

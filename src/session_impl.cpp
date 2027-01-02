@@ -410,9 +410,14 @@ void apply_deprecated_dht_settings(settings_pack& sett, bdecode_node const& s)
 						&& !has_internet_route(
 							ipface.name, family(ipface.interface_address), routes));
 
-				eps.emplace_back(ipface.interface_address, uep.port, uep.device
-					, uep.ssl, uep.flags | listen_socket_t::was_expanded
-					| (local ? listen_socket_t::local_network : listen_socket_flags_t{}));
+				eps.emplace_back(ipface.interface_address,
+					uep.port,
+					uep.device,
+					uep.ssl,
+					uep.flags | listen_socket_t::was_expanded
+						| (uep.device.empty() ? listen_socket_t::expanded_unspecified
+											  : listen_socket_flags_t{})
+						| (local ? listen_socket_t::local_network : listen_socket_flags_t{}));
 			}
 		}
 	}
@@ -1523,6 +1528,16 @@ namespace {
 #endif
 			req.ssl_ctx = m_ssl_ctx;
 #endif
+
+#if TORRENT_USE_RTC
+		if (is_websocket_tracker_url(req.url)
+			&& !webtorrent_bind_address(req.outgoing_socket).is_unspecified())
+		{
+			for (auto const& s : m_listen_sockets)
+				req.listen_sockets.emplace_back(s);
+		}
+#endif
+
 		if (const auto announce_port = std::uint16_t(m_settings.get_int(settings_pack::announce_port)))
 		{
 			req.listen_port = announce_port;
@@ -2489,6 +2504,9 @@ retry:
 		}
 
 		auto remove_iter = partition_listen_sockets(eps, m_listen_sockets);
+#if TORRENT_USE_RTC
+		bool const sockets_changed = remove_iter != m_listen_sockets.end() || !eps.empty();
+#endif
 
 		// bumped even when the set of sockets is unchanged, since torrents also
 		// re-enable failed tracker endpoints on a version change. 0 is skipped,
@@ -2569,6 +2587,18 @@ retry:
 #endif // TORRENT_DISABLE_LOGGING
 		}
 #endif // BOOST_NO_EXCEPTIONS
+
+#if TORRENT_USE_RTC
+		// a WebSocket tracker connection is only bound when it's made, it
+		// must not outlive the listen address it was bound to. It's reopened
+		// by the next announce
+		if (sockets_changed)
+		{
+			auto const ls = webtorrent_listen_socket(*this);
+			m_tracker_manager.close_websocket_connections(
+				ls && webtorrent_bind_address(ls).is_unspecified());
+		}
+#endif
 
 		if (m_listen_sockets.empty())
 		{
@@ -3594,7 +3624,7 @@ retry:
 		if (connection_limit_factor == 0) connection_limit_factor = 100;
 
 		std::int64_t limit = m_settings.get_int(settings_pack::connections_limit);
-		limit = limit * 100 / connection_limit_factor;
+		limit = limit * connection_limit_factor / 100;
 
 		// don't allow more connections than the max setting
 		// weighed by the peer class' setting
@@ -6529,6 +6559,9 @@ retry:
 		};
 
 		m_dht->start(cb);
+
+		// the timer is not re-armed while the DHT is disabled
+		update_dht_announce_interval();
 	}
 
 	void session_impl::stop_dht()
