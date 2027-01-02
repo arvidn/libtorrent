@@ -310,78 +310,86 @@ namespace aux {
 		{
 			switch (tokens[token].type)
 			{
-			case bdecode_token::integer:
-				// skip an optional minus sign, so that i-01e and i-0e
-				// are flagged as well as i01e
-				int const sign = (m_buffer[tokens[token].offset + 1] == '-') ? 1 : 0;
-				if (m_buffer[tokens[token].offset + 1 + sign] == '0'
-					&& (m_buffer[tokens[token].offset + 2 + sign] != 'e' || sign != 0))
-				{
-					std::snprintf(error.data(), std::size_t(error.size())
-						, (sign != 0 && m_buffer[tokens[token].offset + 2 + sign] == 'e')
-							? "negative zero in integer"
-							: "leading zero in integer");
-					return true;
-				}
-				break;
-			case bdecode_token::string:
-			case bdecode_token::long_string:
-				if (m_buffer[tokens[token].offset] == '0'
-					&& m_buffer[tokens[token].offset + 1] != ':')
-				{
-					std::snprintf(error.data(), std::size_t(error.size()), "leading zero in string length");
-					return true;
-				}
-				break;
-			case bdecode_token::dict:
-			case bdecode_token::list:
-				stack.push_back(token);
-				break;
-			case bdecode_token::end:
-				auto const parent = stack.back();
-				stack.pop_back();
-				if (tokens[parent].type == bdecode_token::dict
-					&& token != parent + 1)
-				{
-					// this is the end of a non-empty dict
-					// check the sort order of the keys
-					int k1 = parent + 1;
-					for (;;)
+				case bdecode_token::integer: {
+					// skip an optional minus sign, so that i-01e and i-0e
+					// are flagged as well as i01e
+					int const sign = (m_buffer[tokens[token].offset + 1] == '-') ? 1 : 0;
+					if (m_buffer[tokens[token].offset + 1 + sign] == '0'
+						&& (m_buffer[tokens[token].offset + 2 + sign] != 'e' || sign != 0))
 					{
-						// skip to the first key's value
-						int const v1 = k1 + tokens[k1].next_item;
-						// then to the next key
-						int const k2 = v1 + tokens[v1].next_item;
-
-						// check if k1 was the last key in the dict
-						if (k2 == token)
-							break;
-
-						int const v2 = k2 + tokens[k2].next_item;
-
-						int const k1_start = tokens[k1].offset + tokens[k1].start_offset();
-						int const k1_len = tokens[v1].offset - k1_start;
-						int const k2_start = tokens[k2].offset + tokens[k2].start_offset();
-						int const k2_len = tokens[v2].offset - k2_start;
-
-						int const min_len = std::min(k1_len, k2_len);
-
-						int cmp = std::memcmp(m_buffer + k1_start, m_buffer + k2_start, std::size_t(min_len));
-						if (cmp > 0 || (cmp == 0 && k1_len > k2_len))
-						{
-							std::snprintf(error.data(), std::size_t(error.size()), "unsorted dictionary key");
-							return true;
-						}
-						else if (cmp == 0 && k1_len == k2_len)
-						{
-							std::snprintf(error.data(), std::size_t(error.size()), "duplicate dictionary key");
-							return true;
-						}
-
-						k1 = k2;
+						std::snprintf(error.data(),
+							std::size_t(error.size()),
+							(sign != 0 && m_buffer[tokens[token].offset + 2 + sign] == 'e')
+								? "negative zero in integer"
+								: "leading zero in integer");
+						return true;
 					}
 				}
 				break;
+				case bdecode_token::string:
+				case bdecode_token::long_string:
+					if (m_buffer[tokens[token].offset] == '0'
+						&& m_buffer[tokens[token].offset + 1] != ':')
+					{
+						std::snprintf(error.data(),
+							std::size_t(error.size()),
+							"leading zero in string length");
+						return true;
+					}
+					break;
+				case bdecode_token::dict:
+				case bdecode_token::list:
+					stack.push_back(token);
+					break;
+				case bdecode_token::end:
+					auto const parent = stack.back();
+					stack.pop_back();
+					if (tokens[parent].type == bdecode_token::dict && token != parent + 1)
+					{
+						// this is the end of a non-empty dict
+						// check the sort order of the keys
+						int k1 = parent + 1;
+						for (;;)
+						{
+							// skip to the first key's value
+							int const v1 = k1 + tokens[k1].next_item;
+							// then to the next key
+							int const k2 = v1 + tokens[v1].next_item;
+
+							// check if k1 was the last key in the dict
+							if (k2 == token)
+								break;
+
+							int const v2 = k2 + tokens[k2].next_item;
+
+							int const k1_start = tokens[k1].offset + tokens[k1].start_offset();
+							int const k1_len = tokens[v1].offset - k1_start;
+							int const k2_start = tokens[k2].offset + tokens[k2].start_offset();
+							int const k2_len = tokens[v2].offset - k2_start;
+
+							int const min_len = std::min(k1_len, k2_len);
+
+							int cmp = std::memcmp(
+								m_buffer + k1_start, m_buffer + k2_start, std::size_t(min_len));
+							if (cmp > 0 || (cmp == 0 && k1_len > k2_len))
+							{
+								std::snprintf(error.data(),
+									std::size_t(error.size()),
+									"unsorted dictionary key");
+								return true;
+							}
+							else if (cmp == 0 && k1_len == k2_len)
+							{
+								std::snprintf(error.data(),
+									std::size_t(error.size()),
+									"duplicate dictionary key");
+								return true;
+							}
+
+							k1 = k2;
+						}
+					}
+					break;
 			}
 
 			++token;
