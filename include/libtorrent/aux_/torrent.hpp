@@ -1651,6 +1651,12 @@ namespace libtorrent::aux {
 		std::time_t m_added_time;
 		std::time_t m_completed_time;
 
+		// the posix times from the resume data. They only apply until there's been
+		// a download or upload in this session. They aren't converted to
+		// time_point32, since the system clock may still be wrong at startup
+		std::time_t m_resume_last_download;
+		std::time_t m_resume_last_upload;
+
 		// this was the last time _we_ saw a seed in this swarm
 		std::time_t m_last_seen_complete = 0;
 
@@ -1955,8 +1961,8 @@ namespace libtorrent::aux {
 
 // ----
 
-		// the timestamp of the last piece passed for this torrent specified in
-		// seconds since epoch.
+		// the last time a piece passed for this torrent in this session. 0 if
+		// there hasn't been any
 		time_point32 m_last_download{seconds32(0)};
 
 		// the number of peer connections to seeds. This should be the same as
@@ -1967,8 +1973,8 @@ namespace libtorrent::aux {
 		// m_num_seeds, but have not yet been connected
 		std::uint16_t m_num_connecting_seeds = 0;
 
-		// the timestamp of the last byte uploaded from this torrent specified in
-		// seconds since epoch.
+		// the last time a byte was uploaded from this torrent in this session. 0
+		// if there hasn't been any
 		time_point32 m_last_upload{seconds32(0)};
 
 		// user data as passed in by add_torrent_params

@@ -23,6 +23,7 @@ see LICENSE file.
 #include "libtorrent/write_resume_data.hpp"
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/aux_/file.hpp"
+#include "libtorrent/aux_/time.hpp"
 #include "libtorrent/alert_types.hpp"
 #include "libtorrent/load_torrent.hpp"
 #include "libtorrent/hasher.hpp"
@@ -31,6 +32,7 @@ see LICENSE file.
 #include "test_utils.hpp"
 
 #include <iostream>
+#include <cstdlib>
 
 #include "test.hpp"
 #include "test_utils.hpp"
@@ -1638,6 +1640,67 @@ TORRENT_TEST(resume_save_load_resume)
 	TEST_EQUAL(l[0], 1_pri);
 	TEST_EQUAL(l[1], 2_pri);
 	TEST_EQUAL(l[2], 3_pri);
+}
+
+// the timestamps have to be saved the way they were loaded. These are too far
+// away to be represented as a time_point32
+TORRENT_TEST(resume_save_load_activity_time)
+{
+	lt::session ses(settings());
+	add_torrent_params p = generate_torrent();
+	p.save_path = ".";
+	p.last_download = -1000000000;
+	p.last_upload = -1000000001;
+	torrent_handle h = ses.add_torrent(std::move(p));
+
+	h.save_resume_data();
+
+	save_resume_data_alert const* a =
+		alert_cast<save_resume_data_alert>(wait_for_alert(ses, save_resume_data_alert::alert_type));
+
+	TEST_CHECK(a);
+	if (a == nullptr)
+		return;
+
+	TEST_EQUAL(a->params.last_download, -1000000000);
+	TEST_EQUAL(a->params.last_upload, -1000000001);
+}
+
+// a download in this session replaces the timestamp from the resume data, but
+// leaves the one for the last upload alone
+TORRENT_TEST(resume_activity_time_download)
+{
+	std::vector<char> piece_data(16 * 1024);
+	aux::random_bytes(piece_data);
+
+	std::vector<lt::create_file_entry> fs;
+	fs.emplace_back("activity_time", 32 * 1024);
+	lt::create_torrent t(std::move(fs), 16 * 1024, lt::create_torrent::v1_only);
+	for (auto const i : t.piece_range())
+		t.set_hash(i, lt::hasher(piece_data).final());
+
+	lt::session ses(settings());
+	add_torrent_params p = load_torrent_buffer(bencode(t.generate()));
+	p.flags &= ~torrent_flags::paused;
+	p.save_path = ".";
+	p.last_download = 1000000000;
+	p.last_upload = 1000000001;
+	torrent_handle h = ses.add_torrent(std::move(p));
+	wait_for_downloading(ses, "");
+	h.add_piece(0_piece, std::move(piece_data));
+	TEST_CHECK(wait_for_alert(ses, piece_finished_alert::alert_type));
+
+	TEST_CHECK(lt::clock_type::now() - h.status().last_download < seconds(60));
+
+	h.save_resume_data();
+	auto const* a =
+		alert_cast<save_resume_data_alert>(wait_for_alert(ses, save_resume_data_alert::alert_type));
+	TEST_CHECK(a);
+	if (a == nullptr)
+		return;
+
+	TEST_CHECK(std::abs(a->params.last_download - aux::posix_time()) < 60);
+	TEST_EQUAL(a->params.last_upload, 1000000001);
 }
 
 TORRENT_TEST(file_priorities_resume)

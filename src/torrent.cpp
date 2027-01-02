@@ -250,6 +250,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		, m_stats_counters(ses.stats_counters())
 		, m_added_time(p.added_time ? p.added_time : aux::posix_time())
 		, m_completed_time(p.completed_time)
+		, m_resume_last_download(p.last_download)
+		, m_resume_last_upload(p.last_upload)
 		, m_last_seen_complete(p.last_seen_complete)
 		, m_swarm_last_seen_complete(p.last_seen_complete)
 		, m_info_hash(p.info_hashes)
@@ -294,8 +296,6 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		, m_announce_to_dht(!(p.flags & torrent_flags::paused))
 		, m_ssl_torrent(false)
 		, m_deleted(false)
-		, m_last_download(aux::from_time_t(p.last_download))
-		, m_last_upload(aux::from_time_t(p.last_upload))
 		, m_userdata(p.userdata)
 		, m_auto_managed(bool(p.flags & torrent_flags::auto_managed))
 		, m_current_gauge_state(static_cast<std::uint32_t>(no_gauge_state))
@@ -7971,8 +7971,12 @@ bool trigger_announce(aux::session_interface& ses,
 		ret.finished_time = finished_time(now).count();
 		ret.seeding_time = seeding_time(now).count();
 		ret.last_seen_complete = m_last_seen_complete;
-		ret.last_upload = aux::to_time_t(m_last_upload);
-		ret.last_download = aux::to_time_t(m_last_download);
+
+		time_point32 const unset{seconds32(0)};
+		ret.last_upload =
+			m_last_upload == unset ? m_resume_last_upload : aux::to_time_t(m_last_upload);
+		ret.last_download =
+			m_last_download == unset ? m_resume_last_download : aux::to_time_t(m_last_download);
 
 		ret.num_complete = from_scrape_field(m_complete);
 		ret.num_incomplete = from_scrape_field(m_incomplete);
@@ -13058,26 +13062,30 @@ namespace {
 		st->all_time_upload = m_total_uploaded;
 		st->all_time_download = m_total_downloaded;
 
+		time_point32 const unset{seconds32(0)};
+		time_point32 const last_upload =
+			m_last_upload == unset ? aux::from_time_t(m_resume_last_upload) : m_last_upload;
+		time_point32 const last_download =
+			m_last_download == unset ? aux::from_time_t(m_resume_last_download) : m_last_download;
+
 		// activity time
 #if TORRENT_ABI_VERSION == 1
 		st->finished_time = finished_time(now).count();
 		st->active_time = active_time(now).count();
 		st->seeding_time = seeding_time(now).count();
 
-		time_point32 const unset{seconds32(0)};
-
-		st->time_since_upload = m_last_upload == unset ? -1
-			: static_cast<int>(total_seconds(now - m_last_upload));
-		st->time_since_download = m_last_download == unset ? -1
-			: static_cast<int>(total_seconds(now - m_last_download));
+		st->time_since_upload =
+			last_upload == unset ? -1 : static_cast<int>(total_seconds(now - last_upload));
+		st->time_since_download =
+			last_download == unset ? -1 : static_cast<int>(total_seconds(now - last_download));
 #endif
 
 		st->finished_duration = finished_time(now);
 		st->active_duration = active_time(now);
 		st->seeding_duration = seeding_time(now);
 
-		st->last_upload = m_last_upload;
-		st->last_download = m_last_download;
+		st->last_upload = last_upload;
+		st->last_download = last_download;
 
 		st->storage_mode = static_cast<storage_mode_t>(m_storage_mode);
 
