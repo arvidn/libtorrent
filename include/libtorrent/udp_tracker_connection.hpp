@@ -48,6 +48,10 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/span.hpp"
 #include "libtorrent/string_view.hpp"
 
+#include "libtorrent/aux_/disable_warnings_push.hpp"
+#include <boost/variant/variant.hpp>
+#include "libtorrent/aux_/disable_warnings_pop.hpp"
+
 namespace libtorrent {
 
 	class TORRENT_EXTRA_EXPORT udp_tracker_connection: public tracker_connection
@@ -116,7 +120,13 @@ namespace libtorrent {
 			time_point expires;
 		};
 
-		static std::map<address, connection_cache_entry> m_connection_cache;
+		// the hostname and port when the proxy resolves the name, otherwise
+		// the endpoint we resolved
+		using cache_key = boost::variant<std::pair<std::string, std::uint16_t>
+			, udp::endpoint>;
+		cache_key key() const;
+
+		static std::map<cache_key, connection_cache_entry> m_connection_cache;
 		static std::mutex m_cache_mutex;
 
 		udp::endpoint m_target;
