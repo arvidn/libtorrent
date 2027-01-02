@@ -221,7 +221,7 @@ namespace libtorrent {
 		return msg;
 	}
 
-	std::string base64encode(const std::string& s)
+	std::string base64encode(string_view s)
 	{
 		static aux::array<char, 64> const base64_table{
 		{
@@ -239,6 +239,7 @@ namespace libtorrent {
 		aux::array<std::uint8_t, 4> outbuf;
 
 		std::string ret;
+		ret.reserve((s.size() + 2) / 3 * 4);
 		for (auto i = s.cbegin(); i != s.cend();)
 		{
 			// available input is 1,2 or 3 bytes

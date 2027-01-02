@@ -56,3 +56,8 @@
 # exports one depends only on how internal uses get optimized
 [suppress_variable]
   symbol_name = _ZN10libtorrent14torrent_status15error_file_noneE
+
+# a constant table local to one of asio's functions. Whether libtorrent.so has
+# a symbol for it depends only on how that function gets optimized
+[suppress_variable]
+  symbol_name = _ZZN5boost4asio6detail13epoll_reactor16descriptor_state10perform_ioEjE4flag

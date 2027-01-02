@@ -357,7 +357,12 @@ SOURCES = \
   http_connection.cpp             \
   http_parser.cpp                 \
   http_tracker_connection.cpp     \
+  i2cp_identity.cpp               \
+  i2cp_session.cpp                \
+  i2cp_socket.cpp                 \
+  i2cp_streaming.cpp              \
   i2p_stream.cpp                  \
+  i2p_transport.cpp               \
   identify_client.cpp             \
   instantiate_connection.cpp      \
   ip_filter.cpp                   \
@@ -589,6 +594,12 @@ HEADERS = \
   aux_/disk_job_fence.hpp           \
   aux_/disk_job_pool.hpp            \
   aux_/drive_info.hpp               \
+  aux_/i2cp_identity.hpp            \
+  aux_/i2cp_session.hpp             \
+  aux_/i2cp_socket.hpp              \
+  aux_/i2cp_stream.hpp              \
+  aux_/i2cp_streaming.hpp           \
+  aux_/i2p_transport.hpp            \
   aux_/ed25519.hpp                  \
   aux_/enum_net.hpp                 \
   aux_/escape_string.hpp            \
@@ -826,6 +837,7 @@ SIM_SOURCES = \
   test_error_handling.cpp \
   test_fast_extensions.cpp \
   test_http_connection.cpp \
+  test_i2cp.cpp \
   test_ip_filter.cpp \
   test_metadata_extension.cpp \
   test_optimistic_unchoke.cpp \
@@ -953,6 +965,8 @@ TEST_SOURCES = \
   test_heterogeneous_queue.cpp \
   test_http_connection.cpp \
   test_http_parser.cpp \
+  test_i2cp_socket.cpp \
+  test_i2cp_streaming.cpp \
   test_i2p_connection.cpp \
   test_identify_client.cpp \
   test_info_hash.cpp \
@@ -1062,6 +1076,7 @@ TEST_SOURCES = \
   bittorrent_peer.hpp \
   print_alerts.hpp \
   session_mock.hpp \
+  i2cp_utils.hpp \
   disk_io_test.hpp
 
 TEST_TORRENTS = \

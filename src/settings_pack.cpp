@@ -390,7 +390,8 @@ namespace {
 		SET(natpmp_lease_duration, 3600, nullptr),
 		SET(min_websocket_announce_interval, 1 * 60, nullptr),
 		SET(webtorrent_connection_timeout, 2 * 60, nullptr),
-		SET(max_webtorrent_offers, 10, nullptr)
+		SET(max_webtorrent_offers, 10, nullptr),
+		SET(i2p_protocol, settings_pack::i2p_sam, &session_impl::update_i2p_bridge)
 	}});
 	// clang-format on
 

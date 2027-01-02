@@ -53,10 +53,7 @@ see LICENSE file.
 
 namespace libtorrent {
 
-	struct counters;
-#if TORRENT_USE_I2P
-	class i2p_connection;
-#endif
+struct counters;
 }
 
 namespace libtorrent::aux {
@@ -66,6 +63,9 @@ namespace libtorrent::aux {
 	struct session_logger;
 	struct session_settings;
 	struct resolver_interface;
+#if TORRENT_USE_I2P
+	struct i2p_transport;
+#endif
 	class http_tracker_connection;
 	class udp_tracker_connection;
 #if TORRENT_USE_RTC
@@ -144,7 +144,7 @@ namespace libtorrent::aux {
 		std::shared_ptr<ssl::context> ssl_ctx;
 #endif
 #if TORRENT_USE_I2P
-		i2p_connection* i2pconn = nullptr;
+		i2p_transport* i2pconn = nullptr;
 #endif
 #if TORRENT_USE_RTC
 		std::vector<aux::rtc_offer> offers;

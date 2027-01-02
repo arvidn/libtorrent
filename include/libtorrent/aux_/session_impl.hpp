@@ -42,6 +42,7 @@ see LICENSE file.
 #include "libtorrent/aux_/debug.hpp"
 #include "libtorrent/aux_/piece_block_progress.hpp"
 #include "libtorrent/ip_filter.hpp"
+#include "libtorrent/aux_/i2p_transport.hpp"
 #include "libtorrent/aux_/ip_notifier.hpp"
 #include "libtorrent/session_status.hpp"
 #include "libtorrent/add_torrent_params.hpp"
@@ -754,9 +755,7 @@ namespace aux {
 #endif
 
 #if TORRENT_USE_I2P
-			i2p_connection& i2p_conn() override { return m_i2p_conn; }
-			char const* i2p_session() const override { return m_i2p_conn.session_id(); }
-			std::string const& local_i2p_endpoint() const override { return m_i2p_conn.local_endpoint(); }
+			i2p_transport& i2p_conn() override;
 
 			void open_i2p_bridge();
 			void on_i2p_open(error_code const& ec);
@@ -1072,6 +1071,8 @@ namespace aux {
 
 #if TORRENT_USE_I2P
 			i2p_connection m_i2p_conn;
+			sam_transport m_sam_transport{m_i2p_conn};
+			i2cp_transport m_i2cp_transport;
 			std::optional<socket_type> m_i2p_listen_socket;
 
 			// Timer for I2P reconnection attempts

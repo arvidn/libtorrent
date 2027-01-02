@@ -44,7 +44,7 @@ namespace libtorrent {
 	TORRENT_EXTRA_EXPORT bool need_encoding(char const* str, int len);
 
 	// encodes a string using the base64 scheme
-	TORRENT_EXTRA_EXPORT std::string base64encode(std::string const& s);
+	TORRENT_EXTRA_EXPORT std::string base64encode(string_view s);
 #if TORRENT_USE_I2P
 	// encodes a string using the base32 scheme
 	TORRENT_EXTRA_EXPORT std::string base32encode_i2p(span<char const> s);

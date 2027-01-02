@@ -56,6 +56,8 @@ rule fuzzer ( name )
 	TARGETS += $(name) ;
 }
 
+fuzzer i2cp_packet ;
+fuzzer i2cp_socket ;
 fuzzer torrent_info ;
 fuzzer parse_magnet_uri ;
 fuzzer bdecode_node ;

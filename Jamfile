@@ -890,7 +890,12 @@ SOURCES =
 	web_connection_base
 	web_peer_connection
 	peer_connection_handle
+	i2cp_identity
+	i2cp_session
+	i2cp_socket
+	i2cp_streaming
 	i2p_stream
+	i2p_transport
 	instantiate_connection
 	natpmp
 	packet_buffer
@@ -1067,6 +1072,7 @@ lib torrent
 
 	<dht>on:<source>src/kademlia/$(KADEMLIA_SOURCES).cpp
 	<dht>on:<source>src/ed25519/$(ED25519_SOURCES).cpp
+	<dht>off,<i2p>on:<source>src/ed25519/$(ED25519_SOURCES).cpp
 
 	<conditional>@building
 	<conditional>@warnings

@@ -22,7 +22,7 @@ see LICENSE file.
 #include "libtorrent/ip_filter.hpp"
 #include "libtorrent/peer_class.hpp"
 #if TORRENT_USE_I2P
-#include "libtorrent/i2p_stream.hpp"
+#include "libtorrent/aux_/i2p_transport.hpp"
 #endif
 
 #if TORRENT_USE_SSL
@@ -166,15 +166,9 @@ struct session_mock : aux::session_interface
 #endif
 
 #if TORRENT_USE_I2P
-	std::string const& local_i2p_endpoint() const override
+	aux::i2p_transport& i2p_conn() override
 	{
-		static std::string const empty;
-		return empty;
-	}
-	char const* i2p_session() const override { return ""; }
-	i2p_connection& i2p_conn() override
-	{
-		static i2p_connection dummy(_io_context);
+		static aux::i2cp_transport dummy(_io_context);
 		return dummy;
 	}
 #endif

@@ -1251,10 +1251,8 @@ namespace {
 	peer_endpoint_t peer_connection::remote_endpoint() const
 	{
 #if TORRENT_USE_I2P
-		if (auto s = std::get_if<i2p_stream>(&m_socket))
-		{
-			return i2p_destination_hash(s->destination());
-		}
+		if (is_i2p(m_socket))
+			return i2p_destination_hash(destination());
 #endif
 		return m_remote;
 	}
@@ -1263,6 +1261,8 @@ namespace {
 	std::string const& peer_connection::destination() const
 	{
 		static std::string const empty;
+		if (auto s = std::get_if<aux::i2cp_stream>(&m_socket))
+			return s->destination();
 		auto s = std::get_if<i2p_stream>(&m_socket);
 		return s ? s->destination() : empty;
 	}
@@ -1270,6 +1270,8 @@ namespace {
 	std::string const& peer_connection::local_i2p_endpoint() const
 	{
 		static std::string const empty;
+		if (auto s = std::get_if<aux::i2cp_stream>(&m_socket))
+			return s->local_i2p_endpoint();
 		auto s = std::get_if<i2p_stream>(&m_socket);
 		return s ? s->local_i2p_endpoint() : empty;
 	}

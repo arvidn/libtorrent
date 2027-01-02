@@ -55,6 +55,9 @@ namespace aux {
 	struct torrent_peer;
 	struct torrent_peer_allocator_interface;
 	struct external_ip;
+#if TORRENT_USE_I2P
+	struct i2p_transport;
+#endif
 }
 
 	// hidden
@@ -189,9 +192,7 @@ namespace libtorrent::aux {
 		virtual proxy_settings proxy() const = 0;
 
 #if TORRENT_USE_I2P
-		virtual i2p_connection& i2p_conn() = 0;
-		virtual char const* i2p_session() const = 0;
-		virtual std::string const& local_i2p_endpoint() const = 0;
+		virtual i2p_transport& i2p_conn() = 0;
 #endif
 
 		virtual void prioritize_connections(std::weak_ptr<torrent> t) = 0;

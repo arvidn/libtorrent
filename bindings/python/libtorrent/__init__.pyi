@@ -3613,6 +3613,7 @@ class settings_pack(TypedDict):
     min_websocket_announce_interval: NotRequired[int]
     webtorrent_connection_timeout: NotRequired[int]
     max_webtorrent_offers: NotRequired[int]
+    i2p_protocol: NotRequired[int]
     allow_multiple_connections_per_ip: NotRequired[bool]
     ignore_limits_on_local_network: NotRequired[bool]
     send_redundant_have: NotRequired[bool]

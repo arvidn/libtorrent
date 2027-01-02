@@ -25,7 +25,7 @@ see LICENSE file.
 #include "libtorrent/aux_/http_parser.hpp"
 #include "libtorrent/aux_/deadline_timer.hpp"
 #include "libtorrent/assert.hpp"
-#include "libtorrent/i2p_stream.hpp"
+#include "libtorrent/aux_/i2p_transport.hpp"
 #include "libtorrent/aux_/socket_type.hpp"
 #include "libtorrent/aux_/vector.hpp"
 #include "libtorrent/aux_/resolver_interface.hpp"
@@ -81,25 +81,33 @@ struct TORRENT_EXTRA_EXPORT http_connection
 
 	std::string m_sendbuffer;
 
-	void get(std::string const& url, time_duration timeout = seconds(30)
-		, aux::proxy_settings const* ps = nullptr, int handle_redirects = 5
-		, std::string const& user_agent = std::string()
-		, std::optional<bind_info_t> const& bind_addr = std::nullopt
-		, aux::resolver_flags resolve_flags = aux::resolver_flags{}, std::string const& auth_ = std::string()
+	void get(std::string const& url,
+		time_duration timeout = seconds(30),
+		aux::proxy_settings const* ps = nullptr,
+		int handle_redirects = 5,
+		std::string const& user_agent = std::string(),
+		std::optional<bind_info_t> const& bind_addr = std::nullopt,
+		aux::resolver_flags resolve_flags = aux::resolver_flags{},
+		std::string const& auth_ = std::string()
 #if TORRENT_USE_I2P
-		, i2p_connection* i2p_conn = nullptr
+			,
+		i2p_transport* i2p_conn = nullptr
 #endif
-		);
+	);
 
-	void start(std::string const& hostname, int port
-		, time_duration timeout, aux::proxy_settings const* ps = nullptr
-		, bool ssl = false, int handle_redirect = 5
-		, std::optional<bind_info_t> const& bind_addr = std::nullopt
-		, aux::resolver_flags resolve_flags = aux::resolver_flags{}
+	void start(std::string const& hostname,
+		int port,
+		time_duration timeout,
+		aux::proxy_settings const* ps = nullptr,
+		bool ssl = false,
+		int handle_redirect = 5,
+		std::optional<bind_info_t> const& bind_addr = std::nullopt,
+		aux::resolver_flags resolve_flags = aux::resolver_flags{}
 #if TORRENT_USE_I2P
-		, i2p_connection* i2p_conn = nullptr
+		,
+		i2p_transport* i2p_conn = nullptr
 #endif
-		);
+	);
 
 	void close(bool force = false);
 
@@ -153,7 +161,7 @@ private:
 #endif
 
 #if TORRENT_USE_I2P
-	i2p_connection* m_i2p_conn;
+	i2p_transport* m_i2p_conn;
 #endif
 	aux::resolver_interface& m_resolver;
 

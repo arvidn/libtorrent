@@ -100,14 +100,19 @@ http_connection::http_connection(io_context& ios,
 
 http_connection::~http_connection() = default;
 
-void http_connection::get(std::string const& url, time_duration timeout
-	, aux::proxy_settings const* ps, int handle_redirects, std::string const& user_agent
-	, std::optional<bind_info_t> const& bind_addr
-	, aux::resolver_flags const resolve_flags, std::string const& auth_
+void http_connection::get(std::string const& url,
+	time_duration timeout,
+	aux::proxy_settings const* ps,
+	int handle_redirects,
+	std::string const& user_agent,
+	std::optional<bind_info_t> const& bind_addr,
+	aux::resolver_flags const resolve_flags,
+	std::string const& auth_
 #if TORRENT_USE_I2P
-	, i2p_connection* i2p_conn
+	,
+	i2p_transport* i2p_conn
 #endif
-	)
+)
 {
 	m_user_agent = user_agent;
 	m_resolve_flags = resolve_flags;
@@ -220,15 +225,19 @@ void http_connection::get(std::string const& url, time_duration timeout
 		);
 }
 
-void http_connection::start(std::string const& hostname, int port
-	, time_duration timeout, aux::proxy_settings const* ps, bool ssl
-	, int handle_redirects
-	, std::optional<bind_info_t> const& bind_addr
-	, aux::resolver_flags const resolve_flags
+void http_connection::start(std::string const& hostname,
+	int port,
+	time_duration timeout,
+	aux::proxy_settings const* ps,
+	bool ssl,
+	int handle_redirects,
+	std::optional<bind_info_t> const& bind_addr,
+	aux::resolver_flags const resolve_flags
 #if TORRENT_USE_I2P
-	, i2p_connection* i2p_conn
+	,
+	i2p_transport* i2p_conn
 #endif
-	)
+)
 {
 	m_redirects = handle_redirects;
 	m_max_redirects = handle_redirects;
@@ -520,9 +529,7 @@ void http_connection::connect_i2p_tracker(char const* destination)
 #if TORRENT_USE_SSL
 	TORRENT_ASSERT(m_ssl == false);
 #endif
-	std::get<i2p_stream>(*m_sock).set_destination(destination);
-	std::get<i2p_stream>(*m_sock).set_command(i2p_stream::cmd_connect);
-	std::get<i2p_stream>(*m_sock).set_session_id(m_i2p_conn->session_id());
+	m_i2p_conn->set_destination(*m_sock, destination);
 	ADD_OUTSTANDING_ASYNC("http_connection::on_connect");
 	TORRENT_ASSERT(!m_connecting);
 	m_connecting = true;

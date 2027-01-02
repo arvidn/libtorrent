@@ -46,6 +46,11 @@ invalidContainerLoop:src/piece_picker.cpp
 // iterator into eps; the loop at line 262 iterates the copy, not eps
 invalidContainer:src/session_impl.cpp
 
+// false positive: a back_insert_iterator refers to the vector, not to its
+// elements, and stays valid when the vector grows
+invalidContainer:src/i2cp_socket.cpp
+invalidContainer:src/i2cp_streaming.cpp
+
 // false positive: s is a char const* function parameter; callers never pass null
 ctunullpointer:src/path.cpp
 

@@ -8556,14 +8556,10 @@ namespace {
 			proxy.port = std::uint16_t(settings().get_int(settings_pack::i2p_port));
 			proxy.type = settings_pack::i2p_proxy;
 
-			aux::socket_type ret = instantiate_connection(m_ses.get_context()
-				, proxy, nullptr, nullptr, false, false);
-			auto& str = std::get<i2p_stream>(ret);
-			str.set_local_i2p_endpoint(m_ses.local_i2p_endpoint());
+			aux::socket_type ret =
+				instantiate_connection(m_ses.get_context(), proxy, nullptr, nullptr, false, false);
 			TORRENT_ASSERT(!peerinfo->dest().empty());
-			str.set_destination(peerinfo->dest());
-			str.set_command(i2p_stream::cmd_connect);
-			str.set_session_id(m_ses.i2p_session());
+			m_ses.i2p_conn().set_destination(ret, peerinfo->dest());
 			return ret;
 		}
 		else
