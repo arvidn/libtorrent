@@ -1280,6 +1280,84 @@ void test_stop_tracker_redirect_limit(settings_pack sett, int const followed)
 
 TORRENT_TEST(http_stop_tracker_default_ip_limit) { test_stop_tracker_ip_limit(settings(), 2); }
 
+TORRENT_TEST(http_stop_tracker_fallback_after_timeout)
+{
+	using namespace std::chrono_literals;
+
+	sim_config network_cfg;
+	sim::simulation sim{network_cfg};
+	asio::io_context ios1(sim, make_address_v4("123.0.0.2"));
+	asio::io_context ios2(sim, make_address_v4("123.0.0.4"));
+	asio::io_context ios3(sim, make_address_v4("123.0.0.5"));
+	sim::http_server http1(ios1, 8080);
+	sim::http_server http2(ios2, 8080);
+	sim::http_server http3(ios3, 8080);
+
+	// Addresses are shuffled, so stall whichever IP gets the first stopped announce.
+	sim::http_server const* first = nullptr;
+	int stopped = 0;
+	for (auto* http : {&http1, &http2, &http3})
+	{
+		http->register_handler("/announce",
+			[&, http](std::string, std::string req, std::map<std::string, std::string>& headers) {
+				std::string const body = "d8:intervali1800e5:peers0:e";
+				if (req.find("&event=stopped") != std::string::npos)
+				{
+					++stopped;
+					if (first == nullptr)
+					{
+						first = http;
+						// Keep the socket open without sending the promised body.
+						headers["connection"] = "keep-alive";
+						return sim::send_response(200, "OK", int(body.size()));
+					}
+					TEST_CHECK(http != first);
+				}
+				return sim::send_response(200, "OK", int(body.size())) + body;
+			});
+	}
+
+	lt::session_proxy zombie;
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	auto sett = settings();
+	sett.set_int(settings_pack::stop_tracker_timeout, 2);
+	auto ses = std::make_unique<lt::session>(sett, ios);
+	lt::time_point paused_at{};
+	int replies = 0;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		TEST_CHECK(!alert_cast<tracker_error_alert>(a));
+		if (!alert_cast<tracker_reply_alert>(a))
+			return;
+		++replies;
+		if (replies == 2)
+		{
+			auto const elapsed = a->timestamp() - paused_at;
+			TEST_CHECK(elapsed >= 2s);
+			TEST_CHECK(elapsed < 3s);
+		}
+	});
+
+	lt::add_torrent_params p;
+	p.save_path = ".";
+	p.info_hashes.v1.assign("abababababababababab");
+	p.trackers.push_back("http://multi.tracker.com:8080/announce");
+	p.flags &= ~(torrent_flags::auto_managed | torrent_flags::paused);
+	ses->async_add_torrent(p);
+
+	sim::timer t1(sim, 2s, [&](boost::system::error_code const&) {
+		TEST_EQUAL(replies, 1);
+		paused_at = lt::clock_type::now();
+		ses->pause();
+	});
+	sim::timer t2(sim, 6s, [&](boost::system::error_code const&) {
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+	TEST_EQUAL(stopped, 2);
+	TEST_EQUAL(replies, 2);
+}
+
 TORRENT_TEST(http_stop_tracker_custom_ip_limit)
 {
 	auto sett = settings();
