@@ -46,7 +46,6 @@ static void post_torrent(lt::session& ses, torrent_handle const& th, Fun fun)
 	post(ses.native_handle()->get_context(), [tor, fun] { fun(*tor); });
 }
 
-// the protocol_v2 state of each of the torrent's connections
 static std::vector<bool> connection_protocols(lt::session& ses, torrent_handle const& th)
 {
 	std::promise<std::vector<bool>> result;

@@ -8878,16 +8878,21 @@ namespace {
 
 		// a peer's protocol_v2 flag can be set speculatively before metadata
 		// is valid, since a magnet link's info-hash doesn't establish
-		// whether the torrent has a v2 info hash
-		if (!m_info_hash.has_v2())
+		// whether the torrent has a v2 info hash. Conversely, a btih magnet
+		// may carry a truncated v2 info hash, which we took for a v1 hash.
+		// Every peer known before now was found, and every connection
+		// handshaked, under that single hash, so they are all in the v2 swarm
+		bool const truncated_v2 = m_info_hash.has_v2() && !old_ih.has_v2()
+			&& old_ih.v1 == m_info_hash.get(protocol_version::V2);
+		if (!m_info_hash.has_v2() || truncated_v2)
 		{
 			if (m_peer_list)
 			{
 				for (auto* pp : *m_peer_list)
-					pp->protocol_v2 = false;
+					pp->protocol_v2 = truncated_v2;
 			}
 			for (auto* pc : m_connections)
-				pc->set_protocol_v2(false);
+				pc->set_protocol_v2(truncated_v2);
 		}
 
 		m_size_on_disk = m_torrent_file->layout().size_on_disk();
