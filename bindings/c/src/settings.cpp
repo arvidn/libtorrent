@@ -235,6 +235,8 @@ int settings_key(int const tag)
 		case SET_MIN_WEBSOCKET_ANNOUNCE_INTERVAL: return sp::min_websocket_announce_interval;
 		case SET_WEBTORRENT_CONNECTION_TIMEOUT: return sp::webtorrent_connection_timeout;
 		case SET_MAX_WEBTORRENT_OFFERS: return sp::max_webtorrent_offers;
+		case SET_STOP_TRACKER_MAX_IPS: return sp::stop_tracker_max_ips;
+		case SET_STOP_TRACKER_MAX_REDIRECTS: return sp::stop_tracker_max_redirects;
 		default:
 			// ignore unknown tags
 			return -1;

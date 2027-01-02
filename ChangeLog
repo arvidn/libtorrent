@@ -1,5 +1,6 @@
 2.1.4 not released
 
+	* limit IP address attempts and redirects for HTTP stopped announces, with configurable limits
 	* support v2 and hybrid torrents over webtorrent
 	* don't keep v2 block hashes in memory once a torrent is seeding
 	* don't store file renames that don't change the name

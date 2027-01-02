@@ -390,7 +390,9 @@ namespace {
 		SET(natpmp_lease_duration, 3600, nullptr),
 		SET(min_websocket_announce_interval, 1 * 60, nullptr),
 		SET(webtorrent_connection_timeout, 2 * 60, nullptr),
-		SET(max_webtorrent_offers, 10, nullptr)
+		SET(max_webtorrent_offers, 10, nullptr),
+		SET(stop_tracker_max_ips, 2, nullptr),
+		SET(stop_tracker_max_redirects, 1, nullptr)
 	}});
 	// clang-format on
 

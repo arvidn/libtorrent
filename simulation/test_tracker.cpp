@@ -305,6 +305,13 @@ struct sim_config : sim::default_config
 				result.push_back(make_address_v6("ff::dead:beef"));
 			return duration_cast<chrono::high_resolution_clock::duration>(chrono::milliseconds(100));
 		}
+		if (hostname == "multi.tracker.com")
+		{
+			result.push_back(make_address_v4("123.0.0.2"));
+			result.push_back(make_address_v4("123.0.0.4"));
+			result.push_back(make_address_v4("123.0.0.5"));
+			return chrono::milliseconds(100);
+		}
 		if (hostname == "localhost")
 		{
 			result.push_back(make_address_v4("127.0.0.1"));
@@ -1131,6 +1138,269 @@ TORRENT_TEST(http_tracker_completion_timeout)
 	});
 
 	sim.run();
+}
+
+namespace {
+
+// A tracker with three IPs redirects to a path that stalls on every IP.
+// Count the attempts and ensure each IP gets a full timeout.
+void test_stop_tracker_ip_limit(settings_pack sett, int const attempts, bool const stopped = true)
+{
+	using namespace std::chrono_literals;
+
+	sim_config network_cfg;
+	sim::simulation sim{network_cfg};
+	asio::io_context ios1(sim, make_address_v4("123.0.0.2"));
+	asio::io_context ios2(sim, make_address_v4("123.0.0.4"));
+	asio::io_context ios3(sim, make_address_v4("123.0.0.5"));
+	sim::http_server http1(ios1, 8080);
+	sim::http_server http2(ios2, 8080);
+	sim::http_server http3(ios3, 8080);
+
+	int redirects = 0;
+	for (auto* http : {&http1, &http2, &http3})
+	{
+		http->register_handler(
+			"/announce", [&](std::string, std::string req, std::map<std::string, std::string>&) {
+				if (!stopped || req.find("&event=stopped") != std::string::npos)
+				{
+					++redirects;
+					char const* headers[] = {"Location: /stall\r\n", "", "", ""};
+					return sim::send_response(302, "Found", 0, headers);
+				}
+				std::string const body = "d8:intervali1800e5:peers0:e";
+				return sim::send_response(200, "OK", int(body.size())) + body;
+			});
+		http->register_stall_handler("/stall");
+	}
+
+	lt::session_proxy zombie;
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	sett.set_int(settings_pack::stop_tracker_timeout, stopped ? 2 : 0);
+	sett.set_int(settings_pack::tracker_completion_timeout, 2);
+	auto ses = std::make_unique<lt::session>(sett, ios);
+	lt::time_point started_at = lt::clock_type::now();
+	int timeouts = 0;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		auto const* te = alert_cast<tracker_error_alert>(a);
+		if (!te)
+			return;
+		TEST_EQUAL(te->error, error_code(errors::timed_out));
+		auto const elapsed = te->timestamp() - started_at;
+		TEST_CHECK(elapsed >= attempts * 2s);
+		TEST_CHECK(elapsed < attempts * 2s + 1s);
+		++timeouts;
+	});
+
+	lt::add_torrent_params p;
+	p.save_path = ".";
+	p.info_hashes.v1.assign("abababababababababab");
+	p.trackers.push_back("http://multi.tracker.com:8080/announce");
+	p.flags &= ~(torrent_flags::auto_managed | torrent_flags::paused);
+	ses->async_add_torrent(p);
+
+	sim::timer t1(sim, 2s, [&](boost::system::error_code const&) {
+		if (stopped)
+		{
+			started_at = lt::clock_type::now();
+			ses->pause();
+		}
+	});
+	sim::timer t2(sim, 10s, [&](boost::system::error_code const&) {
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+	TEST_EQUAL(redirects, 1);
+	TEST_EQUAL(
+		http1.accepted_connections() + http2.accepted_connections() + http3.accepted_connections(),
+		attempts + 1 + (stopped ? 1 : 0));
+	TEST_EQUAL(timeouts, 1);
+}
+
+// Cross-host redirects are primed by the initial announce. Ordinary announces
+// can follow both redirects even when stopped announces may not.
+void test_stop_tracker_redirect_limit(settings_pack sett, int const followed)
+{
+	using namespace std::chrono_literals;
+
+	sim_config network_cfg;
+	sim::simulation sim{network_cfg};
+	asio::io_context ios1(sim, make_address_v4("123.0.0.2"));
+	asio::io_context ios2(sim, make_address_v4("123.0.0.4"));
+	sim::http_server http1(ios1, 8080);
+	sim::http_server http2(ios2, 8080);
+	http1.register_redirect("/announce", "http://redirector.com:8080/one");
+	http2.register_redirect("/one", "/two");
+	http2.register_handler(
+		"/two", [](std::string, std::string, std::map<std::string, std::string>&) {
+			std::string const body = "d8:intervali1800e5:peers0:e";
+			return sim::send_response(200, "OK", int(body.size())) + body;
+		});
+
+	lt::session_proxy zombie;
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	auto ses = std::make_unique<lt::session>(sett, ios);
+	int replies = 0;
+	int errors = 0;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		if (alert_cast<tracker_reply_alert>(a))
+			++replies;
+		if (auto const* te = alert_cast<tracker_error_alert>(a))
+		{
+			TEST_EQUAL(te->error, error_code(301, http_category()));
+			++errors;
+		}
+	});
+
+	lt::add_torrent_params p;
+	p.save_path = ".";
+	p.info_hashes.v1.assign("abababababababababab");
+	p.trackers.push_back("http://123.0.0.2:8080/announce");
+	p.flags &= ~(torrent_flags::auto_managed | torrent_flags::paused);
+	ses->async_add_torrent(p);
+
+	sim::timer t1(sim, 2s, [&](boost::system::error_code const&) {
+		TEST_EQUAL(replies, 1);
+		TEST_EQUAL(errors, 0);
+		ses->pause();
+	});
+	sim::timer t2(sim, 4s, [&](boost::system::error_code const&) {
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+	TEST_EQUAL(http1.accepted_connections(), 2);
+	TEST_EQUAL(http2.accepted_connections(), 2 + followed);
+	TEST_EQUAL(errors, followed < 2 ? 1 : 0);
+	TEST_EQUAL(replies, followed < 2 ? 1 : 2);
+}
+
+} // anonymous namespace
+
+TORRENT_TEST(http_stop_tracker_default_ip_limit) { test_stop_tracker_ip_limit(settings(), 2); }
+
+TORRENT_TEST(http_stop_tracker_fallback_after_timeout)
+{
+	using namespace std::chrono_literals;
+
+	sim_config network_cfg;
+	sim::simulation sim{network_cfg};
+	asio::io_context ios1(sim, make_address_v4("123.0.0.2"));
+	asio::io_context ios2(sim, make_address_v4("123.0.0.4"));
+	asio::io_context ios3(sim, make_address_v4("123.0.0.5"));
+	sim::http_server http1(ios1, 8080);
+	sim::http_server http2(ios2, 8080);
+	sim::http_server http3(ios3, 8080);
+
+	// Addresses are shuffled, so stall whichever IP gets the first stopped announce.
+	sim::http_server const* first = nullptr;
+	int stopped = 0;
+	for (auto* http : {&http1, &http2, &http3})
+	{
+		http->register_handler("/announce",
+			[&, http](std::string, std::string req, std::map<std::string, std::string>& headers) {
+				std::string const body = "d8:intervali1800e5:peers0:e";
+				if (req.find("&event=stopped") != std::string::npos)
+				{
+					++stopped;
+					if (first == nullptr)
+					{
+						first = http;
+						// Keep the socket open without sending the promised body.
+						headers["connection"] = "keep-alive";
+						return sim::send_response(200, "OK", int(body.size()));
+					}
+					TEST_CHECK(http != first);
+				}
+				return sim::send_response(200, "OK", int(body.size())) + body;
+			});
+	}
+
+	lt::session_proxy zombie;
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	auto sett = settings();
+	sett.set_int(settings_pack::stop_tracker_timeout, 2);
+	auto ses = std::make_unique<lt::session>(sett, ios);
+	lt::time_point paused_at{};
+	int replies = 0;
+	print_alerts(*ses, [&](lt::session&, lt::alert const* a) {
+		TEST_CHECK(!alert_cast<tracker_error_alert>(a));
+		if (!alert_cast<tracker_reply_alert>(a))
+			return;
+		++replies;
+		if (replies == 2)
+		{
+			auto const elapsed = a->timestamp() - paused_at;
+			TEST_CHECK(elapsed >= 2s);
+			TEST_CHECK(elapsed < 3s);
+		}
+	});
+
+	lt::add_torrent_params p;
+	p.save_path = ".";
+	p.info_hashes.v1.assign("abababababababababab");
+	p.trackers.push_back("http://multi.tracker.com:8080/announce");
+	p.flags &= ~(torrent_flags::auto_managed | torrent_flags::paused);
+	ses->async_add_torrent(p);
+
+	sim::timer t1(sim, 2s, [&](boost::system::error_code const&) {
+		TEST_EQUAL(replies, 1);
+		paused_at = lt::clock_type::now();
+		ses->pause();
+	});
+	sim::timer t2(sim, 6s, [&](boost::system::error_code const&) {
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+	TEST_EQUAL(stopped, 2);
+	TEST_EQUAL(replies, 2);
+}
+
+TORRENT_TEST(http_stop_tracker_custom_ip_limit)
+{
+	auto sett = settings();
+	sett.set_int(settings_pack::stop_tracker_max_ips, 1);
+	test_stop_tracker_ip_limit(sett, 1);
+}
+
+TORRENT_TEST(http_stop_tracker_unlimited_ips)
+{
+	auto sett = settings();
+	sett.set_int(settings_pack::stop_tracker_max_ips, 0);
+	test_stop_tracker_ip_limit(sett, 3);
+	sett.set_int(settings_pack::stop_tracker_max_ips, -1);
+	test_stop_tracker_ip_limit(sett, 3);
+}
+
+TORRENT_TEST(http_tracker_regular_announce_unlimited_ips)
+{
+	auto sett = settings();
+	sett.set_int(settings_pack::stop_tracker_max_ips, 1);
+	sett.set_int(settings_pack::stop_tracker_max_redirects, 0);
+	test_stop_tracker_ip_limit(sett, 3, false);
+}
+
+TORRENT_TEST(http_stop_tracker_default_redirect_limit)
+{
+	test_stop_tracker_redirect_limit(settings(), 1);
+}
+
+TORRENT_TEST(http_stop_tracker_custom_redirect_limit)
+{
+	auto sett = settings();
+	sett.set_int(settings_pack::stop_tracker_max_redirects, 2);
+	test_stop_tracker_redirect_limit(sett, 2);
+}
+
+TORRENT_TEST(http_stop_tracker_disabled_redirects)
+{
+	auto sett = settings();
+	sett.set_int(settings_pack::stop_tracker_max_redirects, 0);
+	test_stop_tracker_redirect_limit(sett, 0);
+	sett.set_int(settings_pack::stop_tracker_max_redirects, -1);
+	test_stop_tracker_redirect_limit(sett, 0);
 }
 
 TORRENT_TEST(test_warning)

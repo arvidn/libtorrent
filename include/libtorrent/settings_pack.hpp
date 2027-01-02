@@ -2228,6 +2228,17 @@ namespace aux {
 			// to 0 to disable WebTorrent offers.
 			max_webtorrent_offers,
 
+			// Maximum number of IP addresses to try per URL when sending an
+			// ``event=stopped`` announce to an HTTP(S) tracker outside I2P.
+			// A value of zero or less means there is no limit. Each address
+			// has its own stop_tracker_timeout_.
+			stop_tracker_max_ips,
+
+			// Maximum number of HTTP(S) redirects to follow when sending an
+			// ``event=stopped`` announce, except to I2P trackers. Zero and
+			// negative values disable redirects for these announces.
+			stop_tracker_max_redirects,
+
 			max_int_setting_internal
 		};
 

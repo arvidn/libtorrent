@@ -227,6 +227,14 @@ namespace libtorrent::aux {
 			? settings.get_int(settings_pack::stop_tracker_timeout)
 			: settings.get_int(settings_pack::tracker_completion_timeout);
 
+		int redirects = 5;
+		if (tracker_req().event == event_t::stopped && !i2p)
+		{
+			m_tracker_connection->set_max_endpoints(
+				settings.get_int(settings_pack::stop_tracker_max_ips));
+			redirects = std::max(0, settings.get_int(settings_pack::stop_tracker_max_redirects));
+		}
+
 		// in anonymous mode we omit the user agent to mitigate fingerprinting of
 		// the client. Private torrents is an exception because some private
 		// trackers may require the user agent
@@ -249,21 +257,27 @@ namespace libtorrent::aux {
 		// are that we're shutting down, and this should be a best-effort
 		// attempt. It's not worth stalling shutdown.
 		aux::proxy_settings ps(settings);
-		m_tracker_connection->get(url, seconds(timeout)
-			, ps.proxy_tracker_connections ? &ps : nullptr
-			, 5, user_agent, bi
-			, (tracker_req().event == event_t::stopped
-				? aux::resolver_interface::cache_only : aux::resolver_flags{})
+		m_tracker_connection->get(url,
+			seconds(timeout),
+			ps.proxy_tracker_connections ? &ps : nullptr,
+			redirects,
+			user_agent,
+			bi,
+			(tracker_req().event == event_t::stopped ? aux::resolver_interface::cache_only
+													 : aux::resolver_flags{})
 				| aux::resolver_interface::abort_on_shutdown
 #if TORRENT_ABI_VERSION == 1
-			, tracker_req().auth
+			,
+			tracker_req().auth
 #else
-			, ""
+			,
+			""
 #endif
 #if TORRENT_USE_I2P
-			, tracker_req().i2pconn
+			,
+			tracker_req().i2pconn
 #endif
-			);
+		);
 
 		// the url + 100 estimated header size
 		sent_bytes(int(url.size()) + 100);

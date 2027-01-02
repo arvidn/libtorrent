@@ -589,6 +589,9 @@ void http_connection::on_resolve(error_code const& e
 		}
 	}
 
+	if (m_max_endpoints > 0 && int(m_endpoints.size()) > m_max_endpoints)
+		m_endpoints.resize(std::size_t(m_max_endpoints));
+
 	connect();
 }
 
