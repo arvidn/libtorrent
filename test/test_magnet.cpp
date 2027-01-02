@@ -572,6 +572,19 @@ TORRENT_TEST(invalid_web_seed_escaping)
 	TEST_CHECK(ec);
 }
 
+TORRENT_TEST(invalid_display_name_escaping)
+{
+	// an invalid escape in dn must not silently truncate the name
+	// to the prefix before the escape
+	add_torrent_params p = parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+		"&dn=hello%zzworld");
+	TEST_CHECK(p.name.empty());
+
+	p = parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+		"&dn=hello%20world");
+	TEST_EQUAL(p.name, "hello world");
+}
+
 TORRENT_TEST(invalid_trackers)
 {
 	error_code ec;

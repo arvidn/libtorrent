@@ -309,7 +309,8 @@ namespace libtorrent {
 			if (aux::string_equal_no_case(name, "dn"_sv)) // display name
 			{
 				error_code e;
-				display_name = unescape_string(value, e);
+				std::string const decoded = unescape_string(value, e);
+				if (!e) display_name = decoded;
 			}
 			else if (aux::string_equal_no_case(name, "tr"_sv)) // tracker
 			{
