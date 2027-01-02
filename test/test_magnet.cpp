@@ -239,6 +239,19 @@ TORRENT_TEST(parse_missing_hash)
 	TEST_EQUAL(ec, error_code(errors::missing_info_hash_in_uri));
 }
 
+TORRENT_TEST(parse_dht_node_max_port)
+{
+	error_code ec;
+	add_torrent_params p =
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+						 "&dht=127.0.0.1:65535&dht=127.0.0.1:65536",
+			ec);
+	TEST_CHECK(!ec);
+	TEST_EQUAL(p.dht_nodes.size(), 1);
+	TEST_EQUAL(p.dht_nodes[0].first, "127.0.0.1");
+	TEST_EQUAL(p.dht_nodes[0].second, 65535);
+}
+
 TORRENT_TEST(parse_base32_hash)
 {
 	// parse_magnet_uri
