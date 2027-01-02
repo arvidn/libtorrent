@@ -157,6 +157,26 @@ TORRENT_TEST(is_local_host)
 	TEST_CHECK(!is_local_host(make_address("::ffff:14.14.251.63")));
 }
 
+TORRENT_TEST(is_global_v4_mapped)
+{
+	// a mapped address is as global as the IPv4 address it embeds
+	TEST_CHECK(is_global(make_address("::ffff:14.14.251.63")));
+	TEST_CHECK(!is_global(make_address("::ffff:192.168.0.1")));
+	TEST_CHECK(!is_global(make_address("::ffff:127.0.0.1")));
+	TEST_CHECK(!is_global(make_address("::ffff:0.0.0.0")));
+}
+
+TORRENT_TEST(is_link_local)
+{
+	TEST_CHECK(is_link_local(make_address("169.254.1.1")));
+	TEST_CHECK(is_link_local(make_address("fe80::1")));
+	TEST_CHECK(is_link_local(make_address("::ffff:169.254.1.1")));
+
+	TEST_CHECK(!is_link_local(make_address("192.168.0.1")));
+	TEST_CHECK(!is_link_local(make_address("2001:db8::1")));
+	TEST_CHECK(!is_link_local(make_address("::ffff:14.14.251.63")));
+}
+
 TORRENT_TEST(match_addr_mask)
 {
 	TEST_CHECK(match_addr_mask(

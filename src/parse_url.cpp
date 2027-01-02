@@ -26,7 +26,6 @@ namespace libtorrent::aux {
 		int port = -1;
 
 		string_view::iterator at;
-		string_view::iterator colon;
 		string_view::iterator port_pos;
 		bool ipv6_literal = false;
 
@@ -58,18 +57,18 @@ namespace libtorrent::aux {
 		++end;
 		start = end;
 
-		at = std::find(start, url.end(), '@');
-		colon = std::find(start, url.end(), ':');
 		end = std::min({
 			std::find(start, url.end(), '/')
 			, std::find(start, url.end(), '?')
 			, std::find(start, url.end(), '#')
 			});
+		// the userinfo, if any, ends at the '@' in the authority. The
+		// ':' separating user and password is optional (RFC 3986), so
+		// "http://user@host/" has auth "user" just like the
+		// "http://user:pass@host/" form
+		at = std::find(start, end, '@');
 
-		if (at != url.end()
-			&& colon != url.end()
-			&& colon < at
-			&& at < end)
+		if (at != end)
 		{
 			auth.assign(start, at);
 			start = at;
@@ -87,7 +86,12 @@ namespace libtorrent::aux {
 			}
 			// strip the brackets
 			hostname.assign(start + 1, port_pos);
-			port_pos = std::find(port_pos, url.end(), ':');
+			++port_pos;
+			if (port_pos < end && *port_pos != ':')
+			{
+				ec = errors::invalid_hostname;
+				goto exit;
+			}
 			ipv6_literal = true;
 		}
 		else
@@ -126,7 +130,7 @@ namespace libtorrent::aux {
 			}
 			auto const port_num = parse_decimal(
 				url.substr(std::size_t(port_pos - url.begin()), std::size_t(end - port_pos)));
-			if (!port_num)
+			if (!port_num || *port_num < 1 || *port_num > 65535)
 			{
 				ec = errors::invalid_port;
 				goto exit;

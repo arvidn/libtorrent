@@ -37,8 +37,9 @@ address normalize_address(address const& a)
 		return !ec;
 	}
 
-	bool is_global(address const& a)
+	bool is_global(address const& addr)
 	{
+		address const a = normalize_address(addr);
 		if (a.is_v6())
 		{
 			// https://www.iana.org/assignments/ipv6-address-space/ipv6-address-space.xhtml
@@ -62,8 +63,9 @@ address normalize_address(address const& a)
 		return a.is_loopback() || a.is_unspecified();
 	}
 
-	bool is_link_local(address const& a)
+	bool is_link_local(address const& addr)
 	{
+		address const a = normalize_address(addr);
 		if (a.is_v6())
 		{
 			address_v6 const a6 = a.to_v6();
