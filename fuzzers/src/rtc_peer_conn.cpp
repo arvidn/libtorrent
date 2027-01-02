@@ -173,7 +173,7 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
 
 	// Stream handler called on the session thread once the data channel opens.
 	// Captures result (not fuzzer_sig) -- no circular reference.
-	auto stream_handler = [&result](aux::rtc_stream_init init) {
+	auto stream_handler = [&result](aux::rtc_stream_init init, sha1_hash const&) {
 		std::lock_guard<std::mutex> lock(result.mtx);
 		result.data_channel = std::move(init.data_channel);
 		result.completed = true;
@@ -189,8 +189,10 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
 		// Ask the session torrent to generate one WebRTC offer.
 		// generate_rtc_offers creates m_rtc_signaling lazily if needed.
 		// Call via the public request_callback base since the override is private.
-		g_rtc_cb->generate_rtc_offers(
-			1, [fuzzer_sig, &result](error_code const& ec, std::vector<aux::rtc_offer> offers) {
+		// the same info hash as in the handshake sent below
+		g_rtc_cb->generate_rtc_offers(1,
+			g_info_hash.get_best(),
+			[fuzzer_sig, &result](error_code const& ec, std::vector<aux::rtc_offer> offers) {
 				if (ec || offers.empty())
 				{
 					std::lock_guard<std::mutex> lock(result.mtx);
@@ -213,7 +215,7 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
 				// The fuzzer's signaling processes the session's offer and will
 				// generate an answer; once both sides open a data channel the
 				// stream_handler above is called.
-				fuzzer_sig->process_offer(offer);
+				fuzzer_sig->process_offer(offer, g_info_hash.get_best());
 			});
 	});
 

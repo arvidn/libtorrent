@@ -388,6 +388,29 @@ TORRENT_TEST(int_leading_zero)
 		TEST_CHECK(!e.has_soft_error(error_string));
 		std::printf("%s\n", print_entry(e).c_str());
 	}
+	{
+		char b[] = "i-01e";
+		error_code ec;
+		bdecode_node e = bdecode(b, ec);
+		char error_string[200];
+		TEST_CHECK(e.has_soft_error(error_string));
+		TEST_EQUAL(std::string(error_string), std::string("leading zero in integer"));
+	}
+	{
+		char b[] = "i-0e";
+		error_code ec;
+		bdecode_node e = bdecode(b, ec);
+		char error_string[200];
+		TEST_CHECK(e.has_soft_error(error_string));
+		TEST_EQUAL(std::string(error_string), std::string("negative zero in integer"));
+	}
+	{
+		char b[] = "i-1e";
+		error_code ec;
+		bdecode_node e = bdecode(b, ec);
+		char error_string[200];
+		TEST_CHECK(!e.has_soft_error(error_string));
+	}
 }
 
 // bdecode_error

@@ -126,7 +126,9 @@ namespace {
 			piece_block pb(p, 0);
 			for (auto const& i : downloaders)
 			{
-				if (i != nullptr)
+				// a v2 piece can fail again while it's being re-downloaded,
+				// blocks that are only requested have no data from this peer
+				if (i != nullptr && m_torrent.picker().is_downloaded(pb))
 				{
 					// for very sad and involved reasons, this read need to force a copy out of the cache
 					// since the piece has failed, this block is very likely to be replaced with a newly
@@ -351,9 +353,6 @@ namespace libtorrent {
 	std::shared_ptr<torrent_plugin> create_smart_ban_plugin(torrent_handle const& th, client_data_t)
 	{
 		aux::torrent* t = th.native_handle().get();
-		// v2 torrents identify bad peers via merkle block hashes — see
-		// torrent::piece_failed and hash_picker::verify_block_hashes
-		if (t->torrent_file().info_hashes().has_v2()) return nullptr;
 		return std::make_shared<smart_ban_plugin>(*t);
 	}
 }

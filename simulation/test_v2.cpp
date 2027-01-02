@@ -21,6 +21,9 @@ see LICENSE file.
 
 #include "libtorrent/add_torrent_params.hpp"
 #include "libtorrent/alert_types.hpp"
+#include "libtorrent/aux_/torrent.hpp"
+#include "libtorrent/aux_/peer_connection.hpp"
+#include "libtorrent/aux_/torrent_peer.hpp"
 
 namespace {
 
@@ -116,7 +119,99 @@ lt::info_hash_t setup_conflict(lt::session& seed, lt::session& downloader)
 	return ih;
 }
 
+// a btih magnet may carry a truncated v2 info hash, which parse_magnet_uri()
+// stores as the v1 hash. A partial v2 file can't be verified without its piece
+// layer, and only v2 connections send hash requests. Reconnecting from a peer
+// list entry made before the metadata would send an all-zero info hash for a
+// v2-only torrent. The pause waits for the piece layer, a hash request lost
+// with a closed connection isn't reissued within min_request_interval
+void test_truncated_v2_magnet(lt::create_flags_t const flags, bool const reconnect)
+{
+	int const num_pieces = 8;
+	bool finished = false;
+	bool checked_protocol = false;
+	bool paused = false;
+	int outgoing_connects = 0;
+	run_test(
+		[&](lt::session& ses0, lt::session& ses1) {
+			lt::settings_pack pack;
+			pack.set_int(lt::settings_pack::min_reconnect_time, 1);
+			ses0.apply_settings(pack);
+
+			lt::add_torrent_params atp = ::create_test_torrent(num_pieces, flags, 2);
+			atp.flags &= ~lt::torrent_flags::auto_managed;
+			atp.flags &= ~lt::torrent_flags::paused;
+			ses1.async_add_torrent(atp);
+
+			atp.info_hashes = lt::info_hash_t(atp.ti->info_hashes().get(lt::protocol_version::V2));
+			atp.piece_priorities.assign(std::size_t(atp.ti->num_pieces()), lt::dont_download);
+			for (int i = 0; i < num_pieces / 2; ++i)
+				atp.piece_priorities[std::size_t(i)] = lt::default_priority;
+			atp.ti.reset();
+			ses0.async_add_torrent(atp);
+		},
+		[&](lt::session&, lt::alert const* a) {
+			if (auto const* mr = lt::alert_cast<lt::metadata_received_alert>(a))
+			{
+				// the simulation runs libtorrent's network thread on this one
+				// too, so native_handle() is safe here
+				auto const t = mr->handle.native_handle();
+				TEST_CHECK(t->info_hash().has_v2());
+				TEST_EQUAL(t->num_peers(), 1);
+				for (lt::aux::peer_connection const* pc : *t)
+				{
+					TEST_CHECK(pc->protocol_v2());
+					TEST_CHECK(pc->peer_info_struct());
+					if (pc->peer_info_struct())
+						TEST_CHECK(pc->peer_info_struct()->protocol_v2);
+					checked_protocol = true;
+				}
+			}
+			else if (auto const* pf = lt::alert_cast<lt::piece_finished_alert>(a))
+			{
+				if (reconnect && !paused)
+				{
+					paused = true;
+					// the new connection must have something left to download
+					TEST_CHECK(!pf->handle.native_handle()->is_finished());
+					pf->handle.pause();
+				}
+			}
+			else if (auto const* tp = lt::alert_cast<lt::torrent_paused_alert>(a))
+			{
+				tp->handle.resume();
+			}
+			else if (auto const* pc = lt::alert_cast<lt::peer_connect_alert>(a))
+			{
+				if (pc->direction == lt::peer_connect_alert::direction_t::out)
+					++outgoing_connects;
+			}
+			else if (lt::alert_cast<lt::torrent_finished_alert>(a))
+			{
+				finished = true;
+			}
+		});
+
+	TEST_CHECK(checked_protocol);
+	TEST_CHECK(finished);
+	TEST_EQUAL(outgoing_connects, reconnect ? 2 : 1);
+}
+
 } // anonymous namespace
+
+TORRENT_TEST(truncated_v2_magnet_hybrid) { test_truncated_v2_magnet({}, false); }
+
+TORRENT_TEST(truncated_v2_magnet_v2_only)
+{
+	test_truncated_v2_magnet(lt::create_torrent::v2_only, false);
+}
+
+TORRENT_TEST(truncated_v2_magnet_hybrid_reconnect) { test_truncated_v2_magnet({}, true); }
+
+TORRENT_TEST(truncated_v2_magnet_v2_only_reconnect)
+{
+	test_truncated_v2_magnet(lt::create_torrent::v2_only, true);
+}
 
 // This adds the same hybrid torrent twice, once via the v1 info-hash and once
 // via the v2 info-hash. Once the conflict is detected, both torrents should

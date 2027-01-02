@@ -401,7 +401,11 @@ void timeout_handler::set_timeout(int completion_timeout, int read_timeout)
 					, "", seconds32(0)));
 				return;
 			}
-			cb->generate_rtc_offers(req.num_want,
+			// read before req is moved into the handler
+			int const num_want = req.num_want;
+			sha1_hash const info_hash = req.info_hash;
+			cb->generate_rtc_offers(num_want,
+				info_hash,
 				[this, &ios, request = std::move(req), c](
 					error_code const& ec, std::vector<aux::rtc_offer> offers) mutable {
 					auto const fail = [&](error_code const& err) {

@@ -48,6 +48,9 @@ using aux::rtc_answer;
 
 namespace {
 
+// rtc_signaling only carries it through to the stream handler
+sha1_hash const offer_info_hash("abcdefghijklmnopqrst");
+
 void test_parse_endpoint() {
 	error_code ec;
 	rtc_stream::endpoint_type endpoint;
@@ -144,12 +147,12 @@ void test_offers()
 		success = true;
 	};
 
-	auto handler = [&](rtc_stream_init) {};
+	auto handler = [&](rtc_stream_init, sha1_hash const&) {};
 
 	sig = std::make_shared<rtc_signaling>(io_context, tor, handler);
 
 	std::cout << "Generating " << requested_offers_count << " offers" << std::endl;
-	sig->generate_offers(requested_offers_count, offers_handler);
+	sig->generate_offers(requested_offers_count, offer_info_hash, offers_handler);
 
 	run_test();
 
@@ -193,8 +196,9 @@ std::vector<std::string> offer_candidates(
 		success = true;
 	};
 
-	auto const sig = std::make_shared<rtc_signaling>(io_context, tor, [](rtc_stream_init) {});
-	sig->generate_offers(1, offers_handler);
+	auto const sig =
+		std::make_shared<rtc_signaling>(io_context, tor, [](rtc_stream_init, sha1_hash const&) {});
+	sig->generate_offers(1, offer_info_hash, offers_handler);
 	run_test();
 	sig->close();
 	drain();
@@ -273,27 +277,31 @@ void test_no_listen_socket()
 		false,
 		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
-	auto const sig1 = std::make_shared<rtc_signaling>(io_context, tor1, [](rtc_stream_init) {});
-	auto const sig2 = std::make_shared<rtc_signaling>(io_context, tor2, [](rtc_stream_init) {});
+	auto const sig1 =
+		std::make_shared<rtc_signaling>(io_context, tor1, [](rtc_stream_init, sha1_hash const&) {});
+	auto const sig2 =
+		std::make_shared<rtc_signaling>(io_context, tor2, [](rtc_stream_init, sha1_hash const&) {});
 
 	error_code offers_ec;
-	sig2->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> offers) {
-		offers_ec = ec;
-		TEST_CHECK(offers.empty());
-	});
+	sig2->generate_offers(
+		1, offer_info_hash, [&](error_code const& ec, std::vector<rtc_offer> offers) {
+			offers_ec = ec;
+			TEST_CHECK(offers.empty());
+		});
 	TEST_EQUAL(offers_ec,
 		boost::system::errc::make_error_code(boost::system::errc::address_not_available));
 
 	bool answered = false;
-	sig1->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> offers) {
-		TEST_CHECK(!ec);
-		success = true;
-		if (offers.empty())
-			return;
-		rtc_offer offer = offers[0];
-		offer.answer_callback = [&](peer_id const&, rtc_answer const&) { answered = true; };
-		sig2->process_offer(offer);
-	});
+	sig1->generate_offers(
+		1, offer_info_hash, [&](error_code const& ec, std::vector<rtc_offer> offers) {
+			TEST_CHECK(!ec);
+			success = true;
+			if (offers.empty())
+				return;
+			rtc_offer offer = offers[0];
+			offer.answer_callback = [&](peer_id const&, rtc_answer const&) { answered = true; };
+			sig2->process_offer(offer, offer_info_hash);
+		});
 	run_test();
 
 	// answers are generated asynchronously
@@ -356,10 +364,11 @@ void test_connectivity(std::optional<address> const& listen_addr = std::nullopt)
 		offer.answer_callback = answer_callback;
 
 		std::cout << "Signaling 2: Processing the offer" << std::endl;
-		sig2->process_offer(offer);
+		sig2->process_offer(offer, offer_info_hash);
 	};
 
-	auto handler1 = [&](rtc_stream_init init) {
+	auto handler1 = [&](rtc_stream_init init, sha1_hash const& ih) {
+		TEST_CHECK(ih == offer_info_hash);
 		TEST_CHECK(init.peer_connection);
 		TEST_CHECK(init.data_channel);
 		init1 = std::move(init);
@@ -374,7 +383,8 @@ void test_connectivity(std::optional<address> const& listen_addr = std::nullopt)
 		}
 	};
 
-	auto handler2 = [&](rtc_stream_init init) {
+	auto handler2 = [&](rtc_stream_init init, sha1_hash const& ih) {
+		TEST_CHECK(ih == offer_info_hash);
 		TEST_CHECK(init.peer_connection);
 		TEST_CHECK(init.data_channel);
 		init2 = std::move(init);
@@ -393,7 +403,7 @@ void test_connectivity(std::optional<address> const& listen_addr = std::nullopt)
 	sig2 = std::make_shared<rtc_signaling>(io_context, tor2, handler2);
 
 	std::cout << "Signaling 1: Generating 1 offer" << std::endl;
-	sig1->generate_offers(1, offers_handler);
+	sig1->generate_offers(1, offer_info_hash, offers_handler);
 
 	run_test();
 
@@ -453,7 +463,7 @@ void test_stream()
 		offer.answer_callback = answer_callback;
 
 		std::cout << "Signaling 2: Processing the offer" << std::endl;
-		sig2->process_offer(offer);
+		sig2->process_offer(offer, offer_info_hash);
 	};
 
 	auto read_handler = [&](error_code const& ec, std::size_t size) {
@@ -491,7 +501,8 @@ void test_stream()
 		}
 	};
 
-	auto handler1 = [&](rtc_stream_init init) {
+	auto handler1 = [&](rtc_stream_init init, sha1_hash const& ih) {
+		TEST_CHECK(ih == offer_info_hash);
 		TEST_CHECK(init.peer_connection);
 		TEST_CHECK(init.data_channel);
 
@@ -502,7 +513,8 @@ void test_stream()
 		stream1->async_read_some(read_buffer, read_handler);
 	};
 
-	auto handler2 = [&](rtc_stream_init init) {
+	auto handler2 = [&](rtc_stream_init init, sha1_hash const& ih) {
+		TEST_CHECK(ih == offer_info_hash);
 		TEST_CHECK(init.peer_connection);
 		TEST_CHECK(init.data_channel);
 
@@ -517,7 +529,7 @@ void test_stream()
 	sig2 = std::make_shared<rtc_signaling>(io_context, tor2, handler2);
 
 	std::cout << "Signaling 1: Generating 1 offer" << std::endl;
-	sig1->generate_offers(1, offers_handler);
+	sig1->generate_offers(1, offer_info_hash, offers_handler);
 
 	run_test();
 
@@ -580,7 +592,7 @@ void test_write_exact_chunk_boundary()
 		if (offers.empty()) return;
 		rtc_offer offer = offers[0];
 		offer.answer_callback = answer_callback;
-		sig2->process_offer(offer);
+		sig2->process_offer(offer, offer_info_hash);
 	};
 
 	auto write_handler = [&](error_code const& ec, std::size_t size) {
@@ -591,13 +603,15 @@ void test_write_exact_chunk_boundary()
 		success = true;
 	};
 
-	auto handler1 = [&](rtc_stream_init init) {
+	auto handler1 = [&](rtc_stream_init init, sha1_hash const& ih) {
+		TEST_CHECK(ih == offer_info_hash);
 		TEST_CHECK(init.peer_connection);
 		TEST_CHECK(init.data_channel);
 		stream1 = std::make_shared<rtc_stream>(io_context, init);
 	};
 
-	auto handler2 = [&](rtc_stream_init init) {
+	auto handler2 = [&](rtc_stream_init init, sha1_hash const& ih) {
+		TEST_CHECK(ih == offer_info_hash);
 		TEST_CHECK(init.peer_connection);
 		TEST_CHECK(init.data_channel);
 
@@ -605,7 +619,8 @@ void test_write_exact_chunk_boundary()
 		// boundary condition that used to make write_data() spin forever
 		std::size_t const max_message_size = init.data_channel->maxMessageSize();
 		TEST_CHECK(max_message_size > 0);
-		if (max_message_size == 0) return;
+		if (max_message_size == 0)
+			return;
 		message.assign(3 * max_message_size, char(0x42));
 
 		std::cout << "Signaling 2: Endpoint is connected, writing " << message.size()
@@ -619,7 +634,7 @@ void test_write_exact_chunk_boundary()
 	sig2 = std::make_shared<rtc_signaling>(io_context, tor2, handler2);
 
 	std::cout << "Signaling 1: Generating 1 offer" << std::endl;
-	sig1->generate_offers(1, offers_handler);
+	sig1->generate_offers(1, offer_info_hash, offers_handler);
 
 	run_test();
 
