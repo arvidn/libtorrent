@@ -453,7 +453,7 @@ void tracker_list::reset()
 	for (auto& t : m_trackers) t.reset();
 }
 
-void tracker_list::stop_announcing(time_point32 const now)
+void tracker_list::stop_announcing(time_point32 const now, bool const send_stop)
 {
 	INVARIANT_CHECK;
 
@@ -463,6 +463,7 @@ void tracker_list::stop_announcing(time_point32 const now)
 		{
 			for (auto& a : aep.info_hashes)
 			{
+				a.stop_pending = send_stop && a.updating;
 				a.next_announce = now;
 				a.min_announce = now;
 			}

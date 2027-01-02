@@ -123,7 +123,7 @@ struct TORRENT_EXTRA_EXPORT tracker_list
 
 	void reset();
 
-	void stop_announcing(time_point32 now);
+	void stop_announcing(time_point32 now, bool send_stop);
 
 	bool any_verified() const;
 

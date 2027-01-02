@@ -90,10 +90,15 @@ namespace aux {
 		// internal
 		bool triggered_manually : 1;
 
-		// reset announce counters and clears the started sent flag.
-		// The announce_endpoint will look like we've never talked to
-		// the tracker.
+		// the torrent stopped announcing while this request was in flight
+		bool stop_pending:1 = false;
+
+		// start announcing again, cancelling any stop not yet sent
 		void reset();
+
+		// after a reply or error, returns whether the deferred stop should be
+		// sent now
+		bool take_pending_stop();
 
 		// updates the failure counter and time-outs for re-trying.
 		// This is called when the tracker announce fails.

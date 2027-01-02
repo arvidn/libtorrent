@@ -3671,7 +3671,8 @@ bool is_i2p_torrent(add_torrent_params const& p)
 	{
 		TORRENT_ASSERT(is_single_thread());
 
-		if (m_flags & torrent_internal_flags::torrent_aborted) return;
+		if (m_flags & torrent_internal_flags::torrent_aborted)
+			return;
 		if (e != event_t::stopped
 			&& (!(m_flags & torrent_internal_flags::announce_to_trackers)
 				|| (m_flags & torrent_flags::paused)))
@@ -3713,6 +3714,40 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		// the forced announce isn't silently dropped, and instead happens
 		// as soon as the tracker becomes eligible.
 		update_tracker_timer(now);
+	}
+
+	void torrent::send_deferred_stop(aux::announce_entry const& ae,
+		aux::announce_endpoint& aep,
+		protocol_version const v,
+		time_point32 const now)
+	{
+		TORRENT_ASSERT(is_single_thread());
+
+		if (m_flags & torrent_internal_flags::torrent_aborted)
+			return;
+		auto& a = aep.info_hashes[v];
+		TORRENT_ASSERT(!a.updating);
+		if (!aep.enabled)
+			return;
+		if (ae.fail_limit != 0 && a.fails >= ae.fail_limit)
+			return;
+
+#if TORRENT_USE_I2P
+		bool const i2p = ae.i2p;
+#else
+		bool const i2p = false;
+#endif
+		// the listen socket may have closed while the request was in flight.
+		// i2p announces don't use one
+		if (!aep.socket && !i2p)
+			return;
+
+		tracker_request req = build_tracker_request(event_t::stopped);
+		if (i2p)
+			req.kind |= tracker_request::i2p;
+		req.url = ae.url;
+		req.trackerid = ae.trackerid.empty() ? m_trackerid : ae.trackerid;
+		send_tracker_request(req, aep, a, v, event_t::stopped, false, now);
 	}
 
 	void torrent::scrape_tracker(int idx, bool const user_triggered)
@@ -3912,6 +3947,7 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		aux::announce_entry* ae = m_trackers.find_tracker(r.url);
 
 		tcp::endpoint local_endpoint;
+		aux::announce_endpoint* deferred_stop = nullptr;
 		if (ae)
 		{
 			auto* aep = ae->find_endpoint(r.outgoing_socket);
@@ -3924,7 +3960,11 @@ bool is_i2p_torrent(add_torrent_params const& p)
 					{.complete = resp.complete,
 						.incomplete = resp.incomplete,
 						.downloaded = resp.downloaded});
-				if (!a.start_sent && r.event == event_t::started)
+				// a reply while a stop is pending means the tracker has us, even
+				// if reset() cleared start_sent while it was in flight
+				if (r.event == event_t::stopped)
+					a.start_sent = false;
+				else if (r.event == event_t::started || a.stop_pending)
 					a.start_sent = true;
 				if (!a.complete_sent && r.event == event_t::completed)
 				{
@@ -3937,8 +3977,14 @@ bool is_i2p_torrent(add_torrent_params const& p)
 				ae->verified = true;
 				a.next_announce = now + resp.interval;
 				a.min_announce = now + resp.min_interval;
+				// we started announcing again while the stop was in flight. The
+				// tracker has dropped us, so don't wait a full interval
+				if (r.event == event_t::stopped && (m_flags & torrent_internal_flags::announcing))
+					a.next_announce = a.min_announce = now;
 				a.updating = false;
 				a.fails = 0;
+				if (a.take_pending_stop())
+					deferred_stop = aep;
 				a.last_error.clear();
 				a.message = !resp.warning_message.empty() ? resp.warning_message : std::string();
 				m_trackers.record_working(ae);
@@ -4136,6 +4182,10 @@ bool is_i2p_torrent(add_torrent_params const& p)
 		do_connect_boost();
 
 		state_updated();
+
+		// Post the reply alert before announcing the stop.
+		if (deferred_stop)
+			send_deferred_stop(*ae, *deferred_stop, v, now);
 	}
 
 	void torrent::update_auto_sequential()
@@ -11021,7 +11071,8 @@ namespace {
 
 		m_flags &= ~torrent_internal_flags::announcing;
 
-		m_trackers.stop_announcing(aux::time_now32());
+		m_trackers.stop_announcing(
+			aux::time_now32(), settings().get_int(settings_pack::stop_tracker_timeout) > 0);
 
 		announce_with_tracker(event_t::stopped);
 	}
@@ -13126,6 +13177,7 @@ namespace {
 			// announce request
 			aux::announce_entry* ae = m_trackers.find_tracker(r.url);
 			int fails = 0;
+			aux::announce_endpoint* deferred_stop = nullptr;
 			tcp::endpoint local_endpoint;
 			protocol_version hash_version = protocol_version::V1;
 			if (ae)
@@ -13139,6 +13191,8 @@ namespace {
 					local_endpoint = aep->local_endpoint;
 					a.failed(settings().get_int(settings_pack::tracker_backoff)
 						, retry_interval);
+					if (a.take_pending_stop())
+						deferred_stop = aep;
 					a.last_error = ec;
 					a.message = msg;
 					fails = a.fails;
@@ -13201,6 +13255,8 @@ namespace {
 				m_ses.alerts().emplace_alert<tracker_error_alert>(get_handle()
 					, local_endpoint, fails, hash_version, r.url, op, ec, msg);
 			}
+			if (deferred_stop)
+				send_deferred_stop(*ae, *deferred_stop, hash_version, aux::time_now32());
 		}
 		else
 		{

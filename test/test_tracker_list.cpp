@@ -1064,6 +1064,145 @@ TORRENT_TEST(scrape_max_endpoint_removed)
 	TEST_CHECK(scrape_max_is(tl, -1, -1, -1));
 }
 
+namespace {
+announce_infohash& first_infohash(tracker_list& tl)
+{
+	return tl.begin()->endpoints.front().info_hashes[lt::protocol_version::V1];
+}
+
+void add_one_tracker(tracker_list& tl)
+{
+	tl.add_tracker(announce_entry("http://a.com/announce"));
+	tl.begin()->endpoints.emplace_back(listen_socket_handle{}, false);
+}
+} // anonymous namespace
+
+TORRENT_TEST(stop_announcing_idle)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& a = first_infohash(tl);
+	a.start_sent = true;
+	a.next_announce = now + 1800s;
+	a.min_announce = now + 60s;
+	tl.stop_announcing(now, true);
+	TEST_CHECK(a.next_announce == now);
+	TEST_CHECK(a.min_announce == now);
+	TEST_CHECK(!a.take_pending_stop());
+}
+
+TORRENT_TEST(stop_announcing_in_flight_succeeds)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& a = first_infohash(tl);
+	a.start_sent = true;
+	a.updating = true;
+	tl.stop_announcing(now, true);
+
+	a.updating = false;
+	TEST_CHECK(a.take_pending_stop());
+	TEST_CHECK(!a.take_pending_stop());
+}
+
+TORRENT_TEST(stop_announcing_in_flight_fails)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& a = first_infohash(tl);
+	a.start_sent = true;
+	a.updating = true;
+	tl.stop_announcing(now, true);
+
+	a.failed(250);
+	TEST_CHECK(a.take_pending_stop());
+}
+
+// if the in-flight event=started fails, the tracker doesn't know about us
+TORRENT_TEST(stop_announcing_in_flight_never_started)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& a = first_infohash(tl);
+	a.updating = true;
+	tl.stop_announcing(now, true);
+
+	a.failed(250);
+	TEST_CHECK(!a.take_pending_stop());
+}
+
+TORRENT_TEST(stop_announcing_in_flight_stops_disabled)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& a = first_infohash(tl);
+	a.start_sent = true;
+	a.updating = true;
+	tl.stop_announcing(now, false);
+
+	a.updating = false;
+	TEST_CHECK(!a.take_pending_stop());
+}
+
+TORRENT_TEST(stop_announcing_in_flight_then_reset)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& a = first_infohash(tl);
+	a.start_sent = true;
+	a.updating = true;
+	tl.stop_announcing(now, true);
+	tl.reset();
+
+	// resuming starts a new tracker session, since the stats are reset
+	TEST_CHECK(!a.start_sent);
+	a.updating = false;
+	TEST_CHECK(!a.take_pending_stop());
+}
+
+// the in-flight event=started completes after resuming
+TORRENT_TEST(stop_announcing_in_flight_started_then_reset)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& a = first_infohash(tl);
+	a.updating = true;
+	tl.stop_announcing(now, true);
+	tl.reset();
+
+	a.updating = false;
+	a.start_sent = true;
+	TEST_CHECK(!a.take_pending_stop());
+}
+
+TORRENT_TEST(reset_without_pending_stop)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& a = first_infohash(tl);
+	a.start_sent = true;
+	tl.stop_announcing(now, true);
+	tl.reset();
+	TEST_CHECK(!a.start_sent);
+}
+
+TORRENT_TEST(stop_announcing_per_infohash)
+{
+	tracker_list tl;
+	add_one_tracker(tl);
+	auto& aep = tl.begin()->endpoints.front();
+	auto& v1 = aep.info_hashes[lt::protocol_version::V1];
+	auto& v2 = aep.info_hashes[lt::protocol_version::V2];
+	v1.start_sent = true;
+	v2.start_sent = true;
+	v1.updating = true;
+	tl.stop_announcing(now, true);
+
+	TEST_CHECK(!v2.take_pending_stop());
+	v1.updating = false;
+	TEST_CHECK(v1.take_pending_stop());
+}
+
 // TODO: reset
 // TODO: completed
 // TODO: dont_try_again

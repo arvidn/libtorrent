@@ -15,6 +15,7 @@ see LICENSE file.
 #include "setup_transfer.hpp" // for addr()
 #include "utils.hpp" // for print_alerts
 #include "create_torrent.hpp"
+#include "disk_io.hpp"
 #include "simulator/simulator.hpp"
 #include "http_server.hpp"
 #include "sam_server.hpp"
@@ -2076,6 +2077,261 @@ TORRENT_TEST(paused_session_in_flight_announce)
 	});
 
 	sim.run();
+}
+
+namespace {
+
+std::string tracker_argument(std::string const& req, std::string const& key)
+{
+	auto const pos = req.find(key);
+	if (pos == std::string::npos)
+		return {};
+	auto const start = pos + key.size();
+	return req.substr(start, req.find('&', start) - start);
+}
+
+struct announce_log
+{
+	std::vector<std::string> events;
+	std::vector<std::string> alerts;
+};
+
+// Pause from the tracker handler so the request has been sent but its
+// response cannot have reached the torrent yet.
+template <typename Pause>
+announce_log pause_during_announce(
+	Pause pause, event_t const event = event_t::none, int const status = 200)
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context tracker_ios(sim, make_address_v4("123.0.0.2"));
+	sim::http_server http(tracker_ios, 8080);
+	lt::session_proxy zombie;
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	auto ses = std::make_unique<lt::session>(settings(), ios);
+
+	announce_log log;
+	http.register_handler(
+		"/announce", [&](std::string, std::string req, std::map<std::string, std::string>&) {
+			// A resumed torrent may send a stop at shutdown.
+			if (ses)
+			{
+				log.events.push_back(tracker_argument(req, "&event="));
+				if (log.events.size() == (event == event_t::started ? 1u : 2u))
+				{
+					pause(*ses, ses->get_torrents().at(0));
+					if (status != 200)
+						return sim::send_response(
+							status, status == 410 ? "Gone" : "Internal Server Error", 0);
+				}
+			}
+			std::string const body = "d8:intervali1800e5:peers0:e";
+			return sim::send_response(200, "OK", int(body.size())) + body;
+		});
+
+	lt::add_torrent_params p;
+	p.name = "test-torrent";
+	p.save_path = ".";
+	p.info_hashes.v1.assign("abababababababababab");
+	p.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
+	p.trackers.push_back("http://123.0.0.2:8080/announce");
+	ses->async_add_torrent(p);
+
+	sim::timer t1(sim, lt::seconds(5), [&](boost::system::error_code const&) {
+		if (event == event_t::none)
+			ses->get_torrents().at(0).force_reannounce(0, -1, torrent_handle::ignore_min_interval);
+	});
+
+	sim::timer t2(sim, lt::seconds(20), [&](boost::system::error_code const&) {
+		std::vector<lt::alert*> alerts;
+		ses->pop_alerts(&alerts);
+		for (auto const* a : alerts)
+		{
+			if (auto const* an = alert_cast<tracker_announce_alert>(a))
+				log.alerts.push_back(an->event == event_t::stopped ? "stopped" : "announce");
+			else if (alert_cast<tracker_reply_alert>(a))
+				log.alerts.push_back("reply");
+		}
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+	return log;
+}
+
+void pause_torrent(lt::session&, torrent_handle const& h) { h.pause(); }
+
+} // anonymous namespace
+
+TORRENT_TEST(paused_session_in_flight_announce_sends_stopped)
+{
+	auto const log =
+		pause_during_announce([](lt::session& ses, torrent_handle const&) { ses.pause(); });
+	TEST_CHECK((log.events == std::vector<std::string>{"started", "", "stopped"}));
+}
+
+TORRENT_TEST(paused_torrent_in_flight_announce_sends_stopped)
+{
+	auto const log = pause_during_announce(pause_torrent);
+	TEST_CHECK((log.events == std::vector<std::string>{"started", "", "stopped"}));
+	TEST_CHECK((log.alerts
+		== std::vector<std::string>{"announce", "reply", "announce", "reply", "stopped", "reply"}));
+}
+
+TORRENT_TEST(paused_torrent_in_flight_started_sends_stopped)
+{
+	auto const log = pause_during_announce(pause_torrent, event_t::started);
+	TEST_CHECK((log.events == std::vector<std::string>{"started", "stopped"}));
+}
+
+TORRENT_TEST(paused_torrent_failed_start_sends_no_stopped)
+{
+	auto const log = pause_during_announce(pause_torrent, event_t::started, 500);
+	TEST_CHECK((log.events == std::vector<std::string>{"started"}));
+}
+
+TORRENT_TEST(paused_torrent_in_flight_announce_gone_sends_no_stopped)
+{
+	auto const log = pause_during_announce(pause_torrent, event_t::none, 410);
+	TEST_CHECK((log.events == std::vector<std::string>{"started", ""}));
+}
+
+TORRENT_TEST(paused_torrent_in_flight_announce_error_sends_stopped)
+{
+	auto const log = pause_during_announce(pause_torrent, event_t::none, 500);
+	TEST_CHECK((log.events == std::vector<std::string>{"started", "", "stopped"}));
+}
+
+TORRENT_TEST(disabled_stops_skip_in_flight_announce)
+{
+	auto const log = pause_during_announce([](lt::session& ses, torrent_handle const& h) {
+		settings_pack pack;
+		pack.set_int(settings_pack::stop_tracker_timeout, 0);
+		ses.apply_settings(pack);
+		h.pause();
+	});
+	TEST_CHECK((log.events == std::vector<std::string>{"started", ""}));
+}
+
+TORRENT_TEST(resume_cancels_pending_stop)
+{
+	auto const log = pause_during_announce([](lt::session&, torrent_handle const& h) {
+		h.pause();
+		h.resume();
+	});
+	TEST_CHECK((log.events == std::vector<std::string>{"started", ""}));
+}
+
+TORRENT_TEST(pause_again_before_announce_reply)
+{
+	auto const log = pause_during_announce([](lt::session&, torrent_handle const& h) {
+		h.pause();
+		h.resume();
+		h.pause();
+	});
+	TEST_CHECK((log.events == std::vector<std::string>{"started", "", "stopped"}));
+}
+
+TORRENT_TEST(paused_hybrid_sends_one_stop_per_hash)
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context tracker_ios(sim, make_address_v4("123.0.0.2"));
+	sim::http_server http(tracker_ios, 8080);
+	lt::session_proxy zombie;
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	auto sett = settings();
+	sett.set_int(settings_pack::min_announce_interval, 1);
+	auto ses = std::make_unique<lt::session>(sett, ios);
+
+	int stops = 0;
+	std::map<std::string, std::vector<std::string>> events;
+	http.register_handler(
+		"/announce", [&](std::string, std::string req, std::map<std::string, std::string>&) {
+			// The second start is queued on the same connection.
+			if (events.empty())
+				ses->get_torrents().at(0).pause();
+			auto const event = tracker_argument(req, "&event=");
+			events[tracker_argument(req, "info_hash=")].push_back(event);
+
+			// On the second stop's failure, the first is already due again.
+			// Don't send it twice.
+			if (event == "stopped" && ++stops == 2)
+				return sim::send_response(500, "Internal Server Error", 0);
+			std::string const body = "d8:intervali1e12:min intervali1e5:peers0:e";
+			return sim::send_response(200, "OK", int(body.size())) + body;
+		});
+
+	lt::add_torrent_params p;
+	p.name = "test-torrent";
+	p.save_path = ".";
+	p.info_hashes.v1.assign("abababababababababab");
+	p.info_hashes.v2.assign("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd");
+	p.flags &= ~(torrent_flags::paused | torrent_flags::auto_managed);
+	p.trackers.push_back("http://123.0.0.2:8080/announce");
+	ses->async_add_torrent(p);
+
+	sim::timer t(sim, lt::seconds(10), [&](boost::system::error_code const&) {
+		TEST_EQUAL(http.accepted_connections(), 1);
+		TEST_EQUAL(events.size(), 2);
+		for (auto const& entry : events)
+			TEST_CHECK((entry.second == std::vector<std::string>{"started", "stopped"}));
+		zombie = ses->abort();
+		ses.reset();
+	});
+	sim.run();
+}
+
+TORRENT_TEST(force_reannounce_before_files_checked_sends_no_stopped)
+{
+	sim::default_config network_cfg;
+	sim::simulation sim{network_cfg};
+
+	sim::asio::io_context tracker_ios(sim, make_address_v4("123.0.0.2"));
+	sim::http_server http(tracker_ios, 8080);
+
+	std::vector<std::string> events;
+	http.register_handler(
+		"/announce", [&](std::string, std::string req, std::map<std::string, std::string>&) {
+			events.push_back(tracker_argument(req, "&event="));
+			std::string const body = "d8:intervali1800e5:peers0:e";
+			return sim::send_response(200, "OK", int(body.size())) + body;
+		});
+
+	lt::session_proxy zombie;
+	asio::io_context ios(sim, make_address_v4("123.0.0.3"));
+	lt::session_params sp;
+	sp.settings = settings();
+	test_disk disk = test_disk().set_seed(true);
+	disk.hash_time = lt::seconds(2);
+	sp.disk_io_constructor = disk;
+	auto ses = std::make_unique<lt::session>(sp, ios);
+
+	lt::add_torrent_params p = create_test_torrent(0x4000, 4, lt::create_torrent::v1_only, 1);
+	p.save_path = ".";
+	p.flags &= ~(lt::torrent_flags::paused | lt::torrent_flags::auto_managed);
+	p.trackers.push_back("http://123.0.0.2:8080/announce");
+	ses->async_add_torrent(p);
+
+	sim::timer t1(sim, lt::seconds(1), [&](boost::system::error_code const&) {
+		auto const h = ses->get_torrents().at(0);
+		TEST_EQUAL(h.status().state, lt::torrent_status::checking_files);
+		h.force_reannounce(0, 0, torrent_handle::ignore_min_interval);
+	});
+
+	std::vector<std::string> events_while_checking;
+	sim::timer t2(sim, lt::seconds(3), [&](boost::system::error_code const&) {
+		TEST_EQUAL(ses->get_torrents().at(0).status().state, lt::torrent_status::checking_files);
+		events_while_checking = events;
+	});
+
+	sim::timer t3(sim, lt::seconds(20), [&ses, &zombie](boost::system::error_code const&) {
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+	TEST_CHECK((events_while_checking == std::vector<std::string>{"started"}));
 }
 
 // an HTTP tracker that accepts the connection but never responds must time
