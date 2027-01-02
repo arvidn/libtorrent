@@ -4136,6 +4136,28 @@ namespace {
 		}
 	}
 
+	void session_impl::start_queued_checks()
+	{
+		m_pending_start_checks = false;
+		if (m_paused || m_abort) return;
+
+		int limit = get_int_setting(settings_pack::active_checking);
+		std::vector<torrent*> queued;
+		for (torrent* t : torrent_list(session_interface::torrent_checking_auto_managed))
+		{
+			if (t->is_torrent_paused()) queued.push_back(t);
+			else --limit;
+		}
+		if (limit <= 0 || queued.empty()) return;
+
+		auto const end = queued.begin() + std::min(limit, int(queued.size()));
+		std::partial_sort(queued.begin(), end, queued.end()
+			, [](torrent const* lhs, torrent const* rhs)
+			{ return lhs->sequence_number() < rhs->sequence_number(); });
+		queued.erase(end, queued.end());
+		auto_manage_checking_torrents(queued, limit);
+	}
+
 	void session_impl::auto_manage_torrents(std::vector<torrent*>& list
 		, int& dht_limit, int& tracker_limit
 		, int& lsd_limit, int& hard_limit, int type_limit)
@@ -6772,6 +6794,13 @@ namespace {
 		if (time_now() - m_last_auto_manage < seconds(1))
 		{
 			m_auto_manage_time_scaler = 0;
+
+			// starting the next queued check is cheap, don't put that off
+			if (!m_pending_start_checks)
+			{
+				m_pending_start_checks = true;
+				post(m_io_context, [this]{ wrap(&session_impl::start_queued_checks); });
+			}
 			return;
 		}
 		m_pending_auto_manage = true;

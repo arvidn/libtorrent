@@ -905,6 +905,9 @@ namespace aux {
 
 			void on_trigger_auto_manage();
 
+			// start checking queued torrents, up to the active_checking limit
+			void start_queued_checks();
+
 			void on_lsd_peer(tcp::endpoint const& peer, sha1_hash const& ih) override;
 
 			void start_natpmp(std::shared_ptr<aux::listen_socket_t> const&  s);
@@ -1378,6 +1381,9 @@ namespace aux {
 			// this is set to false, which means the triggered event
 			// no longer needs to execute the auto-management.
 			bool m_need_auto_manage = false;
+
+			// true while there's a call to start_queued_checks() in-flight
+			bool m_pending_start_checks = false;
 
 			// set to true when the session object
 			// is being destructed and the thread
