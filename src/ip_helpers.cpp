@@ -39,10 +39,6 @@ address normalize_address(address const& a)
 
 	bool is_global(address const& addr)
 	{
-		// the global unicast prefix check only matches the native v6 forms, so
-		// an IPv4-mapped address like ::ffff:14.14.251.63 would not be seen as
-		// global even though connecting to it reaches the public IPv4 address
-		// it embeds
 		address const a = normalize_address(addr);
 		if (a.is_v6())
 		{
