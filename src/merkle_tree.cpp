@@ -205,6 +205,14 @@ namespace {
 	{
 		aux::vector<sha256_hash> ret;
 
+		// the piece hash of a file with a single piece is the root, it's not
+		// padded to a full piece
+		if (m_mode != mode_t::uninitialized_tree && num_pieces() == 1)
+		{
+			ret.push_back(root());
+			return ret;
+		}
+
 		switch (m_mode)
 		{
 			case mode_t::uninitialized_tree: break;
@@ -911,20 +919,10 @@ namespace {
 			}
 			case mode_t::block_layer:
 			{
-				if (num_pieces() == 1)
-				{
-					// the piece hash is the root, which get_piece_layer() would
-					// compute padded to a full piece
-					mask.set_bit(0);
-					ret.push_back(root());
-				}
-				else
-				{
-					auto layer = get_piece_layer();
-					for (int i = piece_layer_start(), end = i + int(layer.size()); i < end; ++i)
-						mask.set_bit(i);
-					ret = std::move(layer);
-				}
+				auto layer = get_piece_layer();
+				for (int i = piece_layer_start(), end = i + int(layer.size()); i < end; ++i)
+					mask.set_bit(i);
+				ret = std::move(layer);
 				break;
 			}
 		}

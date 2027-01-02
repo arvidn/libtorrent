@@ -19,6 +19,7 @@ see LICENSE file.
 #include "simulator/utils.hpp" // for timer
 #include "settings.hpp"
 #include "create_torrent.hpp"
+#include "fake_peer.hpp"
 #include "setup_transfer.hpp" // for addr()
 
 using namespace lt;
@@ -262,4 +263,59 @@ TORRENT_TEST(construct_paused_session)
 	});
 
 	sim.run();
+}
+
+namespace {
+// connects 20 peers and returns the number of them that are let in
+int num_accepted_peers(std::string const& subnet, int const session_limit, int const torrent_limit)
+{
+	sim::default_config cfg;
+	sim::simulation sim{cfg};
+	sim::asio::io_context ios(sim, addr("50.0.0.1"));
+
+	lt::settings_pack pack = settings();
+	pack.set_int(settings_pack::connections_limit, session_limit);
+	pack.set_int(settings_pack::connections_slack, 0);
+	auto ses = std::make_shared<lt::session>(pack, ios);
+	lt::session_proxy zombie;
+
+	lt::add_torrent_params params = ::create_torrent(0, false);
+	params.flags &= ~lt::torrent_flags::auto_managed;
+	params.flags &= ~lt::torrent_flags::paused;
+	params.max_connections = torrent_limit;
+	lt::sha1_hash const info_hash = params.ti->info_hash();
+	ses->async_add_torrent(std::move(params));
+	print_alerts(*ses);
+
+	std::vector<std::unique_ptr<fake_peer>> peers;
+	for (int i = 1; i <= 20; ++i)
+		peers.push_back(std::make_unique<fake_peer>(sim, (subnet + std::to_string(i)).c_str()));
+
+	sim::timer t1(sim, lt::seconds(1), [&](boost::system::error_code const&) {
+		for (auto& p : peers)
+			p->connect_to(ep("50.0.0.1", 6881), info_hash);
+	});
+
+	int ret = 0;
+	sim::timer t2(sim, lt::seconds(5), [&](boost::system::error_code const&) {
+		ret = get_status(*ses).num_peers;
+		for (auto& p : peers)
+			p->close();
+		zombie = ses->abort();
+		ses.reset();
+	});
+
+	sim.run();
+	return ret;
+}
+}
+
+// peers on the local network are allowed to exceed the connection limits by 50%
+TORRENT_TEST(local_peers_connection_limit)
+{
+	TEST_EQUAL(num_accepted_peers("60.0.0.", 10, 100), 10);
+	TEST_EQUAL(num_accepted_peers("192.168.0.", 10, 100), 15);
+
+	TEST_EQUAL(num_accepted_peers("60.0.0.", 100, 10), 10);
+	TEST_EQUAL(num_accepted_peers("192.168.0.", 100, 10), 15);
 }

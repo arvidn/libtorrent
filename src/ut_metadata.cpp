@@ -401,10 +401,8 @@ namespace {
 			// supports the request metadata extension
 			// and we aren't currently waiting for a request
 			// reply. Then, send a request for some metadata.
-			if (!m_torrent.valid_metadata()
-				&& m_message_index != 0
-				&& m_sent_requests.size() < 2
-				&& has_metadata())
+			if (!m_torrent.valid_metadata() && m_message_index != 0 && m_sent_requests.size() < 2
+				&& can_send_request())
 			{
 				int const piece = m_tp.metadata_request(m_pc.has_metadata());
 				if (piece == -1) return;
@@ -414,10 +412,7 @@ namespace {
 			}
 		}
 
-		bool has_metadata() const
-		{
-			return m_pc.has_metadata() || (aux::time_now() > m_request_limit);
-		}
+		bool can_send_request() const { return aux::time_now() > m_request_limit; }
 
 		void failed_hash_check(time_point const& now)
 		{
