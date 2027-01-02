@@ -7472,7 +7472,8 @@ retry:
 	{
 		INVARIANT_CHECK;
 
-		if (m_ip_notifier) return;
+		if (m_abort || m_ip_notifier)
+			return;
 
 		m_ip_notifier = create_ip_notifier(m_io_context);
 		m_ip_notifier->async_wait([this](error_code const& e)
@@ -7579,7 +7580,8 @@ retry:
 		if (!m_ip_notifier) return;
 
 		m_ip_notifier->cancel();
-		m_ip_notifier.reset();
+		// notifications posted before cancel() returned still reference the notifier
+		post(m_io_context, [n = std::move(m_ip_notifier)] {});
 	}
 
 	void session_impl::stop_lsd()
